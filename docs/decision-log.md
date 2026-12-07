@@ -1,6 +1,6 @@
 # Decision Log
 
-Last updated: 2026-11-18
+Last updated: 2026-12-07
 
 ## Product Decisions
 
@@ -382,6 +382,12 @@ worker is the reference core tests against, and it is test support.
 - Runs started by a trigger carry `trigger_type: "schedule"`. Cron expressions validated with `Oban.Cron.Expression` at write time.
 - Default is task mode (fresh conversation per firing); setting `conversation_key` opts into shared history across firings.
 - A firing never answers `ask_human` (decided 2026-11-06). A trigger that shares a conversation with a chat used to land as the answer to whatever question was open there: Fulla's check-in closed two parked runs with the text "[scheduled] check-in". A `send_message` with `trigger_type: "schedule"` to a parked process is now refused as busy, like a sub-agent launch, and the firing is skipped as it already is when the conversation is working. Skipped rather than queued: a question can stay open for days, and a backlog of timers delivered after the answer is worse than the ones missed. The cost is that an unanswered question silences that conversation's triggers until someone replies.
+
+### Trigger time zones and event triggers (2026-12-07)
+- A schedule's cron is read in its own `timezone` (IANA, default `Etc/UTC`, so existing triggers are unchanged). Fulla used to convert local times to a UTC cron with today's offset, so its 7:30 Pacific brief drifted to 6:30 at the November clock change, and following the owner to another zone meant rewriting every cron. Now it is `cron: "30 7 * * *"` and one update of `timezone`.
+- The zone database is Postgres's (`pg_timezone_names`, `timezone(tz, ts)`), asked once a minute for the distinct zones in use. No Elixir tz dependency: it would be a second copy of data Postgres already keeps current.
+- Event triggers: `kind: "event"`, `event` (a name), optional `event_filter` (top-level payload keys that must be equal). `POST /api/v1/events {event, payload}` fans out to the tenant's matching enabled triggers; the run has `trigger_type: "event"` and its message is the trigger's, with `{{dot.path}}` filled from the payload (or the event appended when it names none). First source: Fulla posting the owner's phone crossing into a new time zone or a named place.
+- An event is not a person: like a schedule, a firing into a conversation parked on `ask_human` or busy is skipped and reported as `skipped: [{trigger_id, reason: "busy"}]`, so the sender can retry if it cares. Events go through the tenant API key; `/hooks` stays the per-token door for third parties that cannot hold one.
 
 ### Gards Phase 1
 - `Norns.Gards` — gard registry with server-generated 256-bit claim tokens, atomic claim (one winner among simultaneous claimants), idempotent disconnect marking, soft-delete destroy with active-run guard and worker kick.

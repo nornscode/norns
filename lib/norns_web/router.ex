@@ -77,6 +77,11 @@ defmodule NornsWeb.Router do
       post "/fire", TriggerController, :fire
     end
 
+    # Inbound events: a name and a payload, fanned out to the tenant's event
+    # triggers. Authenticated like the rest; a public, per-token door for
+    # third-party services is /hooks.
+    post "/events", EventController, :create
+
     resources "/gards", GardController, only: [:create, :index, :show, :update, :delete] do
       get "/ports", GardController, :ports
     end

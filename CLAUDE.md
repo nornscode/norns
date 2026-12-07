@@ -32,7 +32,7 @@ lib/norns/
   runtime/          — Event contracts, error taxonomy, retry policy
   gards/            — Gard + GardPort schemas; Gards context (worker affinity)
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
-  triggers/         — Trigger schema + context (cron schedules that start runs)
+  triggers/         — Trigger schema + context (cron schedules in a time zone, and event subscriptions, that start runs)
   workers/          — WorkerRegistry, TaskQueue, ResumeAgents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
   tools/            — Tool struct (no handler), Builtins, Catalog, Idempotency
 
@@ -41,7 +41,7 @@ lib/norns_web/
   router.ex         — API routes (authed + public hook ingest) + LiveView routes
   plugs/            — Auth (API bearer token), SessionAuth (browser cookies)
   cache_body_reader.ex — caches raw request body for hook signature verification
-  controllers/      — Agent, Run, Conversation, Trigger, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Telemetry
+  controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Telemetry
   channels/         — AgentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
   live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, TelemetryLive, SetupLive
   components/       — Layouts (root + app)

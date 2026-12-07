@@ -1,12 +1,19 @@
 defmodule Norns.Triggers do
   @moduledoc """
-  Cron triggers: schedules that start runs on agents.
+  Triggers: schedules and event subscriptions that start runs on agents.
 
   Norns is the system of record for schedules. A minutely Oban job
-  (`Norns.Workers.TriggerScheduler`) calls `fire_due/1`; each due trigger is
-  claimed by an atomic `last_fired_at` update so it fires at most once per
-  matching minute, then a run starts on the mapped agent with
-  `trigger_type: "schedule"`.
+  (`Norns.Workers.TriggerScheduler`) calls `fire_due/1`; each due schedule
+  (its cron read in its own time zone) is claimed by an atomic
+  `last_fired_at` update so it fires at most once per matching minute, then
+  a run starts on the mapped agent with `trigger_type: "schedule"`.
+
+  Events come from outside: `POST /api/v1/events` calls `fire_event/3`, and
+  every enabled event trigger in the tenant subscribed to that name (and
+  whose filter the payload matches) starts a run with
+  `trigger_type: "event"`. Norns does not know what an event means; a phone
+  crossing into a new time zone, a deploy finishing and a door opening are
+  all a name and a payload.
   """
 
   import Ecto.Query
@@ -14,8 +21,10 @@ defmodule Norns.Triggers do
   require Logger
 
   alias Norns.Repo
-  alias Norns.Triggers.Trigger
+  alias Norns.Triggers.{Trigger, Zones}
   alias Norns.Agents.Registry
+
+  @placeholder ~r/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/
 
   def list_triggers(tenant_id) do
     Repo.all(from t in Trigger, where: t.tenant_id == ^tenant_id, order_by: t.id)
@@ -52,19 +61,20 @@ defmodule Norns.Triggers do
   end
 
   @doc """
-  Fire every enabled trigger whose cron matches `minute` (a UTC datetime,
-  truncated to the minute by the caller).
+  Fire every enabled schedule whose cron matches `minute` (a UTC datetime,
+  truncated to the minute by the caller) on the clock of its own time zone.
 
   Firing is claim-then-run: `last_fired_at` is advanced with a conditional
   update before the run starts, so a retried or concurrently-running
   scheduler cannot double-fire. Returns `{fired, skipped}` counts.
   """
   def fire_due(minute) do
-    triggers = Repo.all(from t in Trigger, where: t.enabled == true)
+    triggers = Repo.all(from t in Trigger, where: t.enabled == true and t.kind == "schedule")
+    local = Zones.local_times(Enum.map(triggers, & &1.timezone), minute)
 
     Enum.reduce(triggers, {0, 0}, fn trigger, {fired, skipped} ->
       with {:ok, expr} <- parse_cron(trigger),
-           true <- Oban.Cron.Expression.now?(expr, minute),
+           true <- Oban.Cron.Expression.now?(expr, Map.get(local, trigger.timezone, minute)),
            :claimed <- claim(trigger, minute),
            {:ok, _run_id} <- fire(trigger) do
         {fired + 1, skipped}
@@ -83,15 +93,108 @@ defmodule Norns.Triggers do
   `last_fired_at` — a manual test firing shouldn't eat the next scheduled one.
   Returns `{:ok, run_id}` or `{:error, reason}`.
   """
-  def fire(%Trigger{} = trigger) do
-    opts = [trigger_type: "schedule"]
+  def fire(%Trigger{kind: "event"} = trigger), do: start_run(trigger, render_message(trigger, trigger.event, %{}))
+  def fire(%Trigger{} = trigger), do: start_run(trigger, trigger.message)
+
+  @doc """
+  Deliver the event `name` with `payload` (a string-keyed map) to `tenant_id`:
+  every enabled event trigger subscribed to `name` whose `event_filter`
+  matches the payload starts a run with the trigger's message, rendered
+  against the payload.
+
+  Returns `{:ok, %{fired: [%{trigger_id:, run_id:}], skipped: [%{trigger_id:,
+  reason:}]}}`, or `{:error, :invalid_event}` for a malformed name. A trigger
+  whose conversation is busy is skipped with reason `"busy"`, as a schedule
+  is: an event is not a person, and must not land as the answer to an open
+  question. No subscriber is not an error.
+  """
+  def fire_event(tenant_id, name, payload) when is_map(payload) do
+    if Trigger.valid_event_name?(name) do
+      triggers =
+        Repo.all(
+          from t in Trigger,
+            where: t.tenant_id == ^tenant_id and t.kind == "event" and t.event == ^name and t.enabled == true,
+            order_by: t.id
+        )
+
+      result =
+        triggers
+        |> Enum.filter(&filter_matches?(&1.event_filter, payload))
+        |> Enum.reduce(%{fired: [], skipped: []}, fn trigger, acc ->
+          case start_run(trigger, render_message(trigger, name, payload)) do
+            {:ok, run_id} ->
+              mark_fired(trigger)
+              %{acc | fired: acc.fired ++ [%{trigger_id: trigger.id, run_id: run_id}]}
+
+            {:error, reason} ->
+              Logger.warning("Event trigger #{trigger.id} (#{trigger.name}) did not fire: #{inspect(reason)}")
+              %{acc | skipped: acc.skipped ++ [%{trigger_id: trigger.id, reason: skip_reason(reason)}]}
+          end
+        end)
+
+      {:ok, result}
+    else
+      {:error, :invalid_event}
+    end
+  end
+
+  def fire_event(_tenant_id, _name, _payload), do: {:error, :invalid_event}
+
+  @doc """
+  The message an event trigger starts its run with: `{{dot.path}}` replaced
+  by that payload value (empty when absent; maps and lists as JSON). A
+  message that names no path gets the event appended instead, so the agent
+  is never told something happened without being told what.
+  """
+  def render_message(%Trigger{message: message}, name, payload) do
+    if Regex.match?(@placeholder, message) do
+      Regex.replace(@placeholder, message, fn _, path -> payload_text(payload, path) end)
+    else
+      body = if payload == %{}, do: "", else: "\n" <> Jason.encode!(payload, pretty: true)
+      message <> "\n\nEvent: " <> name <> body
+    end
+  end
+
+  defp start_run(trigger, message) do
+    type = if trigger.kind == "event", do: "event", else: "schedule"
+    opts = [trigger_type: type]
 
     opts =
       if trigger.conversation_key,
         do: Keyword.put(opts, :conversation_key, trigger.conversation_key),
         else: opts
 
-    Registry.send_message(trigger.tenant_id, trigger.agent_id, trigger.message, opts)
+    Registry.send_message(trigger.tenant_id, trigger.agent_id, message, opts)
+  end
+
+  defp filter_matches?(filter, payload) when is_map(filter) do
+    Enum.all?(filter, fn {key, value} -> Map.fetch(payload, key) == {:ok, value} end)
+  end
+
+  defp filter_matches?(_, _), do: true
+
+  defp payload_text(payload, path) do
+    value =
+      try do
+        get_in(payload, String.split(path, "."))
+      rescue
+        _ -> nil
+      end
+
+    case value do
+      nil -> ""
+      v when is_binary(v) -> v
+      v when is_map(v) or is_list(v) -> Jason.encode!(v)
+      v -> to_string(v)
+    end
+  end
+
+  defp skip_reason(:busy), do: "busy"
+  defp skip_reason(reason), do: inspect(reason)
+
+  defp mark_fired(trigger) do
+    now = DateTime.utc_now()
+    Repo.update_all(from(t in Trigger, where: t.id == ^trigger.id), set: [last_fired_at: now, updated_at: now])
   end
 
   defp parse_cron(trigger) do

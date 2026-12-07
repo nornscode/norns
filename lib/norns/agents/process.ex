@@ -35,7 +35,7 @@ defmodule Norns.Agents.Process do
     * `:parent_run_id` / `:depth` — lineage, set when this run is a sub-agent
       launched by another run. Absent for user-initiated runs.
     * `:trigger_type` — what started the run: `"message"` (default) or
-      `"schedule"` (cron trigger).
+      `"schedule"` (cron trigger) or `"event"` (event trigger).
     * `:gard_id` — bind this run to a gard: all tool dispatch goes only to
       workers in that gard. Per-run, not per-process.
     * `:interject` — when a run is already under way, take the message
@@ -173,7 +173,7 @@ defmodule Norns.Agents.Process do
   # asks permission through ask_human would read the parent's instructions as
   # the user saying yes. A launch is refused as busy; the question stays open.
   #
-  # A cron trigger is not a human either. Firing into a conversation it shares
+  # A trigger (cron or event) is not a human either. Firing into a conversation it shares
   # with a chat, its message would close whatever question was open there with
   # the trigger's own text. It is refused the same way and that firing is
   # skipped, as it is when the conversation is busy working.
@@ -278,8 +278,9 @@ defmodule Norns.Agents.Process do
   # parent run id was somehow nil.
   defp launch?(opts), do: not is_nil(Keyword.get(opts, :parent_run_id)) or Keyword.get(opts, :depth, 0) > 0
 
-  # Only `Norns.Triggers.fire/1` sends this; no API caller can set it.
-  defp scheduled?(opts), do: Keyword.get(opts, :trigger_type) == "schedule"
+  # Only `Norns.Triggers` sends these (a schedule or an event firing); no API
+  # caller can set them. Neither is a person.
+  defp scheduled?(opts), do: Keyword.get(opts, :trigger_type) in ["schedule", "event"]
 
   # Resolve the parked ask_human call with the human's answer and resume.
   # Shared by the dedicated reply call and by a plain message arriving while
