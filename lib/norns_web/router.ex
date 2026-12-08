@@ -58,6 +58,7 @@ defmodule NornsWeb.Router do
     end
 
     get "/tools", ToolController, :index
+    get "/tools/health", ToolController, :health
 
     # The realms this key can see. Creating and deleting them is admin.
     get "/realms", RealmController, :index

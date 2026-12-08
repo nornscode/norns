@@ -122,4 +122,36 @@ defmodule NornsWeb.ToolControllerTest do
       assert json_response(get(build_conn(), "/api/v1/tools"), 401)
     end
   end
+
+  describe "GET /api/v1/tools/health" do
+    test "summarizes recorded tool calls per tool", %{conn: conn, tenant: tenant} do
+      agent = create_agent(tenant)
+
+      for status <- ["ok", "ok", "error"] do
+        {:ok, _} =
+          Norns.Tools.Health.record(%{
+            tenant_id: tenant.id,
+            realm_id: agent.realm_id,
+            agent_id: agent.id,
+            name: "search_docs",
+            status: status,
+            content: "result",
+            duration_ms: 10
+          })
+      end
+
+      conn = get(conn, "/api/v1/tools/health?days=3")
+      assert %{"data" => [row], "meta" => %{"days" => 3}} = json_response(conn, 200)
+      assert row["name"] == "search_docs"
+      assert row["calls"] == 3
+      assert row["errors"] == 1
+      assert row["avg_ms"] == 10
+      assert row["max_bytes"] == 6
+    end
+
+    test "is empty with no calls", %{conn: conn} do
+      conn = get(conn, "/api/v1/tools/health")
+      assert %{"data" => []} = json_response(conn, 200)
+    end
+  end
 end

@@ -532,7 +532,8 @@ defmodule Norns.Agents.Process do
              wait_blocks: wait_blocks,
              ask_blocks: ask_blocks,
              log_calls?: log_calls?,
-             idempotency_keys: keys
+             idempotency_keys: keys,
+             dispatched_at: System.monotonic_time(:millisecond)
            }
        }}
     else
@@ -887,6 +888,10 @@ defmodule Norns.Agents.Process do
   end
 
   defp make_tool_result(state, block, name, content, is_error?, extra) do
+    # Resolved in-process: no latency worth measuring, but the result still
+    # costs the context and the log what any other result does.
+    record_tool_health(state, block["id"], name, if(is_error?, do: "error", else: "ok"), content, nil)
+
     append(state.run, Events.tool_result(Map.merge(%{
       "tool_call_id" => block["id"],
       "name" => name,
@@ -903,7 +908,39 @@ defmodule Norns.Agents.Process do
   end
 
   defp atomize(%{"kind" => kind, "data" => data}), do: %{kind: kind, data: data}
+
   defp atomize(_), do: %{}
+
+  # Tool health (Norns.Tools.Health): one row per tool result.
+  defp record_tool_health(state, tool_call_id, name, status, content, duration_ms) do
+    Norns.Tools.Health.record(%{
+      tenant_id: state.tenant_id,
+      realm_id: state.run && Map.get(state.run, :realm_id),
+      agent_id: state.agent_id,
+      run_id: state.run && state.run.id,
+      tool_call_id: tool_call_id,
+      name: name,
+      status: status,
+      content: content,
+      duration_ms: duration_ms,
+      context_tokens: state.last_input_tokens
+    })
+  end
+
+  # The worker calls still out when the step's timer fires.
+  defp record_tool_timeouts(%{pending_tool_tasks: %{tasks: tasks} = pending} = state) do
+    duration = elapsed_ms(Map.get(pending, :dispatched_at))
+
+    Enum.each(tasks, fn
+      {_task_id, {:worker, tc}} -> record_tool_health(state, tc["id"], tc["name"], "timeout", nil, duration)
+      _ -> :ok
+    end)
+  end
+
+  defp record_tool_timeouts(_state), do: :ok
+
+  defp elapsed_ms(nil), do: nil
+  defp elapsed_ms(started), do: System.monotonic_time(:millisecond) - started
 
   defp handle_pause_or_continue(state, wait_blocks, ask_blocks, regular_results, log_calls?) do
     cond do
@@ -1070,6 +1107,19 @@ defmodule Norns.Agents.Process do
         # result we are about to append and point the event at itself.
         if duplicate?, do: record_duplicate(state, tc, idempotency_key(pending, tc))
 
+        record_tool_health(
+          state,
+          tc["id"],
+          tc["name"],
+          cond do
+            duplicate? -> "duplicate"
+            status == :error -> "error"
+            true -> "ok"
+          end,
+          content,
+          elapsed_ms(Map.get(pending, :dispatched_at))
+        )
+
         # Log the result event
         append(
           state.run,
@@ -1159,6 +1209,7 @@ defmodule Norns.Agents.Process do
 
       true ->
         Logger.warning("Tool task timed out after #{@task_timeout_ms}ms")
+        record_tool_timeouts(state)
         {:noreply, complete_with_error(state, "Tool task timed out — worker may have disconnected")}
     end
   end
