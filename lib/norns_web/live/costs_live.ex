@@ -59,7 +59,7 @@ defmodule NornsWeb.CostsLive do
       %{"days" => params["days"], "realm_id" => params["realm_id"]}
       |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
 
-    {:noreply, push_patch(socket, to: path(socket.assigns.agent_id, query))}
+    {:noreply, push_patch(socket, to: costs_path(socket.assigns.agent_id, query))}
   end
 
   @impl true
@@ -73,7 +73,7 @@ defmodule NornsWeb.CostsLive do
       <div class="flex items-center justify-between mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">
           <%= if @agent_id do %>
-            <a href={path(nil, query(@days, @realm_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</a>
+            <a href={costs_path(nil, filters(@days, @realm_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</a>
             <span class="text-gray-400">/</span> <%= @report.name || "agent #{@agent_id}" %>
           <% else %>
             Costs
@@ -133,7 +133,7 @@ defmodule NornsWeb.CostsLive do
         </thead>
         <tbody>
           <tr :for={a <- @report.agents} id={"agent-cost-#{a.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-            <td class="py-1.5"><a href={path(a.agent_id, query(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></a></td>
+            <td class="py-1.5"><a href={costs_path(a.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></a></td>
             <td class="py-1.5 text-right tabular-nums"><%= usd(a.own) %></td>
             <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(a.rollup) %></td>
             <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.calls) %></td>
@@ -207,7 +207,7 @@ defmodule NornsWeb.CostsLive do
         <% else %>
           <table class="w-full text-sm">
             <tr :for={s <- @report.subagents} id={"subagent-cost-#{s.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-              <td class="py-1.5"><a href={path(s.agent_id, query(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></a></td>
+              <td class="py-1.5"><a href={costs_path(s.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></a></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(s.tokens.calls) %> calls</td>
               <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(s.cost) %></td>
             </tr>
@@ -309,14 +309,14 @@ defmodule NornsWeb.CostsLive do
   defp pct(_part, 0), do: "–"
   defp pct(part, whole), do: "#{round(part / whole * 100)}%"
 
-  defp query(days, realm_id) do
+  defp filters(days, realm_id) do
     [{"days", days}, {"realm_id", realm_id}] |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 
-  defp path(nil, []), do: "/costs"
-  defp path(nil, query), do: "/costs?" <> URI.encode_query(query)
-  defp path(agent_id, []), do: "/costs/#{agent_id}"
-  defp path(agent_id, query), do: "/costs/#{agent_id}?" <> URI.encode_query(query)
+  defp costs_path(nil, []), do: "/costs"
+  defp costs_path(nil, query), do: "/costs?" <> URI.encode_query(query)
+  defp costs_path(agent_id, []), do: "/costs/#{agent_id}"
+  defp costs_path(agent_id, query), do: "/costs/#{agent_id}?" <> URI.encode_query(query)
 
   defp parse_days(value) do
     case Integer.parse(to_string(value)) do
