@@ -56,9 +56,6 @@ defmodule NornsWeb.AgentsLive do
             Sign in
           </button>
         </form>
-        <p class="text-xs text-gray-500 dark:text-gray-600 mt-4 text-center">
-          No account? <a href="/setup" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">Create a tenant</a>
-        </p>
       </div>
     <% else %>
       <div class="flex items-center justify-between mb-6">
