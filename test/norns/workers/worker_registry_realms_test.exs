@@ -75,10 +75,11 @@ defmodule Norns.Workers.WorkerRegistryRealmsTest do
   test "LLM tasks are realm-scoped too", %{tenant: tenant} do
     register(tenant, "llm-1", realms: [1], capabilities: [:llm])
 
-    {:ok, _, %{worker: nil}} = WorkerRegistry.dispatch_llm_task(tenant, %{messages: []}, from_pid: self(), realm: 2)
+    # Realm 2 never reaches llm-1 (it may fall to the shared :default pool).
+    {:ok, _, _} = WorkerRegistry.dispatch_llm_task(tenant, %{messages: [], model: "m"}, from_pid: self(), realm: 2)
     refute_receive {:pushed, "llm-1", _}, 50
 
-    {:ok, _, %{worker: pid}} = WorkerRegistry.dispatch_llm_task(tenant, %{messages: []}, from_pid: self(), realm: 1)
+    {:ok, _, %{worker: pid}} = WorkerRegistry.dispatch_llm_task(tenant, %{messages: [], model: "m"}, from_pid: self(), realm: 1)
     assert is_pid(pid)
     assert_receive {:pushed, "llm-1", {:llm_task, _}}, 1_000
   end
