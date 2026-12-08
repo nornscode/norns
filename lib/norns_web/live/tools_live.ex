@@ -14,10 +14,17 @@ defmodule NornsWeb.ToolsLive do
           |> Catalog.for_tenant()
           |> Enum.split_with(&(Catalog.source(&1) == "worker"))
 
-        {:ok, assign(socket, tenant: tenant, current_tenant: tenant, built_in: built_in, worker_tools: worker_tools)}
+        {:ok,
+         assign(socket,
+           tenant: tenant,
+           current_tenant: tenant,
+           built_in: built_in,
+           worker_tools: worker_tools,
+           health: Norns.Tools.Health.summary(tenant.id)
+         )}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, built_in: [], worker_tools: [])}
+        {:ok, assign(socket, tenant: nil, current_tenant: nil, built_in: [], worker_tools: [], health: [])}
     end
   end
 
@@ -31,6 +38,48 @@ defmodule NornsWeb.ToolsLive do
       </div>
     <% else %>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white mb-6">Tools</h1>
+
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
+      <%= if @health == [] do %>
+        <p class="text-xs text-gray-500 dark:text-gray-600 mb-8">No tool calls yet.</p>
+      <% else %>
+        <div class="overflow-x-auto mb-8">
+          <table id="tool-health" class="w-full text-xs text-left">
+            <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
+              <tr>
+                <th class="py-1 pr-4">Tool</th>
+                <th class="py-1 pr-4 text-right">Calls</th>
+                <th class="py-1 pr-4 text-right">Success</th>
+                <th class="py-1 pr-4 text-right">Errors</th>
+                <th class="py-1 pr-4 text-right">Timeouts</th>
+                <th class="py-1 pr-4 text-right">Avg ms</th>
+                <th class="py-1 pr-4 text-right">Max ms</th>
+                <th class="py-1 pr-4 text-right">Avg size</th>
+                <th class="py-1 pr-4 text-right">Max size</th>
+                <th class="py-1 pr-4 text-right" title="Estimated tokens added to context, all calls">Tokens</th>
+                <th class="py-1 text-right" title="Average share of the context window one result takes">Ctx share</th>
+              </tr>
+            </thead>
+            <tbody class="text-gray-900 dark:text-white">
+              <%= for row <- @health do %>
+                <tr class="border-b border-gray-100 dark:border-gray-900">
+                  <td class="py-1 pr-4"><%= row.name %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.calls %></td>
+                  <td class={"py-1 pr-4 text-right #{success_class(row.success_rate)}"}><%= percent(row.success_rate) %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.errors %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.timeouts %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.avg_ms || "–" %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.max_ms || "–" %></td>
+                  <td class="py-1 pr-4 text-right"><%= bytes(row.avg_bytes) %></td>
+                  <td class="py-1 pr-4 text-right"><%= bytes(row.max_bytes) %></td>
+                  <td class="py-1 pr-4 text-right"><%= row.total_tokens %></td>
+                  <td class="py-1 text-right"><%= percent(row.avg_context_share) %></td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
 
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Built-in</h2>
       <div class="space-y-1 mb-8">
@@ -66,6 +115,19 @@ defmodule NornsWeb.ToolsLive do
     <% end %>
     """
   end
+
+  defp percent(nil), do: "–"
+  defp percent(rate), do: "#{Float.round(rate * 100, 1)}%"
+
+  defp success_class(nil), do: ""
+  defp success_class(rate) when rate >= 0.99, do: "text-green-700 dark:text-green-500"
+  defp success_class(rate) when rate >= 0.9, do: "text-yellow-700 dark:text-yellow-500"
+  defp success_class(_), do: "text-red-700 dark:text-red-500"
+
+  defp bytes(nil), do: "–"
+  defp bytes(n) when n < 1024, do: "#{n} B"
+  defp bytes(n) when n < 1_048_576, do: "#{Float.round(n / 1024, 1)} KB"
+  defp bytes(n), do: "#{Float.round(n / 1_048_576, 1)} MB"
 
   defp load_tenant(%{"tenant_id" => tenant_id}) do
     {:ok, Norns.Tenants.get_tenant!(tenant_id)}
