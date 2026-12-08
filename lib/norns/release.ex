@@ -1,5 +1,14 @@
 defmodule Norns.Release do
-  @moduledoc "Release tasks for running migrations in production."
+  @moduledoc """
+  Release tasks: migrations, and creating tenants from an operator shell.
+
+  There is no public sign-up. An operator creates a tenant with
+
+      bin/norns eval 'Norns.Release.create_tenant("Acme")'
+
+  (or `fly ssh console -C "/app/bin/norns eval '...'"` on Fly), which prints
+  the tenant's API key once. Locally: `mix run -e 'Norns.Release.create_tenant("Acme")'`.
+  """
 
   @app :norns
 
@@ -14,6 +23,34 @@ defmodule Norns.Release do
   def rollback(repo, version) do
     load_app()
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))
+  end
+
+  @doc "Create a tenant with one full API key and print the key. Returns `{:ok, tenant, key}`."
+  def create_tenant(name) when is_binary(name) and name != "" do
+    {:ok, _} = Application.ensure_all_started(@app)
+
+    slug =
+      name
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+      |> case do
+        "" -> "tenant"
+        base -> base
+      end
+
+    key = Norns.Tenants.generate_api_key()
+
+    case Norns.Tenants.create_tenant(%{name: name, slug: slug, api_keys: %{"norns" => key}}) do
+      {:ok, tenant} ->
+        IO.puts("Created tenant #{tenant.name} (#{tenant.slug}, id #{tenant.id})")
+        IO.puts("API key (shown once): #{key}")
+        {:ok, tenant, key}
+
+      {:error, changeset} ->
+        IO.puts("Could not create tenant: #{inspect(changeset.errors)}")
+        {:error, changeset}
+    end
   end
 
   defp repos do
