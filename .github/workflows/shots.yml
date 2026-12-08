@@ -2,8 +2,11 @@ name: Shots (temporary)
 on:
   push:
     branches: [claude/project-thread-3j1hyg]
+permissions:
+  contents: write
 jobs:
   shots:
+    if: "!contains(github.event.head_commit.message, 'shots:')"
     runs-on: ubuntu-latest
     env:
       MIX_ENV: dev
@@ -34,6 +37,7 @@ jobs:
         env: { NODE_PATH: scripts/shots/node_modules }
       - if: always()
         run: tail -50 /tmp/server.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: shots }
+      - run: |
+          mkdir -p docs/screenshots && cp shots/*.png docs/screenshots/
+          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots && git commit -m "shots: costs page screenshots" && git push
