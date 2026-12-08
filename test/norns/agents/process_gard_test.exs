@@ -29,8 +29,14 @@ defmodule Norns.Agents.ProcessGardTest do
   defp start_worker(tenant, opts) do
     {:ok, pid} = Norns.TestWorker.start_link(Keyword.merge([tenant: tenant.id, name: nil, capabilities: [:tools]], opts))
 
+    # The worker can be shutting down on its own as the test ends (its
+    # socket's owner is gone), so a stop racing that exit is not a failure.
     on_exit(fn ->
-      if Process.alive?(pid), do: GenServer.stop(pid)
+      try do
+        if Process.alive?(pid), do: GenServer.stop(pid)
+      catch
+        :exit, _ -> :ok
+      end
     end)
 
     pid
