@@ -28,6 +28,8 @@ defmodule NornsWeb.Router do
     live "/gards", GardsLive
     live "/realms", RealmsLive
     live "/telemetry", TelemetryLive
+    live "/costs", CostsLive
+    live "/costs/:agent_id", CostsLive
     post "/sign-out", SignOutController, :create
   end
 
