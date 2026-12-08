@@ -129,7 +129,6 @@ defmodule Norns.Conversations do
     )
   end
 
-  @doc "One conversation of a tenant with its agent and latest run, or nil."
   @doc """
   Whether conversation `id` is the tenant's and its agent is in the realm
   scope `realms`.
@@ -153,6 +152,7 @@ defmodule Norns.Conversations do
   defp realm_filter(query, :all), do: query
   defp realm_filter(query, ids) when is_list(ids), do: where(query, [c, a], a.realm_id in ^ids)
 
+  @doc "One conversation of a tenant with its agent and latest run, or nil."
   def get_session(tenant_id, id) do
     case Repo.get_by(Conversation, id: id, tenant_id: tenant_id) do
       nil -> nil
