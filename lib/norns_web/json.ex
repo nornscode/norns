@@ -55,6 +55,7 @@ defmodule NornsWeb.JSON do
       name: gard.name,
       status: gard.status,
       template: gard.template,
+      realms: realms_json(gard.realm_ids),
       metadata: gard.metadata || %{},
       inserted_at: gard.inserted_at,
       updated_at: gard.updated_at
@@ -70,6 +71,7 @@ defmodule NornsWeb.JSON do
       tools: worker.tools,
       capabilities: worker.capabilities,
       enabled: worker.enabled,
+      realms: realms_json(worker.realm_ids),
       awake: Keyword.get(opts, :awake, false),
       last_woken_at: Keyword.get(opts, :last_woken_at),
       inserted_at: worker.inserted_at,
@@ -78,6 +80,10 @@ defmodule NornsWeb.JSON do
 
     if Keyword.get(opts, :secret, false), do: Map.put(base, :secret, worker.secret), else: base
   end
+
+  # A `realm_ids` column as the API shows it: "all" or the ids.
+  defp realms_json(nil), do: "all"
+  defp realms_json(ids), do: ids
 
   def run_webhook(webhook, opts \\ []) do
     base = %{

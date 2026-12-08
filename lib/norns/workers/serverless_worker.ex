@@ -36,6 +36,10 @@ defmodule Norns.Workers.ServerlessWorker do
     field :tools, {:array, :map}, default: []
     field :capabilities, {:array, :string}, default: ["tools"]
     field :enabled, :boolean, default: true
+    # The realms whose agents are offered its tools and may wake it; NULL is
+    # every realm. `realms` on create/update: "all" or ids/slugs; default:
+    # the default realm.
+    field :realm_ids, {:array, :integer}
     # Set by the registry when it wakes the worker, never by the client.
     field :last_woken_at, :utc_datetime_usec
 
@@ -48,6 +52,7 @@ defmodule Norns.Workers.ServerlessWorker do
     worker
     |> cast(attrs, [:tenant_id, :worker_id, :wake_url, :tools, :capabilities, :enabled])
     |> validate_required([:tenant_id, :worker_id, :wake_url])
+    |> Norns.Realms.cast_realms(attrs)
     |> validate_url()
     |> validate_tools()
     |> validate_subset(:capabilities, @capabilities)
@@ -55,6 +60,9 @@ defmodule Norns.Workers.ServerlessWorker do
     |> put_secret()
     |> unique_constraint(:worker_id, name: :serverless_workers_tenant_id_worker_id_index)
   end
+
+  @doc "The realm scope it serves: `:all` or realm ids."
+  def realms(%__MODULE__{realm_ids: ids}), do: Norns.Realms.from_column(ids)
 
   @doc "Tool names this worker declares."
   def tool_names(%__MODULE__{tools: tools}), do: Enum.map(tools, & &1["name"])

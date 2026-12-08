@@ -33,6 +33,17 @@ defmodule Norns.Gards do
 
   def get_gard(_tenant_id, _id), do: nil
 
+  @doc """
+  A gard a run in `realm_id` may be bound to, or nil: a gard of another
+  realm reads as not found, as its worker would never take that run's tasks.
+  """
+  def get_gard_for_realm(tenant_id, id, realm_id) do
+    case get_gard(tenant_id, id) do
+      %Gard{} = gard -> if Gard.serves_realm?(gard, realm_id), do: gard
+      nil -> nil
+    end
+  end
+
   def create_gard(attrs) do
     %Gard{}
     |> Gard.changeset(attrs)

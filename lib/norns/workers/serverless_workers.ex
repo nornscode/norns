@@ -24,6 +24,12 @@ defmodule Norns.Workers.ServerlessWorkers do
     Repo.get_by(ServerlessWorker, id: id, tenant_id: tenant_id)
   end
 
+  def get_by_worker_id(tenant_id, worker_id) when is_binary(worker_id) do
+    Repo.get_by(ServerlessWorker, tenant_id: tenant_id, worker_id: worker_id)
+  end
+
+  def get_by_worker_id(_tenant_id, _worker_id), do: nil
+
   def create_serverless_worker(attrs) do
     %ServerlessWorker{}
     |> ServerlessWorker.changeset(attrs)

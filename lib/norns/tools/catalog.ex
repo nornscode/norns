@@ -37,9 +37,11 @@ defmodule Norns.Tools.Catalog do
       gard winning a name collision; each carries the gard dispatch will
       send it to (`Tool.gard`). Without it, no-gard workers' tools only. A
       list offered to a model must only name tools dispatch can reach
+    * `:realm` — only worker tools of workers serving that realm (the
+      agent's). Without it, every realm's
 
   With no options this is the tenant-wide view a tools page wants. With all
-  three it is exactly what one agent is offered on its next step — and that
+  of them it is exactly what one agent is offered on its next step — and that
   is the point: an agent used to compose this itself, so the page could
   describe a tool surface no agent actually had.
   """
@@ -47,7 +49,7 @@ defmodule Norns.Tools.Catalog do
   def for_tenant(tenant_id, opts \\ []) do
     policy = Keyword.get(opts, :policy, %ToolPolicy{})
     extra = ToolPolicy.filter(policy, Keyword.get(opts, :extra, []))
-    worker = ToolPolicy.filter(policy, WorkerRegistry.available_tools(tenant_id, gard: Keyword.get(opts, :gard)))
+    worker = ToolPolicy.filter(policy, WorkerRegistry.available_tools(tenant_id, Keyword.take(opts, [:gard, :realm])))
 
     builtins = ToolPolicy.filter(policy, Builtins.all())
     others = Enum.reject(extra ++ worker, &Builtins.builtin?(&1.name))

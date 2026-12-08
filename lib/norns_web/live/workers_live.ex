@@ -22,7 +22,7 @@ defmodule NornsWeb.WorkersLive do
         {:ok, assign(socket, tenant: tenant, current_tenant: tenant) |> load_workers()}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, workers: [], asleep: [])}
+        {:ok, assign(socket, tenant: nil, current_tenant: nil, workers: [], asleep: [], realm_names: %{})}
     end
   end
 
@@ -51,7 +51,9 @@ defmodule NornsWeb.WorkersLive do
       |> Enum.reject(& &1.awake)
       |> Enum.sort_by(& &1.worker_id)
 
-    assign(socket, workers: workers, asleep: asleep)
+    realm_names = tenant.id |> Norns.Realms.list_realms() |> Map.new(&{&1.id, &1.slug})
+
+    assign(socket, workers: workers, asleep: asleep, realm_names: realm_names)
   end
 
   @impl true
@@ -90,6 +92,7 @@ defmodule NornsWeb.WorkersLive do
                 <%= if worker.gard do %>
                   <a href="/gards" class="text-xs text-blue-700 dark:text-blue-500 hover:underline">gard <%= worker.gard %></a>
                 <% end %>
+                <NornsWeb.RealmBadges.realm_badges realms={worker.realms} names={@realm_names} />
                 <span class="text-xs text-gray-500 ml-auto">
                   connected <.local_time id={"worker-#{worker.worker_id}-at"} at={worker.connected_at} format="time" />
                 </span>
@@ -118,6 +121,7 @@ defmodule NornsWeb.WorkersLive do
                   <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
                 <% end %>
                 <span class="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400">serverless</span>
+                <NornsWeb.RealmBadges.realm_badges realms={worker.realms} names={@realm_names} />
                 <span class="text-xs text-gray-500 ml-auto">
                   <%= if worker.last_woken_at do %>
                     last woken <.local_time id={"asleep-#{worker.worker_id}-at"} at={worker.last_woken_at} format="time" />

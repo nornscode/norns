@@ -296,4 +296,69 @@ defmodule NornsWeb.WorkerChannelTest do
       assert :error = connect(NornsWeb.AgentSocket, %{"token" => key.token})
     end
   end
+  describe "realms" do
+    @tool [%{"name" => "t", "description" => "t", "input_schema" => %{}}]
+
+    defp join_lobby(socket, worker_id, extra \\ %{}) do
+      subscribe_and_join(socket, WorkerChannel, "worker:lobby", Map.merge(%{"worker_id" => worker_id, "tools" => @tool}, extra))
+    end
+
+    defp realms_of(tenant_id, worker_id) do
+      tenant_id |> WorkerRegistry.connected_workers() |> Enum.find(&(&1.worker_id == worker_id)) |> Map.get(:realms)
+    end
+
+    test "a worker that names no realm serves the default realm", %{socket: socket, tenant: tenant} do
+      default = Norns.Realms.default_realm!(tenant.id)
+      {:ok, _, _} = join_lobby(socket, "legacy")
+      assert realms_of(tenant.id, "legacy") == [default.id]
+      WorkerRegistry.unregister_worker(tenant.id, "legacy")
+    end
+
+    test "a worker may opt into all realms or several by slug", %{socket: socket, tenant: tenant} do
+      {:ok, goodhype} = Norns.Realms.create_realm(tenant.id, %{name: "GoodHype"})
+      default = Norns.Realms.default_realm!(tenant.id)
+
+      {:ok, _, _} = join_lobby(socket, "shared", %{"realms" => "all"})
+      assert realms_of(tenant.id, "shared") == :all
+
+      {:ok, _, _} = join_lobby(socket, "two", %{"realms" => ["default", goodhype.slug]})
+      assert realms_of(tenant.id, "two") == Enum.sort([default.id, goodhype.id])
+
+      assert {:error, %{code: "invalid_realms"}} = join_lobby(socket, "bad", %{"realms" => ["nope"]})
+
+      WorkerRegistry.unregister_worker(tenant.id, "shared")
+      WorkerRegistry.unregister_worker(tenant.id, "two")
+    end
+
+    test "a key over some realms joins within them", %{tenant: tenant} do
+      {:ok, goodhype} = Norns.Realms.create_realm(tenant.id, %{name: "GoodHype"})
+
+      {:ok, key} =
+        Norns.Tenants.create_api_key(tenant.id, %{name: "gh", scope: %{"kind" => "api", "realms" => [goodhype.id]}})
+
+      {:ok, socket} = connect(WorkerSocket, %{"token" => key.token})
+
+      assert {:error, %{reason: "realms_exceed_key_scope"}} = join_lobby(socket, "greedy", %{"realms" => "all"})
+
+      {:ok, _, _} = join_lobby(socket, "gh-worker")
+      assert realms_of(tenant.id, "gh-worker") == [goodhype.id]
+
+      # A gard of another realm is not this key's to claim.
+      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "fulla-box"})
+
+      assert {:error, %{reason: "gard_not_in_key_realms"}} =
+               join_lobby(socket, "box", %{"gard" => gard.id, "claim_token" => gard.claim_token})
+
+      WorkerRegistry.unregister_worker(tenant.id, "gh-worker")
+    end
+
+    test "a gard's worker serves the gard's realms", %{socket: socket, tenant: tenant} do
+      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "shared-box", realms: "all"})
+
+      {:ok, _, _} = join_lobby(socket, "box", %{"gard" => gard.id, "claim_token" => gard.claim_token})
+      assert realms_of(tenant.id, "box") == :all
+
+      WorkerRegistry.unregister_worker(tenant.id, "box")
+    end
+  end
 end

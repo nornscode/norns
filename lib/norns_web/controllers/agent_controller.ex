@@ -100,7 +100,7 @@ defmodule NornsWeb.AgentController do
     opts = if Map.get(params, "interject") == true, do: Keyword.put(opts, :interject, true), else: opts
 
     with {:ok, agent} <- fetch_agent(conn, agent_id),
-         {:ok, opts} <- put_gard_opt(opts, tenant.id, Map.get(params, "gard_id")) do
+         {:ok, opts} <- put_gard_opt(opts, agent, Map.get(params, "gard_id")) do
       case Registry.send_message(tenant.id, agent.id, content, opts) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
         {:error, :busy} -> conn |> put_status(409) |> json(%{error: "agent is busy"})
@@ -113,12 +113,13 @@ defmodule NornsWeb.AgentController do
     conn |> put_status(422) |> json(%{error: "missing required field: content"})
   end
 
-  # A gard id from another tenant (or a typo) would create a run no worker can
-  # ever serve — reject it as not-found rather than letting it queue to timeout.
-  defp put_gard_opt(opts, _tenant_id, nil), do: {:ok, opts}
+  # A gard id from another tenant or realm (or a typo) would create a run no
+  # worker can ever serve — reject it as not-found rather than letting it
+  # queue to timeout.
+  defp put_gard_opt(opts, _agent, nil), do: {:ok, opts}
 
-  defp put_gard_opt(opts, tenant_id, gard_id) do
-    case Norns.Gards.get_gard(tenant_id, gard_id) do
+  defp put_gard_opt(opts, agent, gard_id) do
+    case Norns.Gards.get_gard_for_realm(agent.tenant_id, gard_id, agent.realm_id) do
       nil -> {:error, :not_found}
       gard -> {:ok, Keyword.put(opts, :gard_id, gard.id)}
     end

@@ -9,7 +9,7 @@ defmodule NornsWeb.AgentChannel do
 
     # The agent must be this tenant's, and in the key's realms.
     case Agents.fetch_agent(socket.assigns.tenant_id, agent_id_str, realms) do
-      {:ok, agent} -> {:ok, assign(socket, :agent_id, agent.id)}
+      {:ok, agent} -> {:ok, socket |> assign(:agent_id, agent.id) |> assign(:realm_id, agent.realm_id)}
       {:error, :not_found} -> {:error, %{reason: "not found"}}
     end
   end
@@ -19,7 +19,7 @@ defmodule NornsWeb.AgentChannel do
     tenant_id = socket.assigns.tenant_id
     agent_id = socket.assigns.agent_id
 
-    with {:ok, gard_id} <- validate_gard(tenant_id, Map.get(params, "gard_id")),
+    with {:ok, gard_id} <- validate_gard(tenant_id, socket.assigns[:realm_id], Map.get(params, "gard_id")),
          {:ok, run_id} <-
            Norns.Agents.Registry.send_message(tenant_id, agent_id, content, gard_id: gard_id) do
       {:reply, {:ok, %{run_id: run_id}}, socket}
@@ -30,12 +30,13 @@ defmodule NornsWeb.AgentChannel do
     end
   end
 
-  # A gard id from another tenant (or a typo) would create a run no worker can
-  # ever serve — reject it up front rather than letting it queue to timeout.
-  defp validate_gard(_tenant_id, nil), do: {:ok, nil}
+  # A gard id from another tenant or realm (or a typo) would create a run no
+  # worker can ever serve — reject it up front rather than letting it queue
+  # to timeout.
+  defp validate_gard(_tenant_id, _realm_id, nil), do: {:ok, nil}
 
-  defp validate_gard(tenant_id, gard_id) do
-    case Norns.Gards.get_gard(tenant_id, gard_id) do
+  defp validate_gard(tenant_id, realm_id, gard_id) do
+    case Norns.Gards.get_gard_for_realm(tenant_id, gard_id, realm_id) do
       nil -> {:error, :gard_not_found}
       gard -> {:ok, gard.id}
     end

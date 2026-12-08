@@ -24,6 +24,28 @@ defmodule Norns.GardsTest do
     end
   end
 
+  describe "realms" do
+    test "a gard serves the default realm unless told otherwise", %{tenant: tenant} do
+      default = Norns.Realms.default_realm!(tenant.id)
+      {:ok, goodhype} = Norns.Realms.create_realm(tenant.id, %{name: "GoodHype"})
+
+      gard = create_gard(tenant)
+      assert gard.realm_ids == [default.id]
+      assert Gards.get_gard_for_realm(tenant.id, gard.id, default.id)
+      refute Gards.get_gard_for_realm(tenant.id, gard.id, goodhype.id)
+
+      shared = create_gard(tenant, %{realms: "all"})
+      assert shared.realm_ids == nil
+      assert Gards.get_gard_for_realm(tenant.id, shared.id, goodhype.id)
+
+      gh = create_gard(tenant, %{realms: ["goodhype"]})
+      assert gh.realm_ids == [goodhype.id]
+
+      assert {:error, changeset} = Gards.create_gard(%{tenant_id: tenant.id, realms: ["nope"]})
+      assert {"realm not found", _} = changeset.errors[:realms]
+    end
+  end
+
   describe "claim/3" do
     test "a valid token claims a pending gard", %{tenant: tenant} do
       gard = create_gard(tenant)

@@ -1166,6 +1166,17 @@ components:
             enum: [llm, tools]
         enabled:
           type: boolean
+        realms:
+          description: >-
+            The realms whose agents are offered its tools and may wake it:
+            "all", or realm ids (ids or slugs on create/update). Left out on
+            create: the default realm.
+          oneOf:
+            - type: string
+              enum: [all]
+            - type: array
+              items:
+                type: integer
         awake:
           type: boolean
           description: An incarnation is connected right now.
