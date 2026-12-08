@@ -44,7 +44,7 @@ lib/norns_web/
   cache_body_reader.ex — caches raw request body for hook signature verification
   controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Telemetry
   channels/         — AgentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
-  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, TelemetryLive, SetupLive
+  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, TelemetryLive
   components/       — Layouts (root + app)
   json.ex           — Serialization helpers
 ```

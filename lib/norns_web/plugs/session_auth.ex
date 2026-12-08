@@ -4,7 +4,6 @@ defmodule NornsWeb.Plugs.SessionAuth do
 
   - ?token=<api_key> in query params authenticates and stores in session
   - Session tenant_id is loaded on subsequent requests
-  - If no tenants exist, redirects to /setup
   - If not authenticated, assigns current_tenant: nil (LiveViews show auth prompt)
   """
 
@@ -41,15 +40,8 @@ defmodule NornsWeb.Plugs.SessionAuth do
             |> assign(:current_tenant, nil)
         end
 
-      # No auth — check if any tenants exist
       true ->
-        if conn.request_path != "/setup" and Norns.Tenants.list_tenants() == [] do
-          conn
-          |> redirect(to: "/setup")
-          |> halt()
-        else
-          assign(conn, :current_tenant, nil)
-        end
+        assign(conn, :current_tenant, nil)
     end
   end
 end
