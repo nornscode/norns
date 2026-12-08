@@ -34,7 +34,7 @@ defmodule Norns.Realms.Realm do
     |> validate_format(:slug, ~r/^[a-z0-9][a-z0-9-]{0,62}$/,
       message: "lowercase letters, digits and dashes, 63 at most"
     )
-    |> unique_constraint([:tenant_id, :slug], message: "a realm with this slug already exists")
+    |> unique_constraint(:slug, name: :realms_tenant_id_slug_index, message: "a realm with this slug already exists")
     |> foreign_key_constraint(:tenant_id)
   end
 
