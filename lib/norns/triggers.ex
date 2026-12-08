@@ -26,20 +26,18 @@ defmodule Norns.Triggers do
 
   @placeholder ~r/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/
 
-  def list_triggers(tenant_id) do
-    Repo.all(from t in Trigger, where: t.tenant_id == ^tenant_id, order_by: t.id)
+  @doc "The tenant's triggers, optionally of one agent, within a realm scope (`Norns.Realms`)."
+  def list_triggers(tenant_id, agent_id \\ nil, realms \\ :all) do
+    from(t in Trigger, where: t.tenant_id == ^tenant_id, order_by: t.id)
+    |> then(fn q -> if agent_id, do: where(q, [t], t.agent_id == ^agent_id), else: q end)
+    |> Norns.Realms.scope_by_agent(realms)
+    |> Repo.all()
   end
 
-  def list_triggers(tenant_id, agent_id) do
-    Repo.all(
-      from t in Trigger,
-        where: t.tenant_id == ^tenant_id and t.agent_id == ^agent_id,
-        order_by: t.id
-    )
-  end
-
-  def get_trigger(tenant_id, id) do
-    Repo.get_by(Trigger, id: id, tenant_id: tenant_id)
+  def get_trigger(tenant_id, id, realms \\ :all) do
+    from(t in Trigger, where: t.tenant_id == ^tenant_id and t.id == ^id)
+    |> Norns.Realms.scope_by_agent(realms)
+    |> Repo.one()
   end
 
   def create_trigger(attrs) do
@@ -97,7 +95,8 @@ defmodule Norns.Triggers do
   def fire(%Trigger{} = trigger), do: start_run(trigger, trigger.message)
 
   @doc """
-  Deliver the event `name` with `payload` (a string-keyed map) to `tenant_id`:
+  Deliver the event `name` with `payload` (a string-keyed map) to `tenant_id`
+  (only to the triggers of agents in `realms`, a realm scope):
   every enabled event trigger subscribed to `name` whose `event_filter`
   matches the payload starts a run with the trigger's message, rendered
   against the payload.
@@ -108,14 +107,17 @@ defmodule Norns.Triggers do
   is: an event is not a person, and must not land as the answer to an open
   question. No subscriber is not an error.
   """
-  def fire_event(tenant_id, name, payload) when is_map(payload) do
+  def fire_event(tenant_id, name, payload, realms \\ :all)
+
+  def fire_event(tenant_id, name, payload, realms) when is_map(payload) do
     if Trigger.valid_event_name?(name) do
       triggers =
-        Repo.all(
-          from t in Trigger,
-            where: t.tenant_id == ^tenant_id and t.kind == "event" and t.event == ^name and t.enabled == true,
-            order_by: t.id
+        from(t in Trigger,
+          where: t.tenant_id == ^tenant_id and t.kind == "event" and t.event == ^name and t.enabled == true,
+          order_by: t.id
         )
+        |> Norns.Realms.scope_by_agent(realms)
+        |> Repo.all()
 
       result =
         triggers
@@ -138,7 +140,7 @@ defmodule Norns.Triggers do
     end
   end
 
-  def fire_event(_tenant_id, _name, _payload), do: {:error, :invalid_event}
+  def fire_event(_tenant_id, _name, _payload, _realms), do: {:error, :invalid_event}
 
   @doc """
   The message an event trigger starts its run with: `{{dot.path}}` replaced

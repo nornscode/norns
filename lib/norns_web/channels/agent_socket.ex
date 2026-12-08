@@ -5,9 +5,13 @@ defmodule NornsWeb.AgentSocket do
 
   @impl true
   def connect(%{"token" => token}, socket, _connect_info) do
-    case Norns.Tenants.get_tenant_by_api_key(token) do
-      {:ok, tenant} ->
-        {:ok, assign(socket, :tenant_id, tenant.id)}
+    # A legacy tenant key or an api key; a worker key has no business here.
+    case Norns.Tenants.authenticate(token) do
+      {:ok, tenant, key} ->
+        case Norns.Tenants.realms_for(key) do
+          [] -> :error
+          realms -> {:ok, socket |> assign(:tenant_id, tenant.id) |> assign(:realms, realms)}
+        end
 
       _ ->
         :error

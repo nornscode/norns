@@ -5,34 +5,34 @@ defmodule NornsWeb.HookController do
 
   def index(conn, _params) do
     tenant = conn.assigns.current_tenant
-    json(conn, %{data: Enum.map(Hooks.list_hooks(tenant.id), &NornsWeb.JSON.hook/1)})
+    json(conn, %{data: Enum.map(Hooks.list_hooks(tenant.id, NornsWeb.RealmScope.realms(conn)), &NornsWeb.JSON.hook/1)})
   end
 
   def create(conn, params) do
     tenant = conn.assigns.current_tenant
     attrs = params |> Map.drop(["token"]) |> Map.put("tenant_id", tenant.id)
 
-    case Hooks.create_hook(attrs) do
-      {:ok, hook} ->
-        conn |> put_status(201) |> json(%{data: NornsWeb.JSON.hook(hook)})
+    if NornsWeb.RealmScope.agent_allowed?(conn, params["agent_id"]) do
+      case Hooks.create_hook(attrs) do
+        {:ok, hook} ->
+          conn |> put_status(201) |> json(%{data: NornsWeb.JSON.hook(hook)})
 
-      {:error, changeset} ->
-        conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+        {:error, changeset} ->
+          conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+      end
+    else
+      conn |> put_status(422) |> json(%{error: %{agent_id: ["does not exist"]}})
     end
   end
 
   def show(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, hook} <- fetch_hook(tenant.id, id) do
+    with {:ok, hook} <- fetch_hook(conn, id) do
       json(conn, %{data: NornsWeb.JSON.hook(hook)})
     end
   end
 
   def update(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, hook} <- fetch_hook(tenant.id, id) do
+    with {:ok, hook} <- fetch_hook(conn, id) do
       attrs = Map.drop(params, ["id", "tenant_id", "agent_id", "token"])
 
       case Hooks.update_hook(hook, attrs) do
@@ -46,16 +46,14 @@ defmodule NornsWeb.HookController do
   end
 
   def delete(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, hook} <- fetch_hook(tenant.id, id) do
+    with {:ok, hook} <- fetch_hook(conn, id) do
       {:ok, _} = Hooks.delete_hook(hook)
       send_resp(conn, 204, "")
     end
   end
 
-  defp fetch_hook(tenant_id, id) do
-    case Hooks.get_hook(tenant_id, id) do
+  defp fetch_hook(conn, id) do
+    case Hooks.get_hook(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
       nil -> {:error, :not_found}
       hook -> {:ok, hook}
     end

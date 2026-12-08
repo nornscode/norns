@@ -3,39 +3,44 @@ defmodule NornsWeb.AgentController do
 
   alias Norns.{Agents, Runs}
   alias Norns.Agents.{Process, Registry}
+  alias NornsWeb.RealmScope
 
   def index(conn, _params) do
     tenant = conn.assigns.current_tenant
-    agents = Agents.list_agents(tenant.id)
+    agents = Agents.list_agents(tenant.id, RealmScope.realms(conn))
     json(conn, %{data: Enum.map(agents, &NornsWeb.JSON.agent/1)})
   end
 
   def create(conn, params) do
     tenant = conn.assigns.current_tenant
-    attrs = Map.put(params, "tenant_id", tenant.id)
 
-    case Agents.create_agent(attrs) do
-      {:ok, agent} ->
-        conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
+    case RealmScope.realm_for_create(conn, params) do
+      {:ok, realm} ->
+        attrs = params |> Map.drop(["realm"]) |> Map.merge(%{"tenant_id" => tenant.id, "realm_id" => realm.id})
 
-      {:error, changeset} ->
-        conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+        case Agents.create_agent(attrs) do
+          {:ok, agent} ->
+            conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
+
+          {:error, changeset} ->
+            conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+        end
+
+      {:error, message} ->
+        conn |> put_status(422) |> json(%{error: %{realm: [message]}})
     end
   end
 
   def show(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, agent} <- fetch_agent(id, tenant.id) do
+    with {:ok, agent} <- fetch_agent(conn, id) do
       json(conn, %{data: NornsWeb.JSON.agent(agent)})
     end
   end
 
   def update(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, agent} <- fetch_agent(id, tenant.id) do
-      attrs = Map.drop(params, ["id", "tenant_id"])
+    with {:ok, agent} <- fetch_agent(conn, id) do
+      # An agent stays in its realm: its runs are already there.
+      attrs = Map.drop(params, ["id", "tenant_id", "realm_id", "realm"])
 
       case Agents.update_agent(agent, attrs) do
         {:ok, agent} ->
@@ -55,7 +60,7 @@ defmodule NornsWeb.AgentController do
     tenant = conn.assigns.current_tenant
     force = Map.get(params, "force") in [true, "true"]
 
-    with {:ok, agent} <- fetch_agent(id, tenant.id) do
+    with {:ok, agent} <- fetch_agent(conn, id) do
       case Agents.archive(tenant.id, agent.id, force: force) do
         :ok ->
           send_resp(conn, 204, "")
@@ -74,7 +79,7 @@ defmodule NornsWeb.AgentController do
   def status(conn, %{"agent_id" => agent_id}) do
     tenant = conn.assigns.current_tenant
 
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id) do
+    with {:ok, agent} <- fetch_agent(conn, agent_id) do
       case Registry.lookup(tenant.id, agent.id) do
         {:ok, pid} ->
           state = Process.get_state(pid)
@@ -94,7 +99,7 @@ defmodule NornsWeb.AgentController do
     opts = if is_map(context), do: Keyword.put(opts, :context, context), else: opts
     opts = if Map.get(params, "interject") == true, do: Keyword.put(opts, :interject, true), else: opts
 
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id),
+    with {:ok, agent} <- fetch_agent(conn, agent_id),
          {:ok, opts} <- put_gard_opt(opts, tenant.id, Map.get(params, "gard_id")) do
       case Registry.send_message(tenant.id, agent.id, content, opts) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
@@ -120,24 +125,14 @@ defmodule NornsWeb.AgentController do
   end
 
   def runs(conn, %{"agent_id" => agent_id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id) do
+    with {:ok, agent} <- fetch_agent(conn, agent_id) do
       runs = Runs.list_runs(agent.id)
       json(conn, %{data: Enum.map(runs, &NornsWeb.JSON.run/1)})
     end
   end
 
-  defp fetch_agent(id, tenant_id) do
-    agent = Agents.get_agent!(id)
-
-    if agent.tenant_id == tenant_id do
-      {:ok, agent}
-    else
-      {:error, :not_found}
-    end
-  rescue
-    Ecto.NoResultsError -> {:error, :not_found}
+  defp fetch_agent(conn, id) do
+    Agents.fetch_agent(conn.assigns.current_tenant.id, id, RealmScope.realms(conn))
   end
 
   defp format_errors(changeset) do

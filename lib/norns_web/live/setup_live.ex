@@ -94,10 +94,10 @@ defmodule NornsWeb.SetupLive do
       slug = __MODULE__.Slug.slugify(name)
       api_key = Tenants.generate_api_key()
 
-      case Tenants.create_tenant(%{name: name, slug: slug, api_keys: %{"norns" => api_key}}) do
-        {:ok, tenant} ->
-          {:noreply, assign(socket, step: :done, created_tenant: tenant, api_key: api_key, error: nil)}
-
+      with {:ok, tenant} <- Tenants.create_tenant(%{name: name, slug: slug}),
+           {:ok, _key} <- Tenants.create_admin_key(tenant.id, "norns", token: api_key) do
+        {:noreply, assign(socket, step: :done, created_tenant: tenant, api_key: api_key, error: nil)}
+      else
         {:error, changeset} ->
           error =
             changeset

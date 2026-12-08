@@ -22,6 +22,7 @@ defmodule NornsWeb.AgentsLive do
            current_tenant: tenant,
            agents: agents,
            agent_states: build_states(agents, tenant),
+           realms: Norns.Realms.list_realms(tenant.id),
            show_create: false,
            create_error: nil
          )}
@@ -33,6 +34,7 @@ defmodule NornsWeb.AgentsLive do
            current_tenant: nil,
            agents: [],
            agent_states: %{},
+           realms: [],
            show_create: false,
            create_error: nil
          )}
@@ -94,6 +96,15 @@ defmodule NornsWeb.AgentsLive do
               </div>
             </div>
             <div>
+              <label class="text-xs text-gray-500 block mb-1">Realm</label>
+              <select name="realm_id"
+                class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
+                <%= for realm <- @realms do %>
+                  <option value={realm.id} selected={realm.slug == "default"}><%= realm.name %> (<%= realm.slug %>)</option>
+                <% end %>
+              </select>
+            </div>
+            <div>
               <label class="text-xs text-gray-500 block mb-1">System prompt</label>
               <textarea name="system_prompt" rows="3" required placeholder="You are a helpful assistant."
                 class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-600 focus:outline-none focus:border-gray-500"></textarea>
@@ -127,6 +138,9 @@ defmodule NornsWeb.AgentsLive do
                   <%= agent.name %>
                 </a>
                 <span class="text-xs text-gray-500 dark:text-gray-600"><%= agent.model %></span>
+                <%= if length(@realms) > 1 do %>
+                  <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5"><%= realm_slug(@realms, agent.realm_id) %></span>
+                <% end %>
               </div>
               <span class="text-xs text-gray-500">
                 <%= if state && state.status not in [:stopped, :idle, nil], do: "step #{state.step}", else: agent.status %>
@@ -154,6 +168,12 @@ defmodule NornsWeb.AgentsLive do
       model: String.trim(params["model"] || "claude-sonnet-5"),
       status: "idle"
     }
+
+    attrs =
+      case params["realm_id"] do
+        id when id in [nil, ""] -> attrs
+        id -> Map.put(attrs, :realm_id, id)
+      end
 
     case Agents.create_agent(attrs) do
       {:ok, _agent} ->
@@ -197,6 +217,13 @@ defmodule NornsWeb.AgentsLive do
 
       {agent.id, state}
     end)
+  end
+
+  defp realm_slug(realms, realm_id) do
+    case Enum.find(realms, &(&1.id == realm_id)) do
+      nil -> "?"
+      realm -> realm.slug
+    end
   end
 
   defp status_color(%{status: :running}), do: "bg-green-400 animate-pulse-dot"

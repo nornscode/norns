@@ -35,6 +35,7 @@ defmodule Norns.Conversations do
       from(c in Conversation, as: :conversation)
       |> join(:inner, [c], a in Norns.Agents.Agent, on: a.id == c.agent_id)
       |> where([c, a], c.tenant_id == ^tenant_id and is_nil(a.archived_at))
+      |> realm_filter(Keyword.get(opts, :realms, :all))
       |> archived_filter(archived?)
       |> subagent_filter(subagents?)
       |> order_by([c], desc: c.updated_at)
@@ -129,6 +130,29 @@ defmodule Norns.Conversations do
   end
 
   @doc "One conversation of a tenant with its agent and latest run, or nil."
+  @doc """
+  Whether conversation `id` is the tenant's and its agent is in the realm
+  scope `realms`.
+  """
+  def in_scope?(tenant_id, id, realms) do
+    query =
+      from c in Conversation,
+        join: a in Norns.Agents.Agent,
+        on: a.id == c.agent_id,
+        where: c.id == ^id and c.tenant_id == ^tenant_id,
+        select: a.realm_id
+
+    case Repo.one(query) do
+      nil -> false
+      realm_id -> Norns.Realms.allowed?(realms, realm_id)
+    end
+  rescue
+    Ecto.Query.CastError -> false
+  end
+
+  defp realm_filter(query, :all), do: query
+  defp realm_filter(query, ids) when is_list(ids), do: where(query, [c, a], a.realm_id in ^ids)
+
   def get_session(tenant_id, id) do
     case Repo.get_by(Conversation, id: id, tenant_id: tenant_id) do
       nil -> nil

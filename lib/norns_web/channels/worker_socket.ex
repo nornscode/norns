@@ -3,14 +3,26 @@ defmodule NornsWeb.WorkerSocket do
 
   channel "worker:*", NornsWeb.WorkerChannel
 
-  # Both kinds of key open this socket. A scoped key carries its `ApiKey`
-  # into the channel, where join checks the gard and capabilities against
-  # it; a tenant key carries nil and joins as it always has.
+  # A worker key carries its `ApiKey` into the channel, where join checks
+  # the gard and capabilities against it. A tenant key, or an api key over
+  # all realms, carries nil and joins as it always has. An api key over
+  # some realms is turned away: workers are tenant-wide, and one would
+  # serve tools to agents of realms the key cannot see.
   @impl true
   def connect(%{"token" => token}, socket, _connect_info) do
+    alias Norns.Tenants.ApiKey
+
     case Norns.Tenants.authenticate(token) do
-      {:ok, tenant, key} -> {:ok, socket |> assign(:tenant_id, tenant.id) |> assign(:api_key, key)}
-      _ -> :error
+      {:ok, tenant, %ApiKey{scope: %{"kind" => "worker"}} = key} ->
+        {:ok, socket |> assign(:tenant_id, tenant.id) |> assign(:api_key, key)}
+
+      {:ok, tenant, key} ->
+        if Norns.Tenants.realms_for(key) == :all,
+          do: {:ok, socket |> assign(:tenant_id, tenant.id) |> assign(:api_key, nil)},
+          else: :error
+
+      _ ->
+        :error
     end
   end
 

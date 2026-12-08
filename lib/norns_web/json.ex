@@ -5,6 +5,7 @@ defmodule NornsWeb.JSON do
     %{
       id: agent.id,
       name: agent.name,
+      realm_id: agent.realm_id,
       purpose: agent.purpose,
       status: agent.status,
       system_prompt: agent.system_prompt,
@@ -23,6 +24,7 @@ defmodule NornsWeb.JSON do
     %{
       id: run.id,
       agent_id: run.agent_id,
+      realm_id: run.realm_id,
       conversation_id: run.conversation_id,
       parent_run_id: run.parent_run_id,
       depth: run.depth,
@@ -81,6 +83,7 @@ defmodule NornsWeb.JSON do
     base = %{
       id: webhook.id,
       url: webhook.url,
+      realm_id: webhook.realm_id,
       events: webhook.events,
       enabled: webhook.enabled,
       inserted_at: webhook.inserted_at,
@@ -91,6 +94,15 @@ defmodule NornsWeb.JSON do
   end
 
   # Never the token: create adds it to this map itself, once.
+  def realm(realm) do
+    %{
+      id: realm.id,
+      name: realm.name,
+      slug: realm.slug,
+      inserted_at: realm.inserted_at
+    }
+  end
+
   def api_key(key) do
     %{
       name: key.name,

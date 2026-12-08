@@ -37,12 +37,24 @@ defmodule Norns.Runs.RunWebhooks do
 
   # ----------------------------------------------------------------- CRUD
 
-  def list_run_webhooks(tenant_id) do
-    Repo.all(from w in RunWebhook, where: w.tenant_id == ^tenant_id, order_by: w.id)
+  @doc """
+  The tenant's run webhooks that a realm scope may see. A webhook with no
+  realm hears every realm, so only an all-realm scope sees it.
+  """
+  def list_run_webhooks(tenant_id, realms \\ :all) do
+    Repo.all(
+      from(w in RunWebhook, where: w.tenant_id == ^tenant_id, order_by: w.id)
+      |> Norns.Realms.scope_query(realms)
+    )
   end
 
-  def get_run_webhook(tenant_id, id) do
-    Repo.get_by(RunWebhook, id: id, tenant_id: tenant_id)
+  def get_run_webhook(tenant_id, id, realms \\ :all) do
+    with %RunWebhook{} = webhook <- Repo.get_by(RunWebhook, id: id, tenant_id: tenant_id),
+         true <- realms == :all or Norns.Realms.allowed?(realms, webhook.realm_id) do
+      webhook
+    else
+      _ -> nil
+    end
   end
 
   def create_run_webhook(attrs) do
@@ -57,13 +69,22 @@ defmodule Norns.Runs.RunWebhooks do
     Repo.delete(webhook)
   end
 
-  @doc "Enabled webhooks of a tenant subscribed to `event`."
-  def subscribed(tenant_id, event) do
-    Repo.all(
+  @doc """
+  Enabled webhooks of a tenant subscribed to `event` for a run in
+  `realm_id`: the realm's own, and those with no realm, which hear all.
+  """
+  def subscribed(tenant_id, event, realm_id \\ nil) do
+    query =
       from w in RunWebhook,
         where: w.tenant_id == ^tenant_id and w.enabled == true and ^event in w.events,
         order_by: w.id
-    )
+
+    query =
+      if realm_id,
+        do: where(query, [w], is_nil(w.realm_id) or w.realm_id == ^realm_id),
+        else: where(query, [w], is_nil(w.realm_id))
+
+    Repo.all(query)
   end
 
   # ------------------------------------------------------------- delivery
@@ -83,7 +104,7 @@ defmodule Norns.Runs.RunWebhooks do
       type ->
         # One query per state change. State changes are rare next to tool
         # calls, and a cache would need invalidating from the API.
-        case subscribed(tenant_id, type) do
+        case subscribed(tenant_id, type, Map.get(run, :realm_id)) do
           [] -> :ok
           webhooks -> deliver_all_async(webhooks, type, body(type, run, payload))
         end

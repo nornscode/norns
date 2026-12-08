@@ -7,6 +7,9 @@ defmodule NornsWeb.SessionController do
 
   use NornsWeb, :controller
 
+  # A session whose agent is outside the key's realms is not found.
+  plug :require_session_in_scope when action in [:show, :update, :delete, :restore]
+
   alias Norns.Agents.Process, as: AgentProcess
   alias Norns.Agents.Registry
   alias Norns.Conversations
@@ -21,7 +24,12 @@ defmodule NornsWeb.SessionController do
 
     sessions =
       tenant.id
-      |> Conversations.list_sessions(limit: limit, archived: archived, subagents: subagents)
+      |> Conversations.list_sessions(
+        limit: limit,
+        archived: archived,
+        subagents: subagents,
+        realms: NornsWeb.RealmScope.realms(conn)
+      )
       |> Enum.map(&session_json(&1, tenant.id, false))
 
     json(conn, %{data: sessions})
@@ -148,4 +156,12 @@ defmodule NornsWeb.SessionController do
   end
 
   defp parse_limit(_), do: 100
+
+  defp require_session_in_scope(%{params: %{"id" => id}} = conn, _opts) do
+    if Conversations.in_scope?(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
+      conn
+    else
+      conn |> put_status(404) |> json(%{error: "not found"}) |> halt()
+    end
+  end
 end

@@ -50,12 +50,8 @@ defmodule Norns.Application do
             :ok
 
           nil ->
-            {:ok, _tenant} =
-              Norns.Tenants.create_tenant(%{
-                name: "Default",
-                slug: "default",
-                api_keys: %{"norns" => key}
-              })
+            {:ok, tenant} = Norns.Tenants.create_tenant(%{name: "Default", slug: "default"})
+            {:ok, _key} = Norns.Tenants.create_admin_key(tenant.id, "norns", token: key)
         end
     end
   end

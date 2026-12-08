@@ -19,7 +19,7 @@ defmodule NornsWeb.EventController do
     payload = Map.get(params, "payload", %{})
 
     if is_map(payload) do
-      case Triggers.fire_event(tenant.id, name, payload) do
+      case Triggers.fire_event(tenant.id, name, payload, NornsWeb.RealmScope.realms(conn)) do
         {:ok, %{fired: fired, skipped: skipped}} ->
           conn
           |> put_status(202)

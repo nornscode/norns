@@ -15,6 +15,7 @@ defmodule Norns.Agents.Agent do
     field :archived_at, :utc_datetime_usec
 
     belongs_to :tenant, Norns.Tenants.Tenant
+    belongs_to :realm, Norns.Realms.Realm
     has_many :runs, Norns.Runs.Run
 
     timestamps(type: :utc_datetime_usec)
@@ -22,10 +23,24 @@ defmodule Norns.Agents.Agent do
 
   def changeset(agent, attrs) do
     agent
-    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :tenant_id, :archived_at])
-    |> validate_required([:name, :status, :system_prompt, :tenant_id])
+    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :tenant_id, :realm_id, :archived_at])
+    |> validate_required([:name, :status, :system_prompt, :tenant_id, :realm_id])
     |> validate_inclusion(:status, ["inactive", "idle", "running"])
     |> unique_constraint([:tenant_id, :name])
     |> foreign_key_constraint(:tenant_id)
+    |> foreign_key_constraint(:realm_id)
+    |> validate_realm_in_tenant()
+  end
+
+  # The foreign key only proves the realm exists, in any tenant.
+  defp validate_realm_in_tenant(changeset) do
+    tenant_id = get_field(changeset, :tenant_id)
+    realm_id = get_change(changeset, :realm_id)
+
+    if is_nil(realm_id) or is_nil(tenant_id) or Norns.Realms.get_realm(tenant_id, realm_id) do
+      changeset
+    else
+      add_error(changeset, :realm_id, "does not exist")
+    end
   end
 end

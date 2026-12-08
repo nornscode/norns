@@ -27,6 +27,7 @@ defmodule NornsWeb.Router do
     live "/tools", ToolsLive
     live "/workers", WorkersLive
     live "/gards", GardsLive
+    live "/realms", RealmsLive
     live "/telemetry", TelemetryLive
     post "/sign-out", SignOutController, :create
   end
@@ -58,14 +59,9 @@ defmodule NornsWeb.Router do
     end
 
     get "/tools", ToolController, :index
-    get "/workers", WorkerController, :index
 
-    # Scoped keys: a key a gard's worker can hold without holding the tenant.
-    resources "/api_keys", ApiKeyController, only: [:create, :index, :delete], param: "name"
-
-    resources "/serverless_workers", ServerlessWorkerController, only: [:create, :index, :show, :update, :delete] do
-      post "/wake", ServerlessWorkerController, :wake
-    end
+    # The realms this key can see. Creating and deleting them is admin.
+    get "/realms", RealmController, :index
 
     # Outbound: run state changes POSTed to a URL. Distinct from /hooks,
     # which is inbound.
@@ -81,10 +77,6 @@ defmodule NornsWeb.Router do
     # triggers. Authenticated like the rest; a public, per-token door for
     # third-party services is /hooks.
     post "/events", EventController, :create
-
-    resources "/gards", GardController, only: [:create, :index, :show, :update, :delete] do
-      get "/ports", GardController, :ports
-    end
 
     # Hook management. No collision with public ingest: ingest is POST
     # /hooks/:token, and nothing here answers POST on /hooks/:id.
@@ -103,5 +95,31 @@ defmodule NornsWeb.Router do
     post "/runs/:id/reply", RunController, :reply
     post "/runs/:id/cancel", RunController, :cancel
     post "/runs/:id/fork", RunController, :fork
+  end
+
+  pipeline :api_admin do
+    plug NornsWeb.Plugs.RequireAllRealms
+  end
+
+  # Tenant-wide administration: a key over every realm only.
+  scope "/api/v1", NornsWeb do
+    pipe_through [:api, :api_admin]
+
+    post "/realms", RealmController, :create
+    delete "/realms/:id", RealmController, :delete
+
+    # Every key of the tenant: api keys (all realms or some) and worker keys
+    # (one gard). Listed and revoked by name.
+    resources "/api_keys", ApiKeyController, only: [:create, :index, :delete], param: "name"
+
+    get "/workers", WorkerController, :index
+
+    resources "/serverless_workers", ServerlessWorkerController, only: [:create, :index, :show, :update, :delete] do
+      post "/wake", ServerlessWorkerController, :wake
+    end
+
+    resources "/gards", GardController, only: [:create, :index, :show, :update, :delete] do
+      get "/ports", GardController, :ports
+    end
   end
 end
