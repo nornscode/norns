@@ -16,12 +16,16 @@ defmodule Norns.Hooks do
 
   # -- CRUD (tenant-scoped) --
 
-  def list_hooks(tenant_id) do
-    Repo.all(from h in Hook, where: h.tenant_id == ^tenant_id, order_by: h.id)
+  def list_hooks(tenant_id, realms \\ :all) do
+    from(h in Hook, where: h.tenant_id == ^tenant_id, order_by: h.id)
+    |> Norns.Realms.scope_by_agent(realms)
+    |> Repo.all()
   end
 
-  def get_hook(tenant_id, id) do
-    Repo.get_by(Hook, id: id, tenant_id: tenant_id)
+  def get_hook(tenant_id, id, realms \\ :all) do
+    from(h in Hook, where: h.tenant_id == ^tenant_id and h.id == ^id)
+    |> Norns.Realms.scope_by_agent(realms)
+    |> Repo.one()
   end
 
   def create_hook(attrs) do

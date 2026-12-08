@@ -12,7 +12,13 @@ defmodule NornsWeb.RunController do
 
     with {:ok, status} <- parse_status(params["status"]),
          {:ok, agent_id} <- parse_agent_id(params["agent_id"]) do
-      runs = Runs.list_runs_for_tenant(tenant.id, limit: limit, status: status, agent_id: agent_id)
+      runs =
+        Runs.list_runs_for_tenant(tenant.id,
+          limit: limit,
+          status: status,
+          agent_id: agent_id,
+          realms: NornsWeb.RealmScope.realms(conn)
+        )
       json(conn, %{data: Enum.map(runs, &NornsWeb.JSON.run/1)})
     else
       {:error, message} -> conn |> put_status(422) |> json(%{error: message})
@@ -33,9 +39,7 @@ defmodule NornsWeb.RunController do
   end
 
   def show(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, run} <- fetch_run(id, tenant.id) do
+    with {:ok, run} <- fetch_run(conn, id) do
       json(conn, %{data: NornsWeb.JSON.run(run)})
     end
   end
@@ -43,7 +47,7 @@ defmodule NornsWeb.RunController do
   def retry(conn, %{"id" => id}) do
     tenant = conn.assigns.current_tenant
 
-    with {:ok, run} <- fetch_run(id, tenant.id) do
+    with {:ok, run} <- fetch_run(conn, id) do
       message = get_in(run.input, ["user_message"])
 
       cond do
@@ -72,7 +76,7 @@ defmodule NornsWeb.RunController do
     tenant = conn.assigns.current_tenant
     answer = params["answer"]
 
-    with {:ok, run} <- fetch_run(id, tenant.id) do
+    with {:ok, run} <- fetch_run(conn, id) do
       if is_nil(answer) or not is_binary(answer) do
         conn |> put_status(422) |> json(%{error: "answer is required"})
       else
@@ -99,9 +103,7 @@ defmodule NornsWeb.RunController do
   run that already ended answers 409.
   """
   def cancel(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, run} <- fetch_run(id, tenant.id) do
+    with {:ok, run} <- fetch_run(conn, id) do
       case Norns.Runs.Cancel.cancel(run) do
         {:ok, run} ->
           json(conn, %{status: "cancelled", run_id: run.id, data: NornsWeb.JSON.run(run)})
@@ -121,9 +123,7 @@ defmodule NornsWeb.RunController do
   system_prompt or model override (which creates a variant agent).
   """
   def fork(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, run} <- fetch_run(id, tenant.id) do
+    with {:ok, run} <- fetch_run(conn, id) do
       opts = [
         step: Map.get(params, "step"),
         message: Map.get(params, "message"),
@@ -148,9 +148,7 @@ defmodule NornsWeb.RunController do
   end
 
   def events(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, _run} <- fetch_run(id, tenant.id) do
+    with {:ok, _run} <- fetch_run(conn, id) do
       events = Runs.list_events(String.to_integer(id))
       json(conn, %{data: Enum.map(events, &NornsWeb.JSON.run_event/1)})
     end
@@ -165,24 +163,14 @@ defmodule NornsWeb.RunController do
   sequence range to fetch it from `events`.
   """
   def summary(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, run} <- fetch_run(id, tenant.id),
+    with {:ok, run} <- fetch_run(conn, id),
          {:ok, summary} <- Runs.trace_summary(run.id) do
       json(conn, %{data: summary})
     end
   end
 
-  defp fetch_run(id, tenant_id) do
-    run = Runs.get_run!(id)
-
-    if run.tenant_id == tenant_id do
-      {:ok, run}
-    else
-      {:error, :not_found}
-    end
-  rescue
-    Ecto.NoResultsError -> {:error, :not_found}
+  defp fetch_run(conn, id) do
+    Runs.fetch_run(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn))
   end
 
   def action(conn, _) do

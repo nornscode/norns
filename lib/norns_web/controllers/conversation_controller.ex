@@ -5,18 +5,14 @@ defmodule NornsWeb.ConversationController do
   alias Norns.Agents.Registry, as: AgentRegistry
 
   def index(conn, %{"agent_id" => agent_id}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id) do
+    with {:ok, agent} <- fetch_agent(conn, agent_id) do
       conversations = Conversations.list_conversations(agent.id)
       json(conn, %{data: Enum.map(conversations, &NornsWeb.JSON.conversation/1)})
     end
   end
 
   def show(conn, %{"agent_id" => agent_id, "key" => key}) do
-    tenant = conn.assigns.current_tenant
-
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id),
+    with {:ok, agent} <- fetch_agent(conn, agent_id),
          %{} = conversation <- Conversations.get_conversation_by_agent_key(agent.id, key) do
       json(conn, %{data: NornsWeb.JSON.conversation(conversation)})
     else
@@ -28,7 +24,7 @@ defmodule NornsWeb.ConversationController do
   def delete(conn, %{"agent_id" => agent_id, "key" => key}) do
     tenant = conn.assigns.current_tenant
 
-    with {:ok, agent} <- fetch_agent(agent_id, tenant.id),
+    with {:ok, agent} <- fetch_agent(conn, agent_id),
          %{} = conversation <- Conversations.get_conversation_by_agent_key(agent.id, key),
          {:ok, _conversation} <- Conversations.delete_conversation(conversation) do
       # A deleted conversation should have no live process. One left running
@@ -45,15 +41,7 @@ defmodule NornsWeb.ConversationController do
     end
   end
 
-  defp fetch_agent(id, tenant_id) do
-    agent = Agents.get_agent!(id)
-
-    if agent.tenant_id == tenant_id do
-      {:ok, agent}
-    else
-      {:error, :not_found}
-    end
-  rescue
-    Ecto.NoResultsError -> {:error, :not_found}
+  defp fetch_agent(conn, id) do
+    Agents.fetch_agent(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn))
   end
 end

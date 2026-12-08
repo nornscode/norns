@@ -1,6 +1,7 @@
 defmodule Norns.Runs.Run do
   use Ecto.Schema
   import Ecto.Changeset
+  import Ecto.Query, only: [from: 2]
 
   schema "runs" do
     field :status, :string, default: "pending"
@@ -14,6 +15,9 @@ defmodule Norns.Runs.Run do
 
     belongs_to :tenant, Norns.Tenants.Tenant
     belongs_to :agent, Norns.Agents.Agent
+    # Always the agent's realm, copied in on insert so that a realm's runs
+    # are one indexed query rather than a join.
+    belongs_to :realm, Norns.Realms.Realm
     belongs_to :conversation, Norns.Conversations.Conversation
     belongs_to :parent_run, Norns.Runs.Run, foreign_key: :parent_run_id
     belongs_to :gard, Norns.Gards.Gard
@@ -26,6 +30,7 @@ defmodule Norns.Runs.Run do
     run
     |> cast(attrs, [:tenant_id, :agent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id])
     |> validate_required([:tenant_id, :agent_id, :status, :trigger_type])
+    |> put_realm_from_agent()
     |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed"])
     |> validate_number(:depth, greater_than_or_equal_to: 0)
     |> foreign_key_constraint(:agent_id)
@@ -33,5 +38,16 @@ defmodule Norns.Runs.Run do
     |> foreign_key_constraint(:parent_run_id)
     |> foreign_key_constraint(:conversation_id)
     |> foreign_key_constraint(:tenant_id)
+  end
+
+  defp put_realm_from_agent(changeset) do
+    with nil <- get_field(changeset, :realm_id),
+         agent_id when not is_nil(agent_id) <- get_field(changeset, :agent_id),
+         realm_id when not is_nil(realm_id) <-
+           Norns.Repo.one(from(a in Norns.Agents.Agent, where: a.id == ^agent_id, select: a.realm_id)) do
+      put_change(changeset, :realm_id, realm_id)
+    else
+      _ -> changeset
+    end
   end
 end

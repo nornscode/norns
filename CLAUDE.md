@@ -25,7 +25,8 @@ docker compose run --rm -e MIX_ENV=test -e POSTGRES_HOST=db app mix test
 
 ```
 lib/norns/
-  tenants/          — Tenant schema + context (multi-tenancy)
+  tenants/          — Tenant + ApiKey schemas; context (multi-tenancy, api/worker keys)
+  realms/           — Realm schema; Realms context (isolation between tenant and agents)
   agents/           — Agent, AgentDef, Process (state machine), Replay (rebuild from the log), Messages, Registry
   conversations/    — Conversation schema + context (persistent chat history)
   runs/             — Run + RunEvent schemas, Runs context (event log)
@@ -43,7 +44,7 @@ lib/norns_web/
   cache_body_reader.ex — caches raw request body for hook signature verification
   controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Telemetry
   channels/         — AgentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
-  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, TelemetryLive
+  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, TelemetryLive
   components/       — Layouts (root + app)
   json.ex           — Serialization helpers
 ```
@@ -84,6 +85,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `tenant_id` — multi-tenancy enforced at the data model level
+- Agents and runs also have `realm_id`; controllers narrow every read and write to the key's realm scope (`NornsWeb.RealmScope`)
 - Provider-neutral LLM format on the wire — workers translate to their LLM provider
 
 ## Architecture

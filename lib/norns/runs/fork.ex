@@ -134,6 +134,7 @@ defmodule Norns.Runs.Fork do
     else
       Agents.create_agent(%{
         tenant_id: base.tenant_id,
+        realm_id: base.realm_id,
         name: "#{base.name}-fork-#{System.unique_integer([:positive])}",
         purpose: base.purpose,
         status: "idle",

@@ -3,9 +3,12 @@ defmodule NornsWeb.ApiKeyController do
 
   alias Norns.Tenants
 
-  # Only a tenant key reaches this controller: the Auth plug turns scoped
-  # keys away from every REST route, this one included, so a scoped key
-  # cannot mint another.
+  # Only a key over all realms reaches this controller: the Auth plug turns
+  # worker keys away from every REST route, and RequireAllRealms turns away
+  # keys over some realms, so no narrower key can mint a wider one.
+  #
+  # Scopes: %{"kind" => "api", "realms" => "all" | [id or slug, ...]} or
+  # %{"kind" => "worker", "gard_id" => id, "capabilities" => [...]}.
 
   def index(conn, _params) do
     tenant = conn.assigns.current_tenant

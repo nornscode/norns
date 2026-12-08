@@ -1,6 +1,6 @@
 # Decision Log
 
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 ## Product Decisions
 
@@ -163,6 +163,19 @@ alone (a fourth language to draw text).
 ---
 
 ## Implemented
+
+### Realms and realm-scoped keys (decided 2026-12-08)
+
+A tenant was the only isolation boundary, so every new agent shared
+visibility, sub-agent launch and webhooks with Fulla, and every key had the
+tenant's full power. Realms sit between tenant and agent: agents and runs
+belong to one, sub-agent built-ins and run webhooks stay inside it, and an
+`api` key can be limited to some realms. Workers and gards stay
+tenant-wide: realms are about who sees what, gards about where tools run.
+Every tenant has a `default` realm holding everything that existed before.
+The tenant's map keys moved into `api_keys` so they can be revoked, and a
+`/realms` dashboard screen creates realms and mints/revokes keys. See
+`docs/realms.md`.
 
 ### Durable agent process
 - Agents run as GenServers under DynamicSupervisor.

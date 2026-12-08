@@ -31,18 +31,58 @@ defmodule Norns.Agents do
     end
   end
 
-  def list_agents(tenant_id) do
+  @doc """
+  The tenant's live agents, newest first. `realms` is a realm scope
+  (`Norns.Realms`): `:all`, or the realm ids the caller may see.
+  """
+  def list_agents(tenant_id, realms \\ :all) do
     Agent
     |> where([a], a.tenant_id == ^tenant_id and is_nil(a.archived_at))
+    |> Norns.Realms.scope_query(realms)
     |> order_by([a], desc: a.inserted_at)
     |> Repo.all()
   end
 
-  def get_agent_by_name(tenant_id, name) do
+  @doc """
+  A live agent by name, within `realms`. Names are unique per tenant, so a
+  name in a realm outside the scope reads as not found.
+  """
+  def get_agent_by_name(tenant_id, name, realms \\ :all) do
     Agent
     |> where([a], a.tenant_id == ^tenant_id and a.name == ^name and is_nil(a.archived_at))
+    |> Norns.Realms.scope_query(realms)
     |> Repo.one()
   end
+
+  @doc """
+  Fetch an agent of `tenant_id` that `realms` may see, archived or not.
+  Anything else, another tenant's agent included, is `{:error, :not_found}`.
+  """
+  def fetch_agent(tenant_id, id, realms \\ :all) do
+    with {:ok, id} <- cast_id(id),
+         %Agent{tenant_id: ^tenant_id} = agent <- Repo.get(Agent, id),
+         true <- Norns.Realms.allowed?(realms, agent.realm_id) do
+      {:ok, agent}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  @doc "Whether `agent_id` is an agent of `tenant_id` in `realms`."
+  def agent_in_scope?(tenant_id, agent_id, realms) do
+    match?({:ok, _}, fetch_agent(tenant_id, agent_id, realms))
+  end
+
+  defp cast_id(id) when is_integer(id), do: {:ok, id}
+
+  defp cast_id(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {n, ""} -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp cast_id(_), do: :error
 
   @doc """
   Archive an agent: stamp `archived_at` and stop every process it has
@@ -80,10 +120,27 @@ defmodule Norns.Agents do
     )
   end
 
+  @doc """
+  Create an agent. With no `realm_id`, it goes in the tenant's default
+  realm.
+  """
   def create_agent(attrs) do
     %Agent{}
-    |> Agent.changeset(attrs)
+    |> Agent.changeset(put_default_realm(attrs))
     |> Repo.insert()
+  end
+
+  defp put_default_realm(attrs) do
+    {tenant_key, realm_key} =
+      if Enum.any?(Map.keys(attrs), &is_atom/1), do: {:tenant_id, :realm_id}, else: {"tenant_id", "realm_id"}
+
+    case {Map.get(attrs, tenant_key), Map.get(attrs, realm_key)} do
+      {tenant_id, nil} when not is_nil(tenant_id) ->
+        Map.put(attrs, realm_key, Norns.Realms.default_realm!(tenant_id).id)
+
+      _ ->
+        attrs
+    end
   end
 
   def update_agent(%Agent{} = agent, attrs) do

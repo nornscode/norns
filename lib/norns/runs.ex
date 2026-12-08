@@ -14,6 +14,31 @@ defmodule Norns.Runs do
   def get_run!(id), do: Repo.get!(Run, id) |> Repo.preload(:conversation)
 
   @doc """
+  A run of `tenant_id` that the realm scope `realms` may see. Anything else,
+  another tenant's run included, is `{:error, :not_found}`.
+  """
+  def fetch_run(tenant_id, id, realms \\ :all) do
+    with {:ok, id} <- cast_id(id),
+         %Run{tenant_id: ^tenant_id} = run <- get_run(id),
+         true <- Norns.Realms.allowed?(realms, run.realm_id) do
+      {:ok, run}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp cast_id(id) when is_integer(id), do: {:ok, id}
+
+  defp cast_id(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {n, ""} -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp cast_id(_), do: :error
+
+  @doc """
   The runs this one launched, oldest first.
   """
   def child_runs(run_id) do
@@ -44,8 +69,9 @@ defmodule Norns.Runs do
   @doc """
   The tenant's runs, newest first.
 
-  Options: `:limit` (default 50), `:status` and `:agent_id`, which narrow
-  the query itself, and `:preload`. A client looking for the runs parked on `ask_human`
+  Options: `:limit` (default 50), `:status`, `:agent_id` and `:realms` (a
+  realm scope, default `:all`), which narrow the query itself, and
+  `:preload`. A client looking for the runs parked on `ask_human`
   asks for `status: "waiting"` rather than scanning the newest N by count.
   """
   def list_runs_for_tenant(tenant_id, opts \\ []) do
@@ -53,6 +79,7 @@ defmodule Norns.Runs do
 
     Run
     |> where([r], r.tenant_id == ^tenant_id)
+    |> Norns.Realms.scope_query(Keyword.get(opts, :realms, :all))
     |> maybe_filter(:status, Keyword.get(opts, :status))
     |> maybe_filter(:agent_id, Keyword.get(opts, :agent_id))
     |> order_by([r], desc: r.inserted_at)

@@ -41,12 +41,13 @@ defmodule Norns.Release do
 
     key = Norns.Tenants.generate_api_key()
 
-    case Norns.Tenants.create_tenant(%{name: name, slug: slug, api_keys: %{"norns" => key}}) do
-      {:ok, tenant} ->
-        IO.puts("Created tenant #{tenant.name} (#{tenant.slug}, id #{tenant.id})")
-        IO.puts("API key (shown once): #{key}")
-        {:ok, tenant, key}
-
+    # An api key over all realms, in the keys table so it can be revoked.
+    with {:ok, tenant} <- Norns.Tenants.create_tenant(%{name: name, slug: slug}),
+         {:ok, _} <- Norns.Tenants.create_admin_key(tenant.id, "norns", token: key) do
+      IO.puts("Created tenant #{tenant.name} (#{tenant.slug}, id #{tenant.id})")
+      IO.puts("API key (shown once): #{key}")
+      {:ok, tenant, key}
+    else
       {:error, changeset} ->
         IO.puts("Could not create tenant: #{inspect(changeset.errors)}")
         {:error, changeset}

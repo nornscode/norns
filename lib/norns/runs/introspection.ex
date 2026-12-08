@@ -3,7 +3,8 @@ defmodule Norns.Runs.Introspection do
   What an agent sees of the tenant's other runs: the `list_runs` and
   `inspect_run` built-ins.
 
-  Both are reads over the event log, scoped to the caller's tenant, and both
+  Both are reads over the event log, scoped to the caller's tenant and
+  realm scope (`Norns.Realms`; an agent sees its own realm), and both
   return small, fixed-shape maps. A run's raw log is too large for a model's
   context, so `inspect_run` hands back `Norns.Runs.TraceSummary` plus the
   run's task and outcome, each truncated. The summary's sequence ranges stay
@@ -28,12 +29,14 @@ defmodule Norns.Runs.Introspection do
   Returns `{:ok, runs}` or `{:error, reason}`, where reason is
   `"unknown_agent"` or `"invalid_status"`.
   """
-  def list_runs(tenant_id, args) when is_map(args) do
-    with {:ok, agent_id} <- resolve_agent(tenant_id, args["agent_name"]),
+  def list_runs(tenant_id, args, realms \\ :all)
+
+  def list_runs(tenant_id, args, realms) when is_map(args) do
+    with {:ok, agent_id} <- resolve_agent(tenant_id, args["agent_name"], realms),
          {:ok, status} <- validate_status(args["status"]) do
       runs =
         tenant_id
-        |> Runs.list_runs_for_tenant(agent_id: agent_id, status: status, limit: limit(args["limit"]))
+        |> Runs.list_runs_for_tenant(agent_id: agent_id, status: status, limit: limit(args["limit"]), realms: realms)
         |> Repo.preload(:agent)
         |> Enum.map(&list_entry/1)
 
@@ -41,7 +44,7 @@ defmodule Norns.Runs.Introspection do
     end
   end
 
-  def list_runs(tenant_id, _args), do: list_runs(tenant_id, %{})
+  def list_runs(tenant_id, _args, realms), do: list_runs(tenant_id, %{}, realms)
 
   @doc """
   One run in detail: the trace summary, the task it was given, its output or
@@ -50,9 +53,9 @@ defmodule Norns.Runs.Introspection do
   Returns `{:ok, map}` or `{:error, "run_not_found"}`. A run in another
   tenant is reported as not found.
   """
-  def inspect_run(tenant_id, run_id) do
+  def inspect_run(tenant_id, run_id, realms \\ :all) do
     with {:ok, id} <- parse_id(run_id),
-         %Run{tenant_id: ^tenant_id} = run <- Runs.get_run(id),
+         {:ok, %Run{} = run} <- Runs.fetch_run(tenant_id, id, realms),
          {:ok, summary} <- Runs.trace_summary(id) do
       {:ok,
        summary
@@ -79,16 +82,16 @@ defmodule Norns.Runs.Introspection do
     }
   end
 
-  defp resolve_agent(_tenant_id, name) when name in [nil, ""], do: {:ok, nil}
+  defp resolve_agent(_tenant_id, name, _realms) when name in [nil, ""], do: {:ok, nil}
 
-  defp resolve_agent(tenant_id, name) when is_binary(name) do
-    case Agents.get_agent_by_name(tenant_id, name) do
+  defp resolve_agent(tenant_id, name, realms) when is_binary(name) do
+    case Agents.get_agent_by_name(tenant_id, name, realms) do
       nil -> {:error, "unknown_agent"}
       agent -> {:ok, agent.id}
     end
   end
 
-  defp resolve_agent(_tenant_id, _name), do: {:error, "unknown_agent"}
+  defp resolve_agent(_tenant_id, _name, _realms), do: {:error, "unknown_agent"}
 
   defp validate_status(status) when status in [nil, ""], do: {:ok, nil}
   defp validate_status(status) when status in @statuses, do: {:ok, status}

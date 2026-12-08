@@ -594,7 +594,7 @@ defmodule Norns.Agents.Process do
 
           agents =
             state.tenant_id
-            |> Agents.list_agents()
+            |> Agents.list_agents(realm_scope(state))
             |> Enum.reject(&(&1.id == state.agent_id))
             |> Enum.map(fn a -> %{"name" => a.name, "purpose" => a.purpose || ""} end)
 
@@ -627,10 +627,11 @@ defmodule Norns.Agents.Process do
         with :ok <- authorize_inspect(state, policy, name) do
           case name do
             "list_runs" ->
-              with {:ok, runs} <- Introspection.list_runs(state.tenant_id, args), do: {:ok, %{"runs" => runs}}
+              with {:ok, runs} <- Introspection.list_runs(state.tenant_id, args, realm_scope(state)),
+                   do: {:ok, %{"runs" => runs}}
 
             "inspect_run" ->
-              Introspection.inspect_run(state.tenant_id, args["run_id"])
+              Introspection.inspect_run(state.tenant_id, args["run_id"], realm_scope(state))
           end
         end
 
@@ -661,6 +662,10 @@ defmodule Norns.Agents.Process do
       denied
     end
   end
+
+  # What an agent may see of other agents and runs: its own realm.
+  defp realm_scope(%{agent: %{realm_id: realm_id}}) when not is_nil(realm_id), do: [realm_id]
+  defp realm_scope(%{agent_id: agent_id}), do: [Agents.get_agent!(agent_id).realm_id]
 
   # Audit trail for every subagent permission decision, allowed or denied.
   defp append_subagent_decision(state, event_type, policy, target_name, reason) do
@@ -758,8 +763,9 @@ defmodule Norns.Agents.Process do
     message = get_in(block, ["arguments", "message"]) || ""
     context = get_in(block, ["arguments", "context"])
 
-    # Lookup is tenant-scoped, so a cross-tenant target reads as not found.
-    child_agent = Agents.get_agent_by_name(st.tenant_id, agent_name)
+    # Lookup is scoped to this agent's tenant and realm, so a target in
+    # another tenant or realm reads as not found.
+    child_agent = Agents.get_agent_by_name(st.tenant_id, agent_name, realm_scope(st))
     policy = st.agent_def.subagents
     authorization = SubagentPolicy.authorize_launch(policy, agent_name)
 

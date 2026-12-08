@@ -5,19 +5,13 @@ defmodule NornsWeb.AgentChannel do
 
   @impl true
   def join("agent:" <> agent_id_str, _params, socket) do
-    agent_id = String.to_integer(agent_id_str)
-    tenant_id = socket.assigns.tenant_id
+    realms = Map.get(socket.assigns, :realms, :all)
 
-    # Verify the agent belongs to this tenant
-    agent = Agents.get_agent!(agent_id)
-
-    if agent.tenant_id == tenant_id do
-      {:ok, assign(socket, :agent_id, agent_id)}
-    else
-      {:error, %{reason: "not found"}}
+    # The agent must be this tenant's, and in the key's realms.
+    case Agents.fetch_agent(socket.assigns.tenant_id, agent_id_str, realms) do
+      {:ok, agent} -> {:ok, assign(socket, :agent_id, agent.id)}
+      {:error, :not_found} -> {:error, %{reason: "not found"}}
     end
-  rescue
-    Ecto.NoResultsError -> {:error, %{reason: "not found"}}
   end
 
   @impl true

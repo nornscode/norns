@@ -15,7 +15,8 @@ defmodule Norns.Runs.RunWebhook do
   the same scheme as serverless-worker wakes), so the URL can refuse anything
   that is not Norns.
 
-  Tenant-scoped, like everything else. The payload carries the run's
+  Tenant-scoped, like everything else, and optionally narrowed to one realm
+  (`realm_id`); with none it hears every realm. The payload carries the run's
   envelope and the content of the moment (the question, the output, the
   error message), the same content the API returns for the run.
   """
@@ -32,6 +33,8 @@ defmodule Norns.Runs.RunWebhook do
     field :enabled, :boolean, default: true
 
     belongs_to :tenant, Norns.Tenants.Tenant
+    # nil hears every realm of the tenant.
+    belongs_to :realm, Norns.Realms.Realm
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -41,12 +44,24 @@ defmodule Norns.Runs.RunWebhook do
 
   def changeset(webhook, attrs) do
     webhook
-    |> cast(attrs, [:tenant_id, :url, :events, :enabled])
+    |> cast(attrs, [:tenant_id, :realm_id, :url, :events, :enabled])
     |> validate_required([:tenant_id, :url])
+    |> validate_realm_in_tenant()
     |> validate_url()
     |> validate_subset(:events, @events)
     |> validate_length(:events, min: 1)
     |> put_secret()
+  end
+
+  defp validate_realm_in_tenant(changeset) do
+    tenant_id = get_field(changeset, :tenant_id)
+    realm_id = get_change(changeset, :realm_id)
+
+    if is_nil(realm_id) or is_nil(tenant_id) or Norns.Realms.get_realm(tenant_id, realm_id) do
+      changeset
+    else
+      add_error(changeset, :realm_id, "does not exist")
+    end
   end
 
   defp validate_url(changeset) do
