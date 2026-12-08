@@ -1,25 +1,51 @@
 defmodule Norns.Triggers.Trigger do
   @moduledoc """
-  A cron schedule that starts a run on an agent.
+  Something that starts a run on an agent without a person sending a message:
+  a schedule, or an event.
 
   Triggers are Norns data, not worker config — a composed agent has no repo
-  for a schedule to live in (see `docs/plan-agent-builder.md`). The `cron`
-  field is a standard five-field expression (or an `@daily`-style alias),
-  validated with `Oban.Cron.Expression`. `message` is the content the run
-  starts with, as if a user had sent it.
+  for a schedule to live in (see `docs/plan-agent-builder.md`). `message` is
+  the content the run starts with, as if a user had sent it.
+
+  ## Kinds
+
+    * `"schedule"` (the default) — `cron` is a standard five-field
+      expression (or an `@daily`-style alias), validated with
+      `Oban.Cron.Expression`, and read as wall-clock time in `timezone`, an
+      IANA zone name (default `"Etc/UTC"`). `"30 7 * * *"` in
+      `"America/Toronto"` fires at 7:30 in Toronto in winter and in summer;
+      moving the trigger to another zone is one update of `timezone`. As
+      with any cron, a local time skipped by a clock change does not fire
+      that day, and one repeated fires in each of its two hours.
+
+    * `"event"` — fires when something POSTs an event named `event` to
+      `/api/v1/events` (see `Norns.Triggers.fire_event/3`). `event_filter`
+      narrows it: every key must equal the same top-level key of the event's
+      payload (`%{"place" => "gym"}` fires only for the gym). The message
+      may name payload values as `{{dot.path}}`; a message that names none
+      has the event and its payload appended, so the agent always sees what
+      happened. `cron` is unused.
 
   `conversation_key` is optional: unset, every firing starts a fresh
   conversation (task mode); set, firings share persistent history under that
-  key. `last_fired_at` is the dedupe claim — a trigger fires at most once per
-  matching minute, no matter how many schedulers observe it.
+  key. `last_fired_at` is the schedule's dedupe claim — a schedule fires at
+  most once per matching minute, no matter how many schedulers observe it —
+  and records the last firing of an event trigger.
   """
 
   use Ecto.Schema
   import Ecto.Changeset
 
+  @kinds ~w(schedule event)
+  @event_name ~r/^[a-z0-9][a-z0-9_.:-]{0,99}$/
+
   schema "triggers" do
     field :name, :string
+    field :kind, :string, default: "schedule"
     field :cron, :string
+    field :timezone, :string, default: "Etc/UTC"
+    field :event, :string
+    field :event_filter, :map, default: %{}
     field :message, :string
     field :conversation_key, :string
     field :enabled, :boolean, default: true
@@ -31,13 +57,58 @@ defmodule Norns.Triggers.Trigger do
     timestamps(type: :utc_datetime_usec)
   end
 
+  def kinds, do: @kinds
+
+  @doc "Whether `name` is a well-formed event name: lowercase, `a-z0-9_.:-`, 100 at most."
+  def valid_event_name?(name) when is_binary(name), do: Regex.match?(@event_name, name)
+  def valid_event_name?(_), do: false
+
   def changeset(trigger, attrs) do
     trigger
-    |> cast(attrs, [:tenant_id, :agent_id, :name, :cron, :message, :conversation_key, :enabled])
-    |> validate_required([:tenant_id, :agent_id, :name, :cron, :message])
-    |> validate_cron()
+    |> cast(attrs, [
+      :tenant_id,
+      :agent_id,
+      :name,
+      :kind,
+      :cron,
+      :timezone,
+      :event,
+      :event_filter,
+      :message,
+      :conversation_key,
+      :enabled
+    ])
+    |> validate_required([:tenant_id, :agent_id, :name, :message])
+    |> validate_inclusion(:kind, @kinds)
+    |> validate_kind()
+    |> validate_timezone()
     |> unique_constraint([:tenant_id, :name])
     |> foreign_key_constraint(:agent_id)
+  end
+
+  defp validate_kind(changeset) do
+    case get_field(changeset, :kind) do
+      "event" ->
+        changeset
+        |> validate_required([:event])
+        |> validate_format(:event, @event_name,
+          message: "is lowercase letters, digits and _ . : -, 100 at most"
+        )
+        |> validate_filter()
+
+      _ ->
+        changeset
+        |> validate_required([:cron])
+        |> validate_cron()
+    end
+  end
+
+  defp validate_filter(changeset) do
+    validate_change(changeset, :event_filter, fn :event_filter, filter ->
+      if Enum.all?(filter, fn {_k, v} -> is_binary(v) or is_number(v) or is_boolean(v) or is_nil(v) end),
+        do: [],
+        else: [event_filter: "values must be strings, numbers, booleans or null"]
+    end)
   end
 
   defp validate_cron(changeset) do
@@ -50,5 +121,15 @@ defmodule Norns.Triggers.Trigger do
     end)
   rescue
     _ -> add_error(changeset, :cron, "is not a valid cron expression")
+  end
+
+  # Postgres holds the IANA database, so Norns needs no copy of its own: a
+  # zone is valid if the database knows its name.
+  defp validate_timezone(changeset) do
+    validate_change(changeset, :timezone, fn :timezone, tz ->
+      if Norns.Triggers.Zones.known?(tz),
+        do: [],
+        else: [timezone: "is not an IANA time zone (like America/Toronto)"]
+    end)
   end
 end
