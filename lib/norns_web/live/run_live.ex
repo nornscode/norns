@@ -35,6 +35,7 @@ defmodule NornsWeb.RunLive do
              tenant: tenant,
              current_tenant: tenant,
              agent: run.agent,
+             page_title: "Run ##{run.id} · #{agent_label(run.agent)}",
              from_agent?: agent_id != nil,
              runs_path: runs_path(params)
            )
@@ -51,15 +52,15 @@ defmodule NornsWeb.RunLive do
     ~H"""
     <nav id="run-breadcrumbs" class="mb-6 flex items-center gap-2 text-xs text-gray-500">
       <%= if @from_agent? do %>
-        <a href="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</a>
+        <.link navigate="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</.link>
         <span class="text-gray-400 dark:text-gray-700">/</span>
-        <a id="run-back" href={"/agents/#{@run.agent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= agent_label(@agent) %></a>
+        <.link id="run-back" navigate={"/agents/#{@run.agent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= agent_label(@agent) %></.link>
       <% else %>
-        <a id="run-back" href={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</a>
+        <.link id="run-back" navigate={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</.link>
       <% end %>
       <%= if @run.parent_run_id do %>
         <span class="text-gray-400 dark:text-gray-700">/</span>
-        <a href={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">launched by run #<%= @run.parent_run_id %></a>
+        <.link navigate={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">launched by run #<%= @run.parent_run_id %></.link>
       <% end %>
       <span class="text-gray-400 dark:text-gray-700">/</span>
       <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
@@ -70,7 +71,7 @@ defmodule NornsWeb.RunLive do
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
       <%= unless @from_agent? do %>
-        <a id="run-agent" href={"/agents/#{@run.agent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">agent <%= agent_label(@agent) %></a>
+        <.link id="run-agent" navigate={"/agents/#{@run.agent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">agent <%= agent_label(@agent) %></.link>
       <% end %>
       <%= if @run.status in ["running", "waiting", "pending"] do %>
         <button phx-click="cancel" class="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 border border-red-300 dark:border-red-900 px-2 py-1 rounded">
@@ -125,11 +126,11 @@ defmodule NornsWeb.RunLive do
         <div class="text-xs text-gray-500 mb-2">Launched</div>
         <div class="space-y-1">
           <%= for child <- @children do %>
-            <a href={"/runs/#{child.id}"} class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+            <.link navigate={"/runs/#{child.id}"} class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
               <span class={["w-2 h-2 rounded-full", run_status_color(child.status)]}></span>
               <span class="text-sm">Run #<%= child.id %></span>
               <span class="text-xs text-gray-500"><%= child.status %></span>
-            </a>
+            </.link>
           <% end %>
         </div>
       </div>

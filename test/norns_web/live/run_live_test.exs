@@ -52,4 +52,20 @@ defmodule NornsWeb.RunLiveTest do
 
     assert has_element?(view, ~s(a[href="/agents/#{agent.id}/runs/#{run.id}"]))
   end
+
+  test "pages title the browser tab and link over the socket", %{conn: conn, agent: agent, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+    assert page_title(view) == "Run ##{run.id} · alpha"
+    assert has_element?(view, ~s(#run-back[data-phx-link="redirect"]))
+    assert has_element?(view, ~s(#sidebar-nav a[href="/runs"][data-phx-link="redirect"]))
+
+    {:ok, view, _html} = live(conn, "/agents/#{agent.id}")
+    assert page_title(view) == "alpha"
+
+    {:ok, view, _html} = live(conn, "/runs")
+    assert page_title(view) == "Runs"
+
+    {:ok, view, _html} = live(conn, "/costs/#{agent.id}")
+    assert page_title(view) == "Costs · alpha"
+  end
 end

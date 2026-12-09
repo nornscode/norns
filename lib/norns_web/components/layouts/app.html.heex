@@ -10,14 +10,14 @@
     <button type="button" onclick="toggleNav()" aria-label="open menu" aria-controls="sidebar" class="-ml-1 p-1 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
       <svg class="w-5 h-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
     </button>
-    <a href="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</a>
+    <.link navigate="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</.link>
   </header>
 
   <div id="sidebar-backdrop" onclick="toggleNav(false)" class="md:hidden fixed inset-0 z-40 bg-black/40"></div>
 
   <aside id="sidebar" class="fixed md:sticky top-0 left-0 z-50 h-screen w-56 shrink-0 flex flex-col border-r border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
     <div class="flex items-center justify-between px-5 pt-5 pb-4">
-      <a href="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</a>
+      <.link navigate="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</.link>
       <button type="button" onclick="toggleNav(false)" aria-label="close menu" class="md:hidden p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white">
         <svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
       </button>
@@ -32,12 +32,12 @@
         class="mb-5"
       >
         <div class="px-2 mb-1 text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600"><%= heading %></div>
-        <a
+        <.link
           :for={{label, path} <- links}
-          href={path}
+          navigate={path}
           data-nav-link
           class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
-        ><%= label %></a>
+        ><%= label %></.link>
       </div>
       <%!-- Admin pages stay collapsed until opened; markActiveNav opens it when
            the current page is inside, and the open state is remembered. --%>
@@ -46,12 +46,12 @@
           <svg class="w-3 h-3 transition-transform group-open:rotate-90" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4l6 6-6 6" /></svg>
           admin
         </summary>
-        <a
+        <.link
           :for={{label, path} <- [{"realms & keys", "/realms"}]}
-          href={path}
+          navigate={path}
           data-nav-link
           class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
-        ><%= label %></a>
+        ><%= label %></.link>
       </details>
     </nav>
 
