@@ -30,7 +30,13 @@ defmodule NornsWeb.RunLive do
 
             {:ok,
              socket
-             |> assign(tenant: tenant, current_tenant: tenant, agent: run.agent, from_agent?: agent_id != nil)
+             |> assign(
+             tenant: tenant,
+             current_tenant: tenant,
+             agent: run.agent,
+             from_agent?: agent_id != nil,
+             runs_path: runs_path(params)
+           )
              |> assign_run(run, events)}
         end
 
@@ -42,18 +48,21 @@ defmodule NornsWeb.RunLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mb-6 flex items-center gap-3">
+    <nav id="run-breadcrumbs" class="mb-6 flex items-center gap-2 text-xs text-gray-500">
       <%= if @from_agent? do %>
-        <a id="run-back" href={"/agents/#{@run.agent_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= agent_label(@agent) %></a>
+        <a href="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</a>
+        <span class="text-gray-400 dark:text-gray-700">/</span>
+        <a id="run-back" href={"/agents/#{@run.agent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= agent_label(@agent) %></a>
       <% else %>
-        <a id="run-back" href="/runs" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; runs</a>
+        <a id="run-back" href={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</a>
       <% end %>
       <%= if @run.parent_run_id do %>
-        <a href={"/runs/#{@run.parent_run_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
-          &larr; launched by run #<%= @run.parent_run_id %>
-        </a>
+        <span class="text-gray-400 dark:text-gray-700">/</span>
+        <a href={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">launched by run #<%= @run.parent_run_id %></a>
       <% end %>
-    </div>
+      <span class="text-gray-400 dark:text-gray-700">/</span>
+      <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
+    </nav>
 
     <div class="flex items-center gap-3 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
@@ -274,6 +283,14 @@ defmodule NornsWeb.RunLive do
       total_cost: Runs.cost(run, subagents: true),
       children: Runs.child_runs(run.id)
     )
+  end
+
+  # Back to /runs with the filters it was opened from, if any.
+  defp runs_path(params) do
+    case params |> Map.take(["agent_id", "status"]) |> Enum.reject(fn {_k, v} -> v in [nil, ""] end) do
+      [] -> "/runs"
+      query -> "/runs?" <> URI.encode_query(query)
+    end
   end
 
   defp agent_label(nil), do: "agent"

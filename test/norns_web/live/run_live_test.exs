@@ -27,6 +27,12 @@ defmodule NornsWeb.RunLiveTest do
     assert has_element?(view, ~s(#run-agent[href="/agents/#{agent.id}"]), "alpha")
   end
 
+  test "back to /runs keeps the list's filters", %{conn: conn, agent: agent, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}?agent_id=#{agent.id}&status=completed")
+
+    assert has_element?(view, ~s(#run-back[href="/runs?agent_id=#{agent.id}&status=completed"]))
+  end
+
   test "from an agent, back goes to that agent", %{conn: conn, agent: agent, run: run} do
     {:ok, view, _html} = live(conn, "/agents/#{agent.id}/runs/#{run.id}")
 

@@ -102,7 +102,7 @@ defmodule NornsWeb.RunsLive do
         <p class="text-xs text-gray-500 dark:text-gray-600">No runs match.</p>
       <% else %>
         <div class="space-y-1">
-          <a :for={run <- @runs} id={"run-#{run.id}"} href={"/runs/#{run.id}"}
+          <a :for={run <- @runs} id={"run-#{run.id}"} href={"/runs/#{run.id}" <> filter_query(@agent_id, @status)}
             class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
             <div class="flex items-center gap-3 min-w-0">
               <span class={["w-1.5 h-1.5 rounded-full shrink-0", status_color(run.status)]}></span>
@@ -123,6 +123,14 @@ defmodule NornsWeb.RunsLive do
       <% end %>
     <% end %>
     """
+  end
+
+  # The run page links back to this list with the same filters.
+  defp filter_query(agent_id, status) do
+    case Enum.reject([agent_id: agent_id, status: status], fn {_k, v} -> is_nil(v) end) do
+      [] -> ""
+      query -> "?" <> URI.encode_query(query)
+    end
   end
 
   defp statuses, do: @statuses
