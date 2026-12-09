@@ -11,6 +11,8 @@ defmodule NornsWeb.RealmsLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Realms & keys")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         {:ok,

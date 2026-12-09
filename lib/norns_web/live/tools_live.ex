@@ -5,6 +5,8 @@ defmodule NornsWeb.ToolsLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Tools")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         # Via the catalog so the page shows the deduplicated list agents are

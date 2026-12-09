@@ -6,6 +6,8 @@ defmodule NornsWeb.AgentsLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Agents")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         agents = Agents.list_agents(tenant.id)
@@ -131,9 +133,9 @@ defmodule NornsWeb.AgentsLive do
               <div class="flex items-center gap-3">
                 <span class={["w-2 h-2 rounded-full", status_color(state)]}>
                 </span>
-                <a href={"/agents/#{agent.id}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400">
+                <.link navigate={"/agents/#{agent.id}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400">
                   <%= agent.name %>
-                </a>
+                </.link>
                 <span class="text-xs text-gray-500 dark:text-gray-600"><%= agent.model %></span>
                 <%= if length(@realms) > 1 do %>
                   <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5"><%= realm_slug(@realms, agent.realm_id) %></span>

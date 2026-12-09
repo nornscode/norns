@@ -2,7 +2,7 @@ name: Screenshot
 # Temporary: boots the app with sample data and screenshots the run page.
 on:
   push:
-    branches: [claude/project-thread-s6zusa]
+    branches: [claude/project-thread-tf4vvp]
 permissions:
   contents: write
 jobs:
@@ -29,7 +29,7 @@ jobs:
       - if: always()
         run: tail -50 server.log
       - run: |
-          mkdir -p screenshots && cp shots/*.png screenshots/
+          mkdir -p screenshots && cp shots/*.png shots/navigation.json screenshots/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git rm -rq --cached screenshots 2>/dev/null; git add screenshots && git commit -m "Screenshots of the run page" && git push
+          git rm -rq --cached screenshots 2>/dev/null; git add screenshots && git commit -m "Screenshots of navigation and tab titles" && git push
