@@ -1,0 +1,49 @@
+defmodule NornsWeb.RunLiveTest do
+  use NornsWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+
+  setup %{conn: conn} do
+    tenant = create_tenant()
+    conn = Plug.Test.init_test_session(conn, %{tenant_id: tenant.id})
+    agent = create_agent(tenant, %{name: "alpha"})
+
+    {:ok, run} =
+      Norns.Runs.create_run(%{
+        agent_id: agent.id,
+        tenant_id: tenant.id,
+        trigger_type: "message",
+        input: %{},
+        status: "completed"
+      })
+
+    %{conn: conn, tenant: tenant, agent: agent, run: run}
+  end
+
+  test "from /runs, back goes to all runs and the agent is still linked", %{conn: conn, agent: agent, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+
+    assert has_element?(view, ~s(#run-back[href="/runs"]))
+    assert has_element?(view, ~s(#run-agent[href="/agents/#{agent.id}"]), "alpha")
+  end
+
+  test "from an agent, back goes to that agent", %{conn: conn, agent: agent, run: run} do
+    {:ok, view, _html} = live(conn, "/agents/#{agent.id}/runs/#{run.id}")
+
+    assert has_element?(view, ~s(#run-back[href="/agents/#{agent.id}"]), "alpha")
+    refute has_element?(view, "#run-agent")
+  end
+
+  test "a run under the wrong agent redirects to its own agent", %{conn: conn, tenant: tenant, agent: agent, run: run} do
+    other = create_agent(tenant, %{name: "beta"})
+    path = "/agents/#{agent.id}/runs/#{run.id}"
+
+    assert {:error, {:live_redirect, %{to: ^path}}} = live(conn, "/agents/#{other.id}/runs/#{run.id}")
+  end
+
+  test "the agent page links runs under the agent", %{conn: conn, agent: agent, run: run} do
+    {:ok, view, _html} = live(conn, "/agents/#{agent.id}")
+
+    assert has_element?(view, ~s(a[href="/agents/#{agent.id}/runs/#{run.id}"]))
+  end
+end

@@ -5,21 +5,33 @@ defmodule NornsWeb.RunLive do
   alias Norns.Runtime.Content
 
   @impl true
-  def mount(%{"id" => id}, session, socket) do
+  # The same page serves /runs/:id and /agents/:agent_id/runs/:id. Which one
+  # you came in on decides where the back link goes: the runs list, or the
+  # agent the run belongs to.
+  def mount(%{"id" => id} = params, session, socket) do
     case load_tenant(session) do
       {:ok, tenant} ->
-        run = Runs.get_run!(id)
+        run = Runs.get_run!(id) |> Norns.Repo.preload(:agent)
+        agent_id = params["agent_id"]
 
-        if run.tenant_id != tenant.id do
-          {:ok, push_navigate(socket, to: "/")}
-        else
-          events = Runs.list_events(run.id)
+        cond do
+          run.tenant_id != tenant.id ->
+            {:ok, push_navigate(socket, to: "/")}
 
-          if connected?(socket) && run.status == "running" do
-            Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
-          end
+          agent_id && agent_id != to_string(run.agent_id) ->
+            {:ok, push_navigate(socket, to: "/agents/#{run.agent_id}/runs/#{run.id}")}
 
-          {:ok, socket |> assign(tenant: tenant, current_tenant: tenant) |> assign_run(run, events)}
+          true ->
+            events = Runs.list_events(run.id)
+
+            if connected?(socket) && run.status == "running" do
+              Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
+            end
+
+            {:ok,
+             socket
+             |> assign(tenant: tenant, current_tenant: tenant, agent: run.agent, from_agent?: agent_id != nil)
+             |> assign_run(run, events)}
         end
 
       :error ->
@@ -31,7 +43,11 @@ defmodule NornsWeb.RunLive do
   def render(assigns) do
     ~H"""
     <div class="mb-6 flex items-center gap-3">
-      <a href={"/agents/#{@run.agent_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agent</a>
+      <%= if @from_agent? do %>
+        <a id="run-back" href={"/agents/#{@run.agent_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= agent_label(@agent) %></a>
+      <% else %>
+        <a id="run-back" href="/runs" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; runs</a>
+      <% end %>
       <%= if @run.parent_run_id do %>
         <a href={"/runs/#{@run.parent_run_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
           &larr; launched by run #<%= @run.parent_run_id %>
@@ -43,6 +59,9 @@ defmodule NornsWeb.RunLive do
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
+      <%= unless @from_agent? do %>
+        <a id="run-agent" href={"/agents/#{@run.agent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">agent <%= agent_label(@agent) %></a>
+      <% end %>
       <%= if @run.status in ["running", "waiting", "pending"] do %>
         <button phx-click="cancel" class="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 border border-red-300 dark:border-red-900 px-2 py-1 rounded">
           cancel
@@ -208,7 +227,7 @@ defmodule NornsWeb.RunLive do
   def handle_event("fork", %{"step" => step}, socket) do
     case Norns.Runs.Fork.fork(socket.assigns.run, step: step) do
       {:ok, %{run: forked}} ->
-        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: ~p"/runs/#{forked.id}")}
+        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: run_path(socket, forked))}
 
       {:error, {:invalid, message}} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -256,6 +275,13 @@ defmodule NornsWeb.RunLive do
       children: Runs.child_runs(run.id)
     )
   end
+
+  defp agent_label(nil), do: "agent"
+  defp agent_label(agent), do: agent.name
+
+  # A fork belongs to the same agent, so it keeps the page's context.
+  defp run_path(%{assigns: %{from_agent?: true}}, run), do: "/agents/#{run.agent_id}/runs/#{run.id}"
+  defp run_path(_socket, run), do: "/runs/#{run.id}"
 
   defp run_status_color("completed"), do: "bg-green-400"
   defp run_status_color("running"), do: "bg-blue-400 animate-pulse-dot"

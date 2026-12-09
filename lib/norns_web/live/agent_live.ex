@@ -202,7 +202,7 @@ defmodule NornsWeb.AgentLive do
           <% end %>
           <div class="space-y-1">
             <%= for run <- runs do %>
-              <a href={"/runs/#{run.id}"} class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+              <a href={"/agents/#{run.agent_id}/runs/#{run.id}"} class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
                 <div class="flex items-center gap-3 min-w-0">
                   <span class={["w-1.5 h-1.5 rounded-full shrink-0", run_status_color(run.status)]}></span>
                   <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">Run #<%= run.id %></span>
