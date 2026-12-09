@@ -127,6 +127,66 @@ defmodule Norns.Realms do
     where(query, [x], x.agent_id in subquery(agents))
   end
 
+  @doc """
+  Parse a realm scope a client gave for something that serves realms (a
+  gard, a worker connection, a serverless worker): `"all"`, or a non-empty
+  list of realm ids or slugs of this tenant. `{:ok, :all | ids}` or
+  `{:error, message}`.
+  """
+  def parse_scope(_tenant_id, scope) when scope in ["all", :all], do: {:ok, :all}
+
+  def parse_scope(tenant_id, refs) when is_list(refs) and refs != [] do
+    realms = Enum.map(refs, &resolve(tenant_id, &1))
+
+    if Enum.all?(realms, &match?(%Realm{}, &1)),
+      do: {:ok, realms |> Enum.map(& &1.id) |> Enum.uniq() |> Enum.sort()},
+      else: {:error, "realm not found"}
+  end
+
+  def parse_scope(_tenant_id, _scope), do: {:error, "must be \"all\" or a non-empty list of realms"}
+
+  @doc """
+  Cast a client's `realms` (see `parse_scope/2`) onto a changeset's
+  `realm_ids`. Left out on a new record: the tenant's default realm, where
+  everything that predates realm-scoped workers lives.
+  """
+  def cast_realms(%Ecto.Changeset{} = changeset, attrs) do
+    tenant_id = Ecto.Changeset.get_field(changeset, :tenant_id)
+    ref = Map.get(attrs, "realms", Map.get(attrs, :realms, :missing))
+
+    cond do
+      is_nil(tenant_id) ->
+        changeset
+
+      ref == :missing and changeset.data.__meta__.state == :built and is_nil(changeset.data.realm_ids) ->
+        Ecto.Changeset.put_change(changeset, :realm_ids, [default_realm!(tenant_id).id])
+
+      ref == :missing ->
+        changeset
+
+      true ->
+        case parse_scope(tenant_id, ref) do
+          {:ok, scope} -> Ecto.Changeset.put_change(changeset, :realm_ids, to_column(scope))
+          {:error, message} -> Ecto.Changeset.add_error(changeset, :realms, message)
+        end
+    end
+  end
+
+  @doc "Whether every realm `inner` covers is also covered by `outer`."
+  def subset?(_inner, :all), do: true
+  def subset?(:all, _outer), do: false
+  def subset?(inner, outer) when is_list(inner) and is_list(outer), do: Enum.all?(inner, &(&1 in outer))
+
+  @doc """
+  A realm scope as stored in a `realm_ids` column (gards, serverless
+  workers): NULL means every realm.
+  """
+  def to_column(:all), do: nil
+  def to_column(ids) when is_list(ids), do: ids
+
+  def from_column(nil), do: :all
+  def from_column(ids) when is_list(ids), do: ids
+
   defp cast_id(id) when is_integer(id), do: {:ok, id}
 
   defp cast_id(id) when is_binary(id) do

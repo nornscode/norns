@@ -97,7 +97,7 @@ defmodule Norns.Agents.Process do
 
     agent_def =
       Keyword.get_lazy(opts, :agent_def, fn ->
-        worker_tools = WorkerRegistry.available_tools(tenant_id)
+        worker_tools = WorkerRegistry.available_tools(tenant_id, realm: agent.realm_id)
         tools = explicit_tools ++ worker_tools
 
         def_opts = [tools: tools]
@@ -473,7 +473,12 @@ defmodule Norns.Agents.Process do
     # Resolved against the tools actually on offer, not just the def's own:
     # `side_effect` is a worker's declaration about its tool, and reading it
     # from the wrong list is how this silently applied to nothing.
-    offered = Catalog.for_tenant(state.tenant_id, extra: state.agent_def.tools, gard: state.gard_id)
+    offered =
+      Catalog.for_tenant(state.tenant_id,
+        extra: state.agent_def.tools,
+        gard: state.gard_id,
+        realm: agent_realm(state)
+      )
     keys = idempotency_keys(state, regular_blocks, offered)
 
     # Log tool_call events for regular (worker-dispatched) blocks
@@ -511,6 +516,7 @@ defmodule Norns.Agents.Process do
               agent_id: state.agent_id,
               run_id: state.run.id,
               gard: tool_gard(offered, tc, state),
+              realm: agent_realm(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
             )
 
@@ -663,6 +669,10 @@ defmodule Norns.Agents.Process do
       denied
     end
   end
+
+  # The realm whose workers serve this agent's runs.
+  defp agent_realm(%{agent: %{realm_id: realm_id}}), do: realm_id
+  defp agent_realm(_state), do: nil
 
   # What an agent may see of other agents and runs: its own realm.
   defp realm_scope(%{agent: %{realm_id: realm_id}}) when not is_nil(realm_id), do: [realm_id]
@@ -1301,7 +1311,8 @@ defmodule Norns.Agents.Process do
       Catalog.for_tenant(state.tenant_id,
         extra: state.agent_def.tools,
         policy: state.agent_def.tool_policy,
-        gard: state.gard_id
+        gard: state.gard_id,
+        realm: agent_realm(state)
       )
 
     tools = Enum.map(all_tools, &Tool.to_api_format/1)
@@ -1355,6 +1366,7 @@ defmodule Norns.Agents.Process do
       WorkerRegistry.dispatch_llm_task(state.tenant_id, llm_task,
         from_pid: self(),
         gard: state.gard_id,
+        realm: agent_realm(state),
         delta: history_delta(state, messages_for_llm)
       )
 
@@ -1431,7 +1443,11 @@ defmodule Norns.Agents.Process do
     # Always the full prefix, never a delta: it is a slice to summarise, not
     # the history, and the worker leaves its cache alone for it.
     {:ok, task_id, _dispatched} =
-      WorkerRegistry.dispatch_llm_task(state.tenant_id, task, from_pid: self(), gard: state.gard_id)
+      WorkerRegistry.dispatch_llm_task(state.tenant_id, task,
+        from_pid: self(),
+        gard: state.gard_id,
+        realm: agent_realm(state)
+      )
 
     timer = Process.send_after(self(), {:task_timeout, task_id}, @task_timeout_ms)
 

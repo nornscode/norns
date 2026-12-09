@@ -26,6 +26,9 @@ defmodule Norns.Workers.TaskQueue do
   a different gard. Tool and LLM tasks both carry the run's gard: tools for
   filesystem affinity, LLM so a gard deployment's credentials never serve
   other runs. Without the option, gard is ignored.
+
+  Pass `realms:` (the worker's realm scope, `:all` or ids) to flush only
+  tasks of runs in those realms. A task with no realm matches any scope.
   """
   def flush(tenant_id, tool_name, opts \\ []) do
     GenServer.call(__MODULE__, {:flush, tenant_id, tool_name, opts})
@@ -69,11 +72,17 @@ defmodule Norns.Workers.TaskQueue do
   def handle_call({:flush, tenant_id, tool_name, opts}, _from, state) do
     queue = Map.get(state.queues, tenant_id, [])
 
-    matcher =
+    realms = Keyword.get(opts, :realms, :all)
+
+    gard_ok =
       case Keyword.fetch(opts, :gard) do
-        {:ok, gard} -> fn task -> task.tool_name == tool_name and Map.get(task, :gard) == gard end
-        :error -> fn task -> task.tool_name == tool_name end
+        {:ok, gard} -> fn task -> Map.get(task, :gard) == gard end
+        :error -> fn _task -> true end
       end
+
+    matcher = fn task ->
+      task.tool_name == tool_name and gard_ok.(task) and realm_ok?(realms, Map.get(task, :realm))
+    end
 
     {matching, remaining} = Enum.split_with(queue, matcher)
     state = put_in(state.queues[tenant_id], remaining)
@@ -90,6 +99,10 @@ defmodule Norns.Workers.TaskQueue do
     state = put_in(state.queues[tenant_id], remaining)
     {:reply, length(dropped), state}
   end
+
+  defp realm_ok?(_realms, nil), do: true
+  defp realm_ok?(:all, _realm), do: true
+  defp realm_ok?(ids, realm), do: realm in ids
 
   defp owner_alive?(%{from_pid: pid}) when is_pid(pid), do: Process.alive?(pid)
   defp owner_alive?(_task), do: true

@@ -21,6 +21,10 @@ defmodule Norns.Gards.Gard do
     field :template, :string
     field :claim_token, :string
     field :metadata, :map, default: %{}
+    # The realms whose runs may use this gard; NULL is every realm. Set at
+    # create (`realms`: "all" or ids/slugs; default: the default realm) and
+    # fixed after, since its worker's realms are read when it joins.
+    field :realm_ids, {:array, :integer}
 
     belongs_to :tenant, Norns.Tenants.Tenant
     has_many :ports, Norns.Gards.GardPort
@@ -34,8 +38,15 @@ defmodule Norns.Gards.Gard do
     gard
     |> cast(attrs, [:tenant_id, :name, :template, :metadata])
     |> validate_required([:tenant_id])
+    |> Norns.Realms.cast_realms(attrs)
     |> put_claim_token()
   end
+
+  @doc "The gard's realm scope: `:all` or realm ids."
+  def realms(%__MODULE__{realm_ids: ids}), do: Norns.Realms.from_column(ids)
+
+  @doc "Whether a run in `realm_id` may use this gard."
+  def serves_realm?(%__MODULE__{} = gard, realm_id), do: Norns.Realms.allowed?(realms(gard), realm_id)
 
   def update_changeset(gard, attrs) do
     cast(gard, attrs, [:name, :template, :metadata])

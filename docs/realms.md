@@ -15,12 +15,44 @@ family, e.g. `default` for Fulla and `goodhype` for GoodHype.
   with no realm hears every realm, and only an all-realm key can see it.
 - **Conversations, triggers, hooks, events.** Scoped through their agent.
   `POST /events` fires only the triggers of agents in the key's realms.
+- **Workers and gards.** A worker connection, a gard and a serverless
+  worker each serve a realm scope: `"all"` or a list of realms. A worker is
+  offered to, and takes tool and LLM tasks from, only runs of the realms it
+  serves, so a tool name served in one realm never reaches another realm's
+  run. See *Workers* below.
 
 ## What it does not isolate
 
-Workers, gards, serverless workers and the tool catalog are tenant-wide.
-Realms say *who sees what*; gards say *where tools run*. An agent in any
-realm can dispatch into any gard. Agent names stay unique per tenant.
+The tool catalog page shows every realm's workers. Agent names stay unique
+per tenant. Realms say *who sees what*; gards say *where tools run*.
+
+## Workers
+
+Which realms a worker connection serves is settled when it joins
+`worker:lobby`:
+
+| worker | serves |
+|---|---|
+| in a gard (`gard` + `claim_token`) | the gard's realms; the key must cover all of them |
+| joins with `realms: "all"` or `realms: [id or slug, ...]` | those, if its key covers them |
+| names no realms, has a serverless declaration | the declaration's realms |
+| names no realms, key over some realms | the key's realms |
+| names no realms, key over all realms (or a tenant key) | the default realm |
+
+So a worker that predates realms keeps serving the default realm, where
+every agent that predates realms lives, and serving every realm is opt-in:
+shared infrastructure such as a sandbox provisioner (Bubbo) or a host-tools
+worker (fulla-host) joins with `realms: "all"`. A key over some realms can
+now open the worker socket, so a product's own worker can run on that
+product's key and never be offered elsewhere.
+
+Gards take `realms` on create (`"all"` or ids/slugs; default: the default
+realm), fixed after. A run may be bound only to a gard serving its realm;
+another realm's gard reads as not found. Serverless workers take `realms`
+on create and update, same default. `GET /workers`, `/gards` and
+`/serverless_workers` report `realms`.
+
+A task with no realm (a caller outside an agent run) matches any worker.
 
 ## Keys
 
@@ -29,8 +61,8 @@ All keys live in `api_keys`, listed and revoked by name:
 | kind | scope | can do |
 |---|---|---|
 | `api` | `{"realms": "all"}` | everything (the tenant's full power, dashboard included) |
-| `api` | `{"realms": [id or slug, ...]}` | REST + agent socket, only for those realms' agents, runs, conversations, triggers, hooks, run webhooks; `GET /realms` lists only those. 403 on keys, realms, gards, workers, serverless workers. No dashboard, no worker socket. |
-| `worker` | `{"gard_id", "capabilities"}` | the worker socket for one gard; 403 on all REST |
+| `api` | `{"realms": [id or slug, ...]}` | REST + agent socket, only for those realms' agents, runs, conversations, triggers, hooks, run webhooks; `GET /realms` lists only those. The worker socket, serving only those realms. 403 on keys, realms, gards, workers, serverless workers. No dashboard. |
+| `worker` | `{"gard_id", "capabilities"}` | the worker socket for one gard, serving the gard's realms; 403 on all REST |
 
 Tokens: `nrn_…` api, `nrnw_…` worker. Shown once, on create.
 

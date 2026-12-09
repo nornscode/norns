@@ -2,9 +2,10 @@ defmodule NornsWeb.WorkerChannel do
   use NornsWeb, :channel
 
   require Logger
-  alias Norns.{Gards, Tenants}
+  alias Norns.{Gards, Realms, Tenants}
+  alias Norns.Gards.Gard
   alias Norns.Tenants.ApiKey
-  alias Norns.Workers.WorkerRegistry
+  alias Norns.Workers.{ServerlessWorker, ServerlessWorkers, WorkerRegistry}
 
   @impl true
   def join("worker:lobby", params, socket) do
@@ -12,18 +13,21 @@ defmodule NornsWeb.WorkerChannel do
          {:ok, capabilities} <- parse_capabilities(Map.get(params, "capabilities")),
          tenant_id <- socket.assigns.tenant_id,
          :ok <- check_key_scope(socket.assigns[:api_key], capabilities, params),
+         {:ok, realms} <- worker_realms(tenant_id, Map.get(socket.assigns, :realms, :all), params),
          {:ok, gard_id} <- claim_gard(tenant_id, params),
          :ok <- WorkerRegistry.register_worker(tenant_id, params["worker_id"], self(), params["tools"],
            capabilities: capabilities,
            features: parse_features(Map.get(params, "features")),
-           gard: gard_id
+           gard: gard_id,
+           realms: realms
          ) do
-      watch_key(socket.assigns[:api_key])
+      watch_key(socket.assigns[:api_key] || socket.assigns[:watch_key])
 
       socket =
         socket
         |> assign(:worker_id, params["worker_id"])
         |> assign(:gard, gard_id)
+        |> assign(:realms, realms)
 
       {:ok, socket}
     else
@@ -172,6 +176,61 @@ defmodule NornsWeb.WorkerChannel do
 
       true ->
         :ok
+    end
+  end
+
+  # The realms this connection serves; it is offered to, and takes tasks
+  # from, only runs of those realms.
+  #
+  # A gard's worker serves the gard's realms, and the key it joins on must
+  # cover all of them. Any other worker may ask for `realms` ("all", or ids
+  # or slugs) within its key's scope. Left out: the realms its serverless
+  # declaration names, else the key's realms when it covers only some, else
+  # the default realm. So a worker that predates realms serves the default
+  # realm, where every agent that predates them lives, and serving every
+  # realm (a shared sandbox provisioner, a host-tools worker) is opt-in.
+  defp worker_realms(tenant_id, key_realms, %{"gard" => gard}) when not is_nil(gard) do
+    with {:ok, gard_id} <- normalize_gard_id(gard),
+         %Gard{} = gard <- Gards.get_gard(tenant_id, gard_id) do
+      realms = Gard.realms(gard)
+
+      if Realms.subset?(realms, key_realms),
+        do: {:ok, realms},
+        else: {:error, %{reason: "gard_not_in_key_realms", code: "realm_scope"}}
+    else
+      _ -> {:error, %{reason: "not_found", code: "gard_claim_failed"}}
+    end
+  end
+
+  defp worker_realms(tenant_id, key_realms, params) do
+    case Map.get(params, "realms") do
+      nil ->
+        {:ok, default_realms(tenant_id, key_realms, params["worker_id"])}
+
+      requested ->
+        case Realms.parse_scope(tenant_id, requested) do
+          {:ok, realms} ->
+            if Realms.subset?(realms, key_realms),
+              do: {:ok, realms},
+              else: {:error, %{reason: "realms_exceed_key_scope", code: "realm_scope"}}
+
+          {:error, _message} ->
+            {:error, %{reason: "invalid_registration", code: "invalid_realms"}}
+        end
+    end
+  end
+
+  defp default_realms(tenant_id, key_realms, worker_id) do
+    declared =
+      case ServerlessWorkers.get_by_worker_id(tenant_id, worker_id) do
+        %ServerlessWorker{} = w -> ServerlessWorker.realms(w)
+        nil -> nil
+      end
+
+    cond do
+      declared != nil and Realms.subset?(declared, key_realms) -> declared
+      key_realms == :all -> [Realms.default_realm!(tenant_id).id]
+      true -> key_realms
     end
   end
 

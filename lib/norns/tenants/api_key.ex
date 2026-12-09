@@ -5,13 +5,13 @@ defmodule Norns.Tenants.ApiKey do
   Two kinds:
 
     * `api` — `%{"kind" => "api", "realms" => "all" | [realm_id, ...]}`.
-      The REST API, the agent socket and (over all realms only) the
-      dashboard and the worker socket. Over `"all"` it is what the tenant's
+      The REST API, the agent socket, the worker socket and (over all
+      realms only) the dashboard. Over `"all"` it is what the tenant's
       keys in `tenants.api_keys` always were: the tenant's full power. Over
       a list of realms, it sees and touches only the agents, runs,
-      conversations, triggers, hooks and run webhooks of those realms, and
-      the tenant-wide administration (keys, realms, gards, workers) answers
-      403.
+      conversations, triggers, hooks and run webhooks of those realms, a
+      worker joining on it serves only those realms, and the tenant-wide
+      administration (keys, realms, gards, workers) answers 403.
 
     * `worker` — `%{"kind" => "worker", "gard_id" => id, "capabilities" =>
       [...]}`. A worker running inside a gard needs a key to join, and a

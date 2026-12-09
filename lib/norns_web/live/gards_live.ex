@@ -11,7 +11,7 @@ defmodule NornsWeb.GardsLive do
         {:ok, assign(socket, tenant: tenant, current_tenant: tenant) |> load_gards()}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, gards: [])}
+        {:ok, assign(socket, tenant: nil, current_tenant: nil, gards: [], realm_names: %{})}
     end
   end
 
@@ -38,7 +38,9 @@ defmodule NornsWeb.GardsLive do
         }
       end)
 
-    assign(socket, gards: gards)
+    realm_names = tenant.id |> Norns.Realms.list_realms() |> Map.new(&{&1.id, &1.slug})
+
+    assign(socket, gards: gards, realm_names: realm_names)
   end
 
   @impl true
@@ -72,6 +74,7 @@ defmodule NornsWeb.GardsLive do
                 <%= if gard.template do %>
                   <span class="text-xs text-gray-500">template: <%= gard.template %></span>
                 <% end %>
+                <NornsWeb.RealmBadges.realm_badges realms={Norns.Gards.Gard.realms(gard)} names={@realm_names} />
                 <%= if worker do %>
                   <span class="text-xs text-blue-700 dark:text-blue-600 ml-auto">
                     worker: <%= worker.worker_id %> (<%= worker.tool_count %> tools)

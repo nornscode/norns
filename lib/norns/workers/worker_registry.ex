@@ -41,15 +41,20 @@ defmodule Norns.Workers.WorkerRegistry do
   `features` are protocol options the worker supports beyond what it can
   serve; today only `:message_cache` (it keeps the history it was last sent
   per run, so LLM tasks can carry the change instead of the list).
+
+  `realms` is the realm scope it serves (`:all` or realm ids): it is offered
+  to, and takes tasks from, only runs of those realms. The worker channel
+  always passes it; `:all` when left out.
   """
   def register_worker(tenant_id, worker_id, channel_pid, tools, opts \\ []) do
     capabilities = Keyword.get(opts, :capabilities, [:tools])
     gard = Keyword.get(opts, :gard)
     features = Keyword.get(opts, :features, [])
+    realms = Keyword.get(opts, :realms, :all)
 
     GenServer.call(
       __MODULE__,
-      {:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features}
+      {:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features, realms}
     )
   end
 
@@ -73,9 +78,15 @@ defmodule Norns.Workers.WorkerRegistry do
   a gard's tools ever being served from outside it. A no-gard caller never
   sees a gard's tools. The list advertised to the LLM must only contain
   tools dispatch can actually reach.
+
+  With `realm:`, only the tools of workers that serve that realm. Without
+  it, every realm's (the tenant-wide view a tools page wants).
   """
   def available_tools(tenant_id, opts \\ []) do
-    GenServer.call(__MODULE__, {:available_tools, tenant_id, Keyword.get(opts, :gard)})
+    GenServer.call(
+      __MODULE__,
+      {:available_tools, tenant_id, Keyword.get(opts, :gard), Keyword.get(opts, :realm)}
+    )
   end
 
   @doc """
@@ -158,10 +169,14 @@ defmodule Norns.Workers.WorkerRegistry do
     from_pid = Keyword.get(opts, :from_pid, self())
     gard = Keyword.get(opts, :gard)
     delta = Keyword.get(opts, :delta)
-    GenServer.call(__MODULE__, {:dispatch_llm, tenant_id, task, from_pid, gard, delta})
+    realm = Keyword.get(opts, :realm)
+    GenServer.call(__MODULE__, {:dispatch_llm, tenant_id, task, from_pid, gard, delta, realm})
   end
 
-  @doc "Dispatch a tool task to a connected worker."
+  @doc """
+  Dispatch a tool task to a connected worker. `realm:` is the run's realm:
+  only a worker serving it takes the task.
+  """
   def dispatch_task(tenant_id, tool_name, input, opts \\ []) do
     GenServer.call(__MODULE__, {:dispatch, tenant_id, tool_name, input, opts})
   end
@@ -222,7 +237,7 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
-  def handle_call({:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features}, _from, state) do
+  def handle_call({:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features, realms}, _from, state) do
     key = {tenant_id, worker_id}
 
     # A registration under a key that already holds a worker means a reconnect
@@ -240,6 +255,7 @@ defmodule Norns.Workers.WorkerRegistry do
       monitor_ref: ref,
       tenant_id: tenant_id,
       gard: gard,
+      realms: realms,
       draining: false,
       connected_at: DateTime.utc_now()
     }
@@ -259,7 +275,7 @@ defmodule Norns.Workers.WorkerRegistry do
         # Gard-strict flush: a queued gard-bound task must never flush to a
         # worker in a different gard (or no gard) — that would silently break
         # the affinity invariant right when the run resumes.
-        |> TaskQueue.flush(name, gard: gard)
+        |> TaskQueue.flush(name, gard: gard, realms: realms)
         |> Enum.reduce(acc, fn task, pending_state ->
           push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
 
@@ -276,7 +292,7 @@ defmodule Norns.Workers.WorkerRegistry do
     state =
       if :llm in capabilities do
         tenant_id
-        |> TaskQueue.flush("__llm__", gard: gard)
+        |> TaskQueue.flush("__llm__", gard: gard, realms: realms)
         |> Enum.reduce(state, fn task, pending_state ->
           push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
           put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, tenant_id: tenant_id, type: :llm, worker_key: key})
@@ -288,7 +304,7 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, :ok, state}
   end
 
-  def handle_call({:available_tools, tenant_id, gard}, _from, state) do
+  def handle_call({:available_tools, tenant_id, gard, realm}, _from, state) do
     # The gard's own workers' tools first, so they win the dedup by name;
     # then the no-gard workers' tools, each tagged nil because that is the
     # worker dispatch will reach them on. For a no-gard caller the two
@@ -298,7 +314,7 @@ defmodule Norns.Workers.WorkerRegistry do
       |> Enum.uniq()
       |> Enum.flat_map(fn g ->
         state
-        |> tool_defs_serving(tenant_id, g)
+        |> tool_defs_serving(tenant_id, g, realm)
         |> Enum.map(fn tool_def ->
           %Tool{
             name: tool_name(tool_def),
@@ -326,6 +342,7 @@ defmodule Norns.Workers.WorkerRegistry do
           tools: Enum.map(w.tools, &tool_name/1),
           tool_count: length(w.tools),
           gard: w.gard,
+          realms: w.realms,
           draining: w.draining,
           serverless: Map.has_key?(state.serverless, key),
           connected_at: w.connected_at
@@ -345,6 +362,7 @@ defmodule Norns.Workers.WorkerRegistry do
           capabilities: Enum.map(w.capabilities, &String.to_existing_atom/1),
           tools: ServerlessWorker.tool_names(w),
           tool_count: length(w.tools),
+          realms: ServerlessWorker.realms(w),
           awake: connected?(state, key),
           last_woken_at: woken
         }
@@ -365,10 +383,10 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, available, state}
   end
 
-  def handle_call({:dispatch_llm, tenant_id, task, from_pid, gard, delta}, _from, state) do
+  def handle_call({:dispatch_llm, tenant_id, task, from_pid, gard, delta, realm}, _from, state) do
     {worker, state} =
       pick_worker(state, tenant_id, "__llm__", preferred_worker(delta), fn w ->
-        :llm in w.capabilities and w.gard == gard and dispatchable?(w)
+        :llm in w.capabilities and w.gard == gard and serves_realm?(w, realm) and dispatchable?(w)
       end)
 
     case worker do
@@ -392,10 +410,11 @@ defmodule Norns.Workers.WorkerRegistry do
           tool_name: "__llm__",
           input: task,
           from_pid: from_pid,
-          gard: gard
+          gard: gard,
+          realm: realm
         })
 
-        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, tenant_id, gard, "__llm__")}
+        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, tenant_id, gard, realm, "__llm__")}
     end
   end
 
@@ -409,6 +428,7 @@ defmodule Norns.Workers.WorkerRegistry do
       agent_id: Keyword.get(opts, :agent_id),
       run_id: Keyword.get(opts, :run_id),
       gard: Keyword.get(opts, :gard),
+      realm: Keyword.get(opts, :realm),
       # The same call re-dispatched after a worker dies carries the same key.
       # A worker that has already done the side effect answers from what it
       # kept instead of doing it again.
@@ -525,10 +545,11 @@ defmodule Norns.Workers.WorkerRegistry do
   # A task found no connected worker and was queued. Wake a sleeping worker
   # that declared the tool (or `"__llm__"` capability) for this tenant, if
   # one exists, is not already connected, and was not woken moments ago.
-  defp wake_for(state, tenant_id, gard, tool_name) do
+  defp wake_for(state, tenant_id, gard, realm, tool_name) do
     state.serverless
     |> Enum.filter(fn {{tid, _}, %{worker: w}} ->
-      tid == tenant_id and gard == nil and serves?(w, tool_name)
+      tid == tenant_id and gard == nil and serves?(w, tool_name) and
+        serves_realm?(ServerlessWorker.realms(w), realm)
     end)
     |> Enum.reduce(state, fn {key, _}, acc -> maybe_wake(acc, key) end)
   end
@@ -545,7 +566,10 @@ defmodule Norns.Workers.WorkerRegistry do
         queued? =
           tenant_id
           |> TaskQueue.peek()
-          |> Enum.any?(fn task -> Map.get(task, :gard) == nil and serves?(w, task.tool_name) end)
+          |> Enum.any?(fn task ->
+            Map.get(task, :gard) == nil and serves?(w, task.tool_name) and
+              serves_realm?(ServerlessWorker.realms(w), Map.get(task, :realm))
+          end)
 
         if queued?, do: maybe_wake(state, key), else: state
     end
@@ -626,7 +650,7 @@ defmodule Norns.Workers.WorkerRegistry do
   defp place_tool_task(state, task) do
     {worker, state} =
       pick_worker(state, task.tenant_id, task.tool_name, nil, fn w ->
-        dispatchable?(w) and w.gard == task.gard and
+        dispatchable?(w) and w.gard == task.gard and serves_realm?(w, Map.get(task, :realm)) and
           Enum.any?(w.tools, &(tool_name(&1) == task.tool_name))
       end)
 
@@ -644,7 +668,7 @@ defmodule Norns.Workers.WorkerRegistry do
 
       nil ->
         TaskQueue.enqueue(task.tenant_id, task)
-        wake_for(state, task.tenant_id, task.gard, task.tool_name)
+        wake_for(state, task.tenant_id, task.gard, Map.get(task, :realm), task.tool_name)
     end
   end
 
@@ -654,16 +678,18 @@ defmodule Norns.Workers.WorkerRegistry do
   # call to one wakes it — and serverless workers have no gard, so they
   # count on the no-gard side only. Dedup so a worker that is awake right
   # now does not list its tools twice.
-  defp tool_defs_serving(state, tenant_id, gard) do
+  defp tool_defs_serving(state, tenant_id, gard, realm) do
     connected =
       state.workers
-      |> Enum.filter(fn {{tid, _}, w} -> tid == tenant_id and w.gard == gard end)
+      |> Enum.filter(fn {{tid, _}, w} -> tid == tenant_id and w.gard == gard and serves_realm?(w, realm) end)
       |> Enum.flat_map(fn {_, worker} -> worker.tools end)
 
     declared =
       if gard == nil do
         state.serverless
-        |> Enum.filter(fn {{tid, _}, _} -> tid == tenant_id end)
+        |> Enum.filter(fn {{tid, _}, %{worker: w}} ->
+          tid == tenant_id and serves_realm?(ServerlessWorker.realms(w), realm)
+        end)
         |> Enum.flat_map(fn {_, %{worker: w}} -> w.tools end)
       else
         []
@@ -782,6 +808,15 @@ defmodule Norns.Workers.WorkerRegistry do
   # A worker takes new tasks while its channel is alive and it has not
   # announced it is shutting down. In-flight tasks are unaffected either way.
   defp dispatchable?(worker), do: Process.alive?(worker.channel_pid) and not worker.draining
+
+  # Whether a worker (or a realm scope) serves a run of `realm`. A task with
+  # no realm comes from a caller that predates realms and matches any
+  # worker; every agent run names its realm. The `:default`-tenant pool
+  # registers without a scope and serves every realm.
+  defp serves_realm?(_scope, nil), do: true
+  defp serves_realm?(:all, _realm), do: true
+  defp serves_realm?(ids, realm) when is_list(ids), do: realm in ids
+  defp serves_realm?(%{} = worker, realm), do: serves_realm?(Map.get(worker, :realms, :all), realm)
 
   # Pick a worker for one task, rotating through every worker that matches
   # so consecutive tasks for the same tool land on different workers. The
