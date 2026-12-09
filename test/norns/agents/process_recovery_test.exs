@@ -193,6 +193,81 @@ defmodule Norns.Agents.ProcessRecoveryTest do
     end
   end
 
+  describe "a pending wait" do
+    # Run 1537 (2026-12-09): a 9am reminder set the night before. Each restart
+    # re-armed the whole 42,934 s wait, so it never came due.
+    test "resumes with the time left, not the whole duration", %{tenant: tenant, agent: agent} do
+      run = parked_on_wait(tenant, agent, 42_934, ago: 43_000)
+
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "Due."}], stop_reason: "end_turn"}])
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+
+      {:ok, _pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id, resume_run_id: run.id)
+
+      assert_receive {:waiting_timer, %{seconds: 0}}, 5000
+      assert_receive {:completed, %{output: "Due."}}, 5000
+    end
+
+    test "counts from the first pause, however often it resumed", %{tenant: tenant, agent: agent} do
+      run = parked_on_wait(tenant, agent, 3600, ago: 1800)
+
+      # A later resume logged the pause again; it does not restart the clock.
+      Runs.append_event(run, %{
+        event_type: "waiting_for_timer",
+        source: "system",
+        payload: %{"tool_call_id" => "call_wait", "seconds" => 3600, "step" => 1}
+      })
+
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id, resume_run_id: run.id)
+
+      assert_receive {:waiting_timer, %{seconds: left}}, 5000
+      assert left in 1790..1800
+      GenServer.stop(pid)
+    end
+  end
+
+  defp parked_on_wait(tenant, agent, seconds, ago: ago) do
+    {:ok, run} =
+      Runs.create_run(%{
+        agent_id: agent.id,
+        tenant_id: tenant.id,
+        trigger_type: "message",
+        input: %{"user_message" => "Remind me"},
+        status: "running"
+      })
+
+    Runs.append_event(run, %{event_type: "run_started", source: "system"})
+
+    Runs.append_event(run, %{
+      event_type: "llm_response",
+      source: "system",
+      payload: %{
+        "content" => "",
+        "tool_calls" => [%{"id" => "call_wait", "name" => "wait", "arguments" => %{"seconds" => seconds}}],
+        "finish_reason" => "tool_call",
+        "step" => 1,
+        "usage" => %{"input_tokens" => 10, "output_tokens" => 20}
+      }
+    })
+
+    {:ok, paused} =
+      Runs.append_event(run, %{
+        event_type: "waiting_for_timer",
+        source: "system",
+        payload: %{"tool_call_id" => "call_wait", "seconds" => seconds, "step" => 1}
+      })
+
+    started = DateTime.add(DateTime.utc_now(), -ago, :second)
+
+    Norns.Repo.update_all(
+      Ecto.Query.from(e in Norns.Runs.RunEvent, where: e.id == ^paused.id),
+      set: [inserted_at: started]
+    )
+
+    run
+  end
+
   describe "rebuild_state/2" do
     test "reconstructs messages from events", %{tenant: tenant, agent: agent} do
       {:ok, run} =

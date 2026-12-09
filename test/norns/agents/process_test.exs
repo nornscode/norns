@@ -259,6 +259,33 @@ defmodule Norns.Agents.ProcessTest do
     end
   end
 
+  describe "wait with ask_human in the same turn" do
+    # A reminder agent asked for both at once and the question went out
+    # straight away, eight hours early (run 1571, 2026-12-09).
+    test "waits first, then asks", %{tenant: tenant, agent: agent} do
+      LLM.set_responses([
+        %{
+          content: [
+            %{"type" => "tool_use", "id" => "call_wait", "name" => "wait", "input" => %{"seconds" => 1}},
+            %{"type" => "tool_use", "id" => "call_ask", "name" => "ask_human", "input" => %{"question" => "Did you?"}}
+          ],
+          stop_reason: "tool_use"
+        },
+        %{content: [%{"type" => "text", "text" => "Done."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
+      subscribe_and_send(pid, agent.id, "remind me")
+
+      assert %{seconds: 1} = wait_for(:waiting_timer, 3000)
+      refute_received {:waiting_for_user, _}
+      assert %{question: "Did you?"} = wait_for(:waiting_for_user, 3000)
+
+      assert :ok = AgentProcess.reply_to_human(pid, "yes")
+      assert %{output: "Done."} = wait_for(:completed, 3000)
+    end
+  end
+
   describe "tool use flow" do
     test "executes tool calls and continues LLM loop", %{tenant: tenant, agent: agent} do
       LLM.set_responses([
