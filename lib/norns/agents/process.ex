@@ -311,7 +311,7 @@ defmodule Norns.Agents.Process do
     {:ok, run} = Runs.update_run(state.run, %{status: "running"})
     state = %{state | run: run, pending_human: nil}
 
-    case handle_pause_or_continue(state, pending.wait_blocks, [], all_results, pending.log_calls?) do
+    case handle_pause_or_continue(state, [], [], all_results, pending.log_calls?) do
       {:noreply, new_state} -> {:reply, reply_value, new_state}
       {:noreply, new_state, continue} -> {:reply, reply_value, new_state, continue}
     end
@@ -954,8 +954,42 @@ defmodule Norns.Agents.Process do
 
   defp handle_pause_or_continue(state, wait_blocks, ask_blocks, regular_results, log_calls?) do
     cond do
-      # Human input outranks a timer: a sleep can always be re-armed after the
-      # answer arrives, so carry any co-emitted wait blocks forward.
+      wait_blocks != [] ->
+        [wait_block | _] = wait_blocks
+        seconds = wait_seconds(get_in(wait_block, ["arguments", "seconds"]))
+        reason = get_in(wait_block, ["arguments", "reason"]) || "Agent requested a delay"
+        # A resumed wait sleeps only for what is left of it (`Replay`).
+        remaining = wait_remaining(seconds, wait_block["wait_started_at"])
+
+        if log_calls? do
+          append(state.run, Events.tool_call(%{
+            "tool_call_id" => wait_block["id"],
+            "name" => "wait",
+            "arguments" => wait_block["arguments"],
+            "step" => state.step
+          }))
+        end
+
+        append(state.run, Events.build("waiting_for_timer", %{
+          "tool_call_id" => wait_block["id"],
+          "seconds" => seconds,
+          "remaining_seconds" => remaining,
+          "reason" => reason,
+          "step" => state.step
+        }))
+
+        broadcast(state, :waiting_timer, %{seconds: remaining, reason: reason})
+
+        timer_ref = Process.send_after(self(), {:timer_complete, wait_block["id"], regular_results, log_calls?}, remaining * 1000)
+
+        # An ask_human in the same turn goes after the wait, not before it: a
+        # model that says "wait until 9, then ask" in one breath means that.
+        {:noreply,
+         %{state
+           | status: :waiting_timer,
+             task_timer: timer_ref,
+             pending_wait: %{pending_results: regular_results, ask_blocks: ask_blocks}}}
+
       ask_blocks != [] ->
         [ask_block | _] = ask_blocks
         question = get_in(ask_block, ["arguments", "question"]) || ""
@@ -989,36 +1023,8 @@ defmodule Norns.Agents.Process do
                tool_call_id: ask_block["id"],
                question: question,
                pending_results: regular_results,
-               wait_blocks: wait_blocks,
                log_calls?: log_calls?
              }}}
-
-      wait_blocks != [] ->
-        [wait_block | _] = wait_blocks
-        seconds = wait_seconds(get_in(wait_block, ["arguments", "seconds"]))
-        reason = get_in(wait_block, ["arguments", "reason"]) || "Agent requested a delay"
-
-        if log_calls? do
-          append(state.run, Events.tool_call(%{
-            "tool_call_id" => wait_block["id"],
-            "name" => "wait",
-            "arguments" => wait_block["arguments"],
-            "step" => state.step
-          }))
-        end
-
-        append(state.run, Events.build("waiting_for_timer", %{
-          "tool_call_id" => wait_block["id"],
-          "seconds" => seconds,
-          "reason" => reason,
-          "step" => state.step
-        }))
-
-        broadcast(state, :waiting_timer, %{seconds: seconds, reason: reason})
-
-        timer_ref = Process.send_after(self(), {:timer_complete, wait_block["id"], regular_results, log_calls?}, seconds * 1000)
-
-        {:noreply, %{state | status: :waiting_timer, task_timer: timer_ref, pending_wait: %{pending_results: regular_results}}}
 
       true ->
         messages = state.messages ++ regular_results
@@ -1180,9 +1186,10 @@ defmodule Norns.Agents.Process do
     wait_result = make_system_result(state, %{"id" => tool_call_id}, "wait", "timer_completed", %{}, "", false)
 
     all_results = pending_results ++ [wait_result]
+    ask_blocks = (state.pending_wait && state.pending_wait[:ask_blocks]) || []
     state = %{state | task_timer: nil, pending_wait: nil}
 
-    handle_pause_or_continue(state, [], [], all_results, log_calls?)
+    handle_pause_or_continue(state, [], ask_blocks, all_results, log_calls?)
   end
 
   def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id, pending_compaction: %{}} = state) do
@@ -1746,6 +1753,13 @@ defmodule Norns.Agents.Process do
   end
 
   defp wait_seconds(_seconds), do: 0
+
+  defp wait_remaining(seconds, nil), do: seconds
+
+  defp wait_remaining(seconds, %DateTime{} = started_at) do
+    elapsed = DateTime.diff(DateTime.utc_now(), started_at, :second)
+    max(seconds - elapsed, 0)
+  end
 
   # The last assistant turn's tool calls that no tool message after it answers.
   defp open_tool_calls(messages) do

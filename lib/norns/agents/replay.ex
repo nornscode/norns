@@ -247,9 +247,16 @@ defmodule Norns.Agents.Replay do
         {Enum.drop(msgs, event.payload["dropped"] || 0), current_step, pending_calls,
          event.payload["summary"]}
 
-      # Both pauses are re-derived from the still-pending tool call that
-      # caused them, so the event itself replays as a no-op.
-      type when type in ["waiting_for_timer", "waiting_for_user"] ->
+      # A pending wait remembers when it first started, so a resume sleeps
+      # only for what is left rather than the whole duration again. A run
+      # resumed every few hours would otherwise never come due. First wins:
+      # each resume logs the pause again.
+      "waiting_for_timer" ->
+        {msgs, current_step, track_wait_start(pending_calls, event), summary}
+
+      # The question is re-derived from the still-pending tool call, so the
+      # event itself replays as a no-op.
+      "waiting_for_user" ->
         {msgs, current_step, pending_calls, summary}
 
       type when type in ["checkpoint_saved", "checkpoint"] ->
@@ -279,6 +286,18 @@ defmodule Norns.Agents.Replay do
         _ ->
           {in_acc, out_acc}
       end
+    end)
+  end
+
+  defp track_wait_start(pending_calls, %{payload: payload, inserted_at: inserted_at}) do
+    tool_call_id = payload["tool_call_id"]
+
+    Enum.map(pending_calls, fn
+      %{"id" => ^tool_call_id, "name" => "wait"} = tc when not is_map_key(tc, "wait_started_at") ->
+        Map.put(tc, "wait_started_at", inserted_at)
+
+      tc ->
+        tc
     end)
   end
 

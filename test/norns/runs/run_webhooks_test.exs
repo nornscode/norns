@@ -193,11 +193,13 @@ defmodule Norns.Runs.RunWebhooksTest do
 
     assert {:ok, %{status: "failed"}} = Norns.Runs.Cancel.cancel(Norns.Runs.get_run!(run_id))
     assert_receive {:run_webhook, %{event: "run.failed", body: body}}, 5000
-    assert %{"run_id" => ^run_id, "error" => "Cancelled by user", "status" => "failed"} = Jason.decode!(body)
+    assert %{"run_id" => ^run_id, "error" => "Cancelled by user", "error_code" => "cancelled", "status" => "failed"} =
+             Jason.decode!(body)
 
     orphan_id = orphan.id
     assert {:ok, %{status: "failed"}} = Norns.Runs.Cancel.cancel(orphan)
     assert_receive {:run_webhook, %{event: "run.failed", body: body}}, 5000
-    assert %{"run_id" => ^orphan_id, "error" => "Cancelled by user", "trigger_type" => "schedule"} = Jason.decode!(body)
+    assert %{"run_id" => ^orphan_id, "error" => "Cancelled by user", "error_code" => "cancelled", "trigger_type" => "schedule"} =
+             Jason.decode!(body)
   end
 end

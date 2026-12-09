@@ -133,8 +133,12 @@ defmodule Norns.Runs.RunWebhooks do
       "run.completed" ->
         Map.put(base, :output, payload[:output])
 
+      # `error_code` lets a subscriber tell a deliberate cancel ("cancelled")
+      # from a run that broke, without matching on the message.
       "run.failed" ->
-        Map.put(base, :error, payload[:error])
+        base
+        |> Map.put(:error, payload[:error])
+        |> Map.put(:error_code, get_in(Map.get(run, :failure_metadata) || %{}, ["error_code"]))
     end
   end
 
