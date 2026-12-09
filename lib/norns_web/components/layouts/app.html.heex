@@ -30,9 +30,8 @@
           {heading, links} <-
             Enum.reject(
               [
-                {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}, {"telemetry", "/telemetry"}]},
+                {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
                 {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]},
-                {"admin", [{"realms & keys", "/realms"}]},
                 {"more", Application.get_env(:norns, :extra_nav, [])}
               ],
               fn {_, links} -> links == [] end
@@ -48,6 +47,20 @@
           class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
         ><%= label %></a>
       </div>
+      <%!-- Admin pages stay collapsed until opened; markActiveNav opens it when
+           the current page is inside, and the open state is remembered. --%>
+      <details id="nav-admin" class="group mb-5">
+        <summary class="list-none [&::-webkit-details-marker]:hidden flex items-center gap-1 px-2 mb-1 cursor-pointer select-none text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600 hover:text-gray-600 dark:hover:text-gray-400">
+          <svg class="w-3 h-3 transition-transform group-open:rotate-90" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4l6 6-6 6" /></svg>
+          admin
+        </summary>
+        <a
+          :for={{label, path} <- [{"realms & keys", "/realms"}, {"telemetry", "/telemetry"}]}
+          href={path}
+          data-nav-link
+          class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
+        ><%= label %></a>
+      </details>
     </nav>
 
     <div class="px-5 py-4 border-t border-gray-200 dark:border-gray-800 text-xs text-gray-500 space-y-2">
