@@ -42,6 +42,9 @@ defmodule NornsWeb.Router do
 
     post "/telemetry/first-run", TelemetryController, :first_run
 
+    # Aggregate counts for public pages. Off unless NORNS_PUBLIC_STATS=true.
+    get "/public/stats", PublicStatsController, :show
+
     # Webhook ingress — the token in the path is the credential; provider
     # signature verification happens in the controller against the raw body.
     post "/hooks/:token", HookIngestController, :create

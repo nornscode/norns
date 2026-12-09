@@ -1,5 +1,17 @@
 import Config
 
+# Public aggregate counts at GET /api/v1/public/stats (agents, runs). Off by
+# default. NORNS_PUBLIC_STATS_ORIGINS is a comma-separated CORS allowlist;
+# unset means any origin may read them.
+if config_env() != :test do
+  config :norns, :public_stats,
+    enabled: System.get_env("NORNS_PUBLIC_STATS") in ["true", "1"],
+    origins:
+      (System.get_env("NORNS_PUBLIC_STATS_ORIGINS") || "*")
+      |> String.split(",", trim: true)
+      |> Enum.map(&String.trim/1)
+end
+
 if config_env() == :prod do
   database_url =
     System.get_env("DATABASE_URL") ||
