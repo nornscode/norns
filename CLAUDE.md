@@ -42,9 +42,9 @@ lib/norns_web/
   router.ex         — API routes (authed + public hook ingest) + LiveView routes
   plugs/            — Auth (API bearer token), SessionAuth (browser cookies)
   cache_body_reader.ex — caches raw request body for hook signature verification
-  controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Telemetry
+  controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker
   channels/         — AgentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
-  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, TelemetryLive
+  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, CostsLive
   components/       — Layouts (root + app)
   json.ex           — Serialization helpers
 ```
