@@ -32,4 +32,4 @@ jobs:
           mkdir -p screenshots && cp shots/*.png shots/navigation.json screenshots/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git rm -rq --cached screenshots 2>/dev/null; git add screenshots && git commit -m "Screenshots of navigation and tab titles" && git push
+          git rm -rq --cached screenshots 2>/dev/null || true; git add screenshots && git commit -m "Screenshots of navigation and tab titles" && git push
