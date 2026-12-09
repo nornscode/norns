@@ -47,6 +47,27 @@
       });
       liveSocket.connect();
 
+      // Sidebar: highlight the link for the current page ("/" also owns /agents/*).
+      function markActiveNav() {
+        let path = window.location.pathname;
+        let best = null;
+        document.querySelectorAll("[data-nav-link]").forEach(link => {
+          link.removeAttribute("aria-current");
+          let href = link.getAttribute("href");
+          let hit = href === "/"
+            ? path === "/" || path.startsWith("/agents/")
+            : path === href || path.startsWith(href + "/");
+          if (hit && (!best || href.length > best.getAttribute("href").length)) best = link;
+        });
+        if (best) best.setAttribute("aria-current", "page");
+      }
+      markActiveNav();
+      window.addEventListener("phx:page-loading-stop", () => { markActiveNav(); toggleNav(false); });
+
+      window.toggleNav = function(open) {
+        document.body.classList.toggle("nav-open", open);
+      }
+
       window.toggleTheme = function() {
         let isDark = document.documentElement.classList.toggle("dark");
         localStorage.setItem("theme", isDark ? "dark" : "light");

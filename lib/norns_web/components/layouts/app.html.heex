@@ -1,43 +1,88 @@
-<div class="max-w-6xl mx-auto px-4">
-  <nav class="flex items-center gap-6 py-4 border-b border-gray-200 dark:border-gray-800 mb-6">
-    <a href="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</a>
-    <a href="/" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">agents</a>
-    <a href="/runs" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">runs</a>
-    <a href="/costs" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">costs</a>
-    <a href="/tools" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">tools</a>
-    <a href="/workers" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">workers</a>
-    <a href="/gards" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">gards</a>
-    <a href="/realms" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">realms &amp; keys</a>
-    <a href="/telemetry" class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm">telemetry</a>
-    <%!-- Extra entries for pages an embedding app adds (config :norns, extra_nav: [{label, path}]). --%>
-    <a :for={{label, path} <- Application.get_env(:norns, :extra_nav, [])} href={path} class="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-sm"><%= label %></a>
-    <button onclick="toggleTheme()" class="ml-auto text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">
-      <span class="dark:hidden">dark</span>
-      <span class="hidden dark:inline">light</span>
+<%!--
+  Left sidebar menu. Active link is marked client side (see `markActiveNav` in
+  the root layout) so no LiveView has to assign the current path. Below `md`
+  the sidebar slides in from the left, toggled by `toggleNav()`, which flips a
+  class on <body> so LiveView patches never undo it.
+--%>
+<div class="md:flex min-h-screen">
+  <%!-- Top bar, narrow screens only --%>
+  <header class="md:hidden sticky top-0 z-30 flex items-center gap-3 px-4 py-3 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
+    <button type="button" onclick="toggleNav()" aria-label="open menu" aria-controls="sidebar" class="-ml-1 p-1 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
+      <svg class="w-5 h-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
     </button>
-    <form :if={assigns[:current_tenant] && @current_tenant} method="post" action="/sign-out">
-      <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-      <button type="submit" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">sign out</button>
-    </form>
-  </nav>
+    <a href="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</a>
+  </header>
 
-  <%= if assigns[:current_tenant] && @current_tenant do %>
-    <div class="text-xs text-gray-500 dark:text-gray-600 mb-4">
-      tenant: <%= @current_tenant.name %> (<%= @current_tenant.slug %>)
+  <div id="sidebar-backdrop" onclick="toggleNav(false)" class="md:hidden fixed inset-0 z-40 bg-black/40"></div>
+
+  <aside id="sidebar" class="fixed md:sticky top-0 left-0 z-50 h-screen w-56 shrink-0 flex flex-col border-r border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
+    <div class="flex items-center justify-between px-5 pt-5 pb-4">
+      <a href="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</a>
+      <button type="button" onclick="toggleNav(false)" aria-label="close menu" class="md:hidden p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white">
+        <svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
+      </button>
     </div>
-  <% end %>
 
-  <%= if @flash && @flash["info"] do %>
-    <div class="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 px-4 py-2 rounded mb-4 text-sm">
-      <%= @flash["info"] %>
+    <nav id="sidebar-nav" phx-update="ignore" class="flex-1 overflow-y-auto px-3 pb-4 text-sm" aria-label="main">
+      <%!-- "more" holds pages an embedding app adds (config :norns, extra_nav: [{label, path}]). --%>
+      <div
+        :for={
+          {heading, links} <-
+            Enum.reject(
+              [
+                {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}, {"telemetry", "/telemetry"}]},
+                {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]},
+                {"admin", [{"realms & keys", "/realms"}]},
+                {"more", Application.get_env(:norns, :extra_nav, [])}
+              ],
+              fn {_, links} -> links == [] end
+            )
+        }
+        class="mb-5"
+      >
+        <div class="px-2 mb-1 text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600"><%= heading %></div>
+        <a
+          :for={{label, path} <- links}
+          href={path}
+          data-nav-link
+          class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
+        ><%= label %></a>
+      </div>
+    </nav>
+
+    <div class="px-5 py-4 border-t border-gray-200 dark:border-gray-800 text-xs text-gray-500 space-y-2">
+      <div :if={assigns[:current_tenant] && @current_tenant} class="truncate" title={"tenant: #{@current_tenant.name} (#{@current_tenant.slug})"}>
+        <span class="text-gray-400 dark:text-gray-600">tenant</span>
+        <span class="text-gray-700 dark:text-gray-300"><%= @current_tenant.name %></span>
+      </div>
+      <div class="flex items-center gap-4">
+        <button onclick="toggleTheme()" class="hover:text-gray-700 dark:hover:text-gray-300">
+          <span class="dark:hidden">dark</span>
+          <span class="hidden dark:inline">light</span>
+        </button>
+        <form :if={assigns[:current_tenant] && @current_tenant} method="post" action="/sign-out">
+          <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+          <button type="submit" class="hover:text-gray-700 dark:hover:text-gray-300">sign out</button>
+        </form>
+      </div>
     </div>
-  <% end %>
+  </aside>
 
-  <%= if @flash && @flash["error"] do %>
-    <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-2 rounded mb-4 text-sm">
-      <%= @flash["error"] %>
+  <main class="flex-1 min-w-0">
+    <div class="max-w-6xl mx-auto px-4 md:px-8 py-6">
+      <%= if @flash && @flash["info"] do %>
+        <div class="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 px-4 py-2 rounded mb-4 text-sm">
+          <%= @flash["info"] %>
+        </div>
+      <% end %>
+
+      <%= if @flash && @flash["error"] do %>
+        <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-2 rounded mb-4 text-sm">
+          <%= @flash["error"] %>
+        </div>
+      <% end %>
+
+      <%= @inner_content %>
     </div>
-  <% end %>
-
-  <%= @inner_content %>
+  </main>
 </div>
