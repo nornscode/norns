@@ -54,6 +54,29 @@ defmodule Norns.Release do
     end
   end
 
+  @doc """
+  Merge tenants into a new one, each source becoming a realm
+  (`Norns.Tenants.Merge`). A dry run by default: it does the whole merge in
+  a transaction, prints what it did and rolls back. Pass `dry_run: false` to
+  write it. Restart the app afterwards.
+
+      bin/norns eval 'Norns.Release.merge_tenants("Deeptree", [{"fulla", "fulla"}, {"goodhype", "goodhype"}])'
+      bin/norns eval 'Norns.Release.merge_tenants("Deeptree", [...], dry_run: false)'
+
+  Starts only the repo, not the app, so it is safe to run next to a live
+  server.
+  """
+  def merge_tenants(target_name, sources, opts \\ []) do
+    load_app()
+    [repo | _] = repos()
+
+    {:ok, result, _} =
+      Ecto.Migrator.with_repo(repo, fn _repo -> Norns.Tenants.Merge.run(target_name, sources, opts) end)
+
+    IO.puts(Norns.Tenants.Merge.format(result))
+    result
+  end
+
   defp repos do
     Application.fetch_env!(@app, :ecto_repos)
   end
