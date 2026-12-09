@@ -1,11 +1,15 @@
-app = 'norns-runtime'
+# Example Fly config for self-hosting core. Copy it to fly.toml, set your
+# app name and host, then `fly launch --no-deploy` and `fly deploy`.
+# (The hosted Norns at cloud.nornscode.com deploys from the private
+# norns-cloud app, not from this repo.)
+app = 'my-norns'
 primary_region = 'yyz'
 kill_signal = 'SIGTERM'
 
 [build]
 
 [env]
-  PHX_HOST = 'cloud.nornscode.com'
+  PHX_HOST = 'my-norns.fly.dev'
   PORT = '4000'
 
 [http_service]
@@ -18,7 +22,7 @@ kill_signal = 'SIGTERM'
   # node-local (no libcluster, no Horde — mix.exs has neither), so a
   # second machine is a second, unsynchronised worker registry and task
   # queue, not more capacity. The machine count is held at 1 by operator
-  # action (`fly scale count 1`, already done) — there is no fly.toml key
+  # action (`fly scale count 1`) — there is no fly.toml key
   # that caps it, so nothing in this file enforces the limit; the boot-time
   # guard in lib/norns/application.ex is what catches it if a second node
   # ever comes up. Multi-node support is planned; raise the count only
