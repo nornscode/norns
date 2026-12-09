@@ -24,14 +24,10 @@
     </div>
 
     <nav id="sidebar-nav" phx-update="ignore" class="flex-1 overflow-y-auto px-3 pb-4 text-sm" aria-label="main">
-      <%!-- After core's sections come the embedding app's (NornsWeb.Layouts.extra_nav/1). --%>
+      <%!-- Core's sections plus the embedding app's (NornsWeb.Layouts.nav_sections/1). --%>
       <div
         :for={
-          {heading, links} <-
-            [
-              {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
-              {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]}
-            ] ++ extra_nav(assigns[:current_tenant])
+          {heading, links} <- nav_sections(assigns[:current_tenant])
         }
         class="mb-5"
       >
