@@ -16,6 +16,8 @@ defmodule NornsWeb.CostsLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Costs")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         {:ok,
@@ -50,7 +52,10 @@ defmodule NornsWeb.CostsLive do
         do: Costs.agent_detail(tenant_id, agent_id, opts),
         else: Costs.overview(tenant_id, opts)
 
-    {:noreply, assign(socket, days: days, realm_id: realm_id, agent_id: agent_id, report: report)}
+    title = if agent_id, do: "Costs · #{report.name || "agent #{agent_id}"}", else: "Costs"
+
+    {:noreply,
+     assign(socket, days: days, realm_id: realm_id, agent_id: agent_id, report: report, page_title: title)}
   end
 
   @impl true
@@ -73,7 +78,7 @@ defmodule NornsWeb.CostsLive do
       <div class="flex items-center justify-between mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">
           <%= if @agent_id do %>
-            <a href={costs_path(nil, filters(@days, @realm_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</a>
+            <.link patch={costs_path(nil, filters(@days, @realm_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</.link>
             <span class="text-gray-400">/</span> <%= @report.name || "agent #{@agent_id}" %>
           <% else %>
             Costs
@@ -133,7 +138,7 @@ defmodule NornsWeb.CostsLive do
         </thead>
         <tbody>
           <tr :for={a <- @report.agents} id={"agent-cost-#{a.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-            <td class="py-1.5"><a href={costs_path(a.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></a></td>
+            <td class="py-1.5"><.link patch={costs_path(a.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></.link></td>
             <td class="py-1.5 text-right tabular-nums"><%= usd(a.own) %></td>
             <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(a.rollup) %></td>
             <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.calls) %></td>
@@ -207,7 +212,7 @@ defmodule NornsWeb.CostsLive do
         <% else %>
           <table class="w-full text-sm">
             <tr :for={s <- @report.subagents} id={"subagent-cost-#{s.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-              <td class="py-1.5"><a href={costs_path(s.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></a></td>
+              <td class="py-1.5"><.link patch={costs_path(s.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></.link></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(s.tokens.calls) %> calls</td>
               <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(s.cost) %></td>
             </tr>
@@ -221,7 +226,7 @@ defmodule NornsWeb.CostsLive do
         <% else %>
           <table class="w-full text-sm">
             <tr :for={r <- @report.top_runs} id={"run-cost-#{r.run_id}"} class="border-t border-gray-200 dark:border-gray-800">
-              <td class="py-1.5"><a href={"/runs/#{r.run_id}"} class="text-blue-600 dark:text-blue-400 hover:underline">run <%= r.run_id %></a></td>
+              <td class="py-1.5"><.link navigate={"/runs/#{r.run_id}"} class="text-blue-600 dark:text-blue-400 hover:underline">run <%= r.run_id %></.link></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(r.tokens.calls) %> calls, max context <%= count(r.tokens.max_input) %></td>
               <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(r.cost) %></td>
             </tr>

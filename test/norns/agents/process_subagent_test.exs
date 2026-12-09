@@ -956,7 +956,15 @@ defmodule Norns.Agents.ProcessSubagentTest do
       }
 
       {:ok, worker} = Norns.TestWorker.start_link(tenant: tenant.id, name: nil, tools: [slow])
-      on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
+      # The worker is linked to the test process, so it can die between the
+      # alive check and the stop; either way it is gone.
+      on_exit(fn ->
+        try do
+          GenServer.stop(worker)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
 
       lead = team_agent(tenant, "lead")
 

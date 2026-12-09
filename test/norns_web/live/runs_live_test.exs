@@ -81,6 +81,17 @@ defmodule NornsWeb.RunsLiveTest do
     assert has_element?(view, "#run-#{b.id}")
   end
 
+  test "run links carry the filters so the run page can link back to them", %{conn: conn, tenant: tenant} do
+    alpha = create_agent(tenant, %{name: "alpha"})
+    failed = create_run(tenant, alpha, %{status: "failed"})
+
+    {:ok, view, _html} = live(conn, "/runs?agent_id=#{alpha.id}&status=failed")
+    assert has_element?(view, ~s(#run-#{failed.id}[href="/runs/#{failed.id}?agent_id=#{alpha.id}&status=failed"]))
+
+    {:ok, view, _html} = live(conn, "/runs")
+    assert has_element?(view, ~s(#run-#{failed.id}[href="/runs/#{failed.id}"]))
+  end
+
   test "ignores a malformed filter", %{conn: conn, tenant: tenant} do
     run = create_run(tenant, create_agent(tenant))
 

@@ -6,6 +6,8 @@ defmodule NornsWeb.GardsLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Gards")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         {:ok, assign(socket, tenant: tenant, current_tenant: tenant) |> load_gards()}

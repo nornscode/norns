@@ -27,6 +27,7 @@ defmodule NornsWeb.AgentLive do
              tenant: tenant,
              current_tenant: tenant,
              agent: agent,
+             page_title: agent.name,
              runs: runs,
              state: state,
              events: [],
@@ -46,7 +47,7 @@ defmodule NornsWeb.AgentLive do
   def render(assigns) do
     ~H"""
     <div class="mb-6">
-      <a href="/" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agents</a>
+      <.link navigate="/" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agents</.link>
     </div>
 
     <div class="flex items-center gap-3 mb-6">
@@ -190,7 +191,7 @@ defmodule NornsWeb.AgentLive do
     <%!-- Runs --%>
     <div class="flex items-center justify-between mb-2">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Runs</h2>
-      <a href={"/runs?agent_id=#{@agent.id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">filter in runs &rarr;</a>
+      <.link navigate={"/runs?agent_id=#{@agent.id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">filter in runs &rarr;</.link>
     </div>
     <%= if @runs == [] do %>
       <p class="text-gray-500 dark:text-gray-600 text-xs">No runs yet.</p>
@@ -202,7 +203,7 @@ defmodule NornsWeb.AgentLive do
           <% end %>
           <div class="space-y-1">
             <%= for run <- runs do %>
-              <a href={"/runs/#{run.id}"} class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+              <.link navigate={"/agents/#{run.agent_id}/runs/#{run.id}"} class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
                 <div class="flex items-center gap-3 min-w-0">
                   <span class={["w-1.5 h-1.5 rounded-full shrink-0", run_status_color(run.status)]}></span>
                   <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">Run #<%= run.id %></span>
@@ -212,7 +213,7 @@ defmodule NornsWeb.AgentLive do
                   <% end %>
                 </div>
                 <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 ml-3" />
-              </a>
+              </.link>
             <% end %>
           </div>
         <% end %>

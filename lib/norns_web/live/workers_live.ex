@@ -16,6 +16,8 @@ defmodule NornsWeb.WorkersLive do
 
   @impl true
   def mount(_params, session, socket) do
+    socket = assign(socket, page_title: "Workers")
+
     case load_tenant(session) do
       {:ok, tenant} ->
         if connected?(socket), do: :timer.send_interval(@refresh_ms, :refresh)
@@ -90,7 +92,7 @@ defmodule NornsWeb.WorkersLive do
                   <span class="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400">serverless</span>
                 <% end %>
                 <%= if worker.gard do %>
-                  <a href="/gards" class="text-xs text-blue-700 dark:text-blue-500 hover:underline">gard <%= worker.gard %></a>
+                  <.link navigate="/gards" class="text-xs text-blue-700 dark:text-blue-500 hover:underline">gard <%= worker.gard %></.link>
                 <% end %>
                 <NornsWeb.RealmBadges.realm_badges realms={worker.realms} names={@realm_names} />
                 <span class="text-xs text-gray-500 ml-auto">

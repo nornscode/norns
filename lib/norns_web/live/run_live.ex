@@ -5,21 +5,41 @@ defmodule NornsWeb.RunLive do
   alias Norns.Runtime.Content
 
   @impl true
-  def mount(%{"id" => id}, session, socket) do
+  # The same page serves /runs/:id and /agents/:agent/runs/:id (the segment
+  # is not `agent_id`, which /runs/:id carries as the runs list's filter). Which one
+  # you came in on decides where the back link goes: the runs list, or the
+  # agent the run belongs to.
+  def mount(%{"id" => id} = params, session, socket) do
     case load_tenant(session) do
       {:ok, tenant} ->
-        run = Runs.get_run!(id)
+        run = Runs.get_run!(id) |> Norns.Repo.preload(:agent)
+        agent_id = params["agent"]
 
-        if run.tenant_id != tenant.id do
-          {:ok, push_navigate(socket, to: "/")}
-        else
-          events = Runs.list_events(run.id)
+        cond do
+          run.tenant_id != tenant.id ->
+            {:ok, push_navigate(socket, to: "/")}
 
-          if connected?(socket) && run.status == "running" do
-            Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
-          end
+          agent_id && agent_id != to_string(run.agent_id) ->
+            {:ok, push_navigate(socket, to: "/agents/#{run.agent_id}/runs/#{run.id}")}
 
-          {:ok, socket |> assign(tenant: tenant, current_tenant: tenant) |> assign_run(run, events)}
+          true ->
+            events = Runs.list_events(run.id)
+
+            if connected?(socket) && run.status == "running" do
+              Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
+            end
+
+            {:ok,
+             socket
+             |> assign(
+             tenant: tenant,
+             current_tenant: tenant,
+             agent: run.agent,
+             page_title: "Run ##{run.id} · #{agent_label(run.agent)}",
+             from_agent?: agent_id != nil,
+             runs_path: runs_path(params)
+           )
+             |> assign_run(run, events)}
         end
 
       :error ->
@@ -30,19 +50,29 @@ defmodule NornsWeb.RunLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mb-6 flex items-center gap-3">
-      <a href={"/agents/#{@run.agent_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agent</a>
-      <%= if @run.parent_run_id do %>
-        <a href={"/runs/#{@run.parent_run_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
-          &larr; launched by run #<%= @run.parent_run_id %>
-        </a>
+    <nav id="run-breadcrumbs" class="mb-6 flex items-center gap-2 text-xs text-gray-500">
+      <%= if @from_agent? do %>
+        <.link navigate="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</.link>
+        <span class="text-gray-400 dark:text-gray-700">/</span>
+        <.link id="run-back" navigate={"/agents/#{@run.agent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= agent_label(@agent) %></.link>
+      <% else %>
+        <.link id="run-back" navigate={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</.link>
       <% end %>
-    </div>
+      <%= if @run.parent_run_id do %>
+        <span class="text-gray-400 dark:text-gray-700">/</span>
+        <.link navigate={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">launched by run #<%= @run.parent_run_id %></.link>
+      <% end %>
+      <span class="text-gray-400 dark:text-gray-700">/</span>
+      <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
+    </nav>
 
     <div class="flex items-center gap-3 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
+      <%= unless @from_agent? do %>
+        <.link id="run-agent" navigate={"/agents/#{@run.agent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">agent <%= agent_label(@agent) %></.link>
+      <% end %>
       <%= if @run.status in ["running", "waiting", "pending"] do %>
         <button phx-click="cancel" class="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 border border-red-300 dark:border-red-900 px-2 py-1 rounded">
           cancel
@@ -96,11 +126,11 @@ defmodule NornsWeb.RunLive do
         <div class="text-xs text-gray-500 mb-2">Launched</div>
         <div class="space-y-1">
           <%= for child <- @children do %>
-            <a href={"/runs/#{child.id}"} class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+            <.link navigate={"/runs/#{child.id}"} class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
               <span class={["w-2 h-2 rounded-full", run_status_color(child.status)]}></span>
               <span class="text-sm">Run #<%= child.id %></span>
               <span class="text-xs text-gray-500"><%= child.status %></span>
-            </a>
+            </.link>
           <% end %>
         </div>
       </div>
@@ -208,7 +238,7 @@ defmodule NornsWeb.RunLive do
   def handle_event("fork", %{"step" => step}, socket) do
     case Norns.Runs.Fork.fork(socket.assigns.run, step: step) do
       {:ok, %{run: forked}} ->
-        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: ~p"/runs/#{forked.id}")}
+        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: run_path(socket, forked))}
 
       {:error, {:invalid, message}} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -256,6 +286,21 @@ defmodule NornsWeb.RunLive do
       children: Runs.child_runs(run.id)
     )
   end
+
+  # Back to /runs with the filters it was opened from, if any.
+  defp runs_path(params) do
+    case params |> Map.take(["agent_id", "status"]) |> Enum.reject(fn {_k, v} -> v in [nil, ""] end) do
+      [] -> "/runs"
+      query -> "/runs?" <> URI.encode_query(query)
+    end
+  end
+
+  defp agent_label(nil), do: "agent"
+  defp agent_label(agent), do: agent.name
+
+  # A fork belongs to the same agent, so it keeps the page's context.
+  defp run_path(%{assigns: %{from_agent?: true}}, run), do: "/agents/#{run.agent_id}/runs/#{run.id}"
+  defp run_path(_socket, run), do: "/runs/#{run.id}"
 
   defp run_status_color("completed"), do: "bg-green-400"
   defp run_status_color("running"), do: "bg-blue-400 animate-pulse-dot"
