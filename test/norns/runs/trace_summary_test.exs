@@ -169,7 +169,9 @@ defmodule Norns.Runs.TraceSummaryTest do
 
           for step <- 1..steps do
             llm_request(run, step, ["search_docs", "escalate"])
-            tool = Enum.random(["search_docs", "escalate", "read_file"])
+            # Rotated, not random: a random pick can collapse the short run
+            # into a few groups and make the ratio below fail by chance.
+            tool = Enum.at(["search_docs", "escalate", "read_file"], rem(step, 3))
             tool_pair(run, step, tool, %{"query" => "q#{step}"}, String.duplicate("data ", 200))
           end
 
