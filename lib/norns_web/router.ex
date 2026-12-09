@@ -27,7 +27,6 @@ defmodule NornsWeb.Router do
     live "/workers", WorkersLive
     live "/gards", GardsLive
     live "/realms", RealmsLive
-    live "/telemetry", TelemetryLive
     live "/costs", CostsLive
     live "/costs/:agent_id", CostsLive
     post "/sign-out", SignOutController, :create
@@ -39,11 +38,6 @@ defmodule NornsWeb.Router do
 
   scope "/api/v1", NornsWeb do
     pipe_through :api_public
-
-    post "/telemetry/first-run", TelemetryController, :first_run
-
-    # Aggregate counts for public pages. Off unless NORNS_PUBLIC_STATS=true.
-    get "/public/stats", PublicStatsController, :show
 
     # Webhook ingress — the token in the path is the credential; provider
     # signature verification happens in the controller against the raw body.

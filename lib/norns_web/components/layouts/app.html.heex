@@ -24,18 +24,14 @@
     </div>
 
     <nav id="sidebar-nav" phx-update="ignore" class="flex-1 overflow-y-auto px-3 pb-4 text-sm" aria-label="main">
-      <%!-- "more" holds pages an embedding app adds (config :norns, extra_nav: [{label, path}]). --%>
+      <%!-- After core's sections come the embedding app's (NornsWeb.Layouts.extra_nav/1). --%>
       <div
         :for={
           {heading, links} <-
-            Enum.reject(
-              [
-                {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
-                {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]},
-                {"more", Application.get_env(:norns, :extra_nav, [])}
-              ],
-              fn {_, links} -> links == [] end
-            )
+            [
+              {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
+              {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]}
+            ] ++ extra_nav(assigns[:current_tenant])
         }
         class="mb-5"
       >
@@ -55,7 +51,7 @@
           admin
         </summary>
         <a
-          :for={{label, path} <- [{"realms & keys", "/realms"}, {"telemetry", "/telemetry"}]}
+          :for={{label, path} <- [{"realms & keys", "/realms"}]}
           href={path}
           data-nav-link
           class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"
