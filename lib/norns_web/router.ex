@@ -21,7 +21,7 @@ defmodule NornsWeb.Router do
 
     live "/", AgentsLive
     live "/agents/:id", AgentLive
-    live "/agents/:agent_id/runs/:id", RunLive
+    live "/agents/:agent/runs/:id", RunLive
     live "/runs", RunsLive
     live "/runs/:id", RunLive
     live "/tools", ToolsLive

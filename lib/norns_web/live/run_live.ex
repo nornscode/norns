@@ -5,14 +5,15 @@ defmodule NornsWeb.RunLive do
   alias Norns.Runtime.Content
 
   @impl true
-  # The same page serves /runs/:id and /agents/:agent_id/runs/:id. Which one
+  # The same page serves /runs/:id and /agents/:agent/runs/:id (the segment
+  # is not `agent_id`, which /runs/:id carries as the runs list's filter). Which one
   # you came in on decides where the back link goes: the runs list, or the
   # agent the run belongs to.
   def mount(%{"id" => id} = params, session, socket) do
     case load_tenant(session) do
       {:ok, tenant} ->
         run = Runs.get_run!(id) |> Norns.Repo.preload(:agent)
-        agent_id = params["agent_id"]
+        agent_id = params["agent"]
 
         cond do
           run.tenant_id != tenant.id ->
