@@ -179,7 +179,7 @@ Multi-node deployment is planned: libcluster for node discovery and a
 port of both registries to Horde (`docs/roadmap.md` § "Multi-node / Horde
 clustering", `docs/decision-log.md` § "## Open" > "Multi-node"). Pull
 requests toward it are welcome. Until it lands the deployed app is held at
-one machine (`fly scale count 1`, see `fly.toml`) and the boot-time guard
+one machine (`fly scale count 1`, see `fly.example.toml`) and the boot-time guard
 in `Norns.Application` warns if a second connected node ever appears.
 
 ## Runtime Contracts
