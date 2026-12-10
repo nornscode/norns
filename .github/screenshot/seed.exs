@@ -45,4 +45,5 @@ end
 
 run.(social, %{status: "waiting", input: msg.("Draft a reply to the group about Saturday"), origin: %{"kind" => "api", "source" => "signal"}}, 5)
 
+File.mkdir_p!("shots")
 File.write!("shots/ids.json", Jason.encode!(%{realm: realm.id, fulla: fulla.id, reminder: reminder.id, remind_run: remind.id}))

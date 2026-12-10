@@ -29,7 +29,7 @@ jobs:
       - run: (mix phx.server > server.log 2>&1 &) && for i in $(seq 60); do curl -sf -o /dev/null localhost:4001/realms && break; sleep 2; done
       # Seeded after boot so the running runs aren't resumed (and failed) at startup.
       - run: mix run .github/screenshot/seed.exs
-      - run: mkdir shots && npm i playwright@1 && npx playwright install --with-deps chromium && node .github/screenshot/shoot.js
+      - run: mkdir -p shots && npm i playwright@1 && npx playwright install --with-deps chromium && node .github/screenshot/shoot.js
       - if: always()
         run: tail -50 server.log
       # Commit the shots back to this branch so they have stable URLs.
