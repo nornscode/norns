@@ -111,13 +111,14 @@ defmodule NornsWeb.AgentGraph do
 
     if tc > fc do
       # Forward: right side of the launcher to the left side of the child.
+      # The curve ends level, so the count sits clear of it just above the arrow.
       x1 = fx + @node_w
       y1 = fy + div(@node_h, 2)
       x2 = tx - 2
       y2 = ty + div(@node_h, 2)
       dx = div(x2 - x1, 2)
 
-      %{d: "M #{x1} #{y1} C #{x1 + dx} #{y1}, #{x2 - dx} #{y2}, #{x2} #{y2}", label_x: x1 + dx, label_y: div(y1 + y2, 2) - 4}
+      %{d: "M #{x1} #{y1} C #{x1 + dx} #{y1}, #{x2 - dx} #{y2}, #{x2} #{y2}", label_x: x2 - 20, label_y: y2 - 6}
     else
       # Back to an earlier (or the same) column: loop under the boxes.
       x1 = fx + div(@node_w, 2) + 12
