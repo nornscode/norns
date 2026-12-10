@@ -408,6 +408,11 @@ worker is the reference core tests against, and it is test support.
 - Role is derived: an agent with an edge into it is a `subagent`, anything else an `entry_point`. Derived because existing constellations (Mimir, GoodHype) then read correctly with no setup, and the role can't drift from the allowlists. The agent's nullable `role` column pins it for the cases the guess gets wrong: a sub-agent whose open-mode parent hasn't launched it yet, or one also triggered directly. API agents carry `role` and `role_pinned`.
 - Dashboard: role badges and a sub-agent filter on the agents list (entry points only by default, `?subagents=1` for all, `?realm=` by slug), `/realms/:id` draws the realm's graph, and an agent page draws what it launches, all the way down.
 
+### A realm is declared in one definition, versioned (2026-12-10)
+- Superseding "kept the agent as the unit" above: what users and Claude (via MCP) think of as "the agent" is today's realm (Fulla, GoodHype), so the plan renames tenant → Account, realm → Agent, agent → Subagent in a second phase. This first step keeps today's names.
+- Runs record their **origin**: the run that started them (`origin_run_id`, separate from launch lineage in `parent_run_id`), or the trigger, webhook, or API key plus a `source` label. Origin edges join the graph; an agent that a front door also starts stays an entry point.
+- `PUT /api/v1/realms/:realm/definition` declares a realm's agents whole. A changed definition becomes the next row in `realm_versions` with a diff; agents and runs record the version. Dropped agents are archived, but only ones an earlier definition declared, so hand-made agents are never touched. Copies of one shape (Fulla's per-group agents) are listed one by one with a shared `family` rather than templated, because each has its own prompt. `channels` name the ways in; schedules and webhooks stay triggers and hooks.
+
 ### Gards Phase 1
 - `Norns.Gards` — gard registry with server-generated 256-bit claim tokens, atomic claim (one winner among simultaneous claimants), idempotent disconnect marking, soft-delete destroy with active-run guard and worker kick.
 - Dispatch is gard-strict end to end: `find_worker` strict equality, `available_tools` gard-filtered, TaskQueue flush matches `{tenant, tool, gard}`. LLM dispatch deliberately unfiltered (no filesystem affinity).
