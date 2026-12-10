@@ -10,7 +10,7 @@ defmodule NornsWeb.RealmDefinitionTest do
 
   defp sub(name, extra \\ %{}), do: Map.merge(%{"name" => name, "system_prompt" => "You are #{name}."}, extra)
 
-  defp push(conn, realm, body), do: conn |> put("/api/v1/realms/#{realm}/definition", body) |> json_response(200)
+  defp put_def(conn, realm, body), do: conn |> put("/api/v1/realms/#{realm}/definition", body) |> json_response(200)
 
   test "the first push creates the realm, its agents and version 1", %{conn: conn, tenant: tenant} do
     body = %{
@@ -19,7 +19,7 @@ defmodule NornsWeb.RealmDefinitionTest do
       "channels" => [%{"name" => "signal", "to" => ["fulla", "fulla-group-a"]}]
     }
 
-    %{"data" => data} = push(conn, "fulla", body)
+    %{"data" => data} = put_def(conn, "fulla", body)
 
     assert %{"version" => 1, "changed" => true, "realm" => %{"slug" => "fulla", "name" => "Fulla"}} = data
     assert data["agents"] |> Enum.map(& &1["name"]) == ["fulla", "fulla-group-a", "fulla-reminder"]
@@ -30,15 +30,15 @@ defmodule NornsWeb.RealmDefinitionTest do
     assert [%{"name" => "signal", "to" => ["fulla", "fulla-group-a"]}] = Realms.Definition.channels(realm.id)
 
     # The same push again changes nothing and makes no version.
-    assert %{"data" => %{"version" => 1, "changed" => false}} = push(conn, "fulla", body)
+    assert %{"data" => %{"version" => 1, "changed" => false}} = put_def(conn, "fulla", body)
   end
 
   test "a change is the next version with a diff; a dropped agent is archived", %{conn: conn, tenant: tenant} do
-    push(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder"), sub("fulla-watch")]})
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder"), sub("fulla-watch")]})
     loose = create_agent(tenant, %{name: "made-by-hand", realm_id: Realms.get_realm_by_slug(tenant.id, "fulla").id})
 
     %{"data" => data} =
-      push(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder", %{"system_prompt" => "Remind."}), sub("fulla-meeting")]})
+      put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder", %{"system_prompt" => "Remind."}), sub("fulla-meeting")]})
 
     assert data["version"] == 2
 
@@ -92,6 +92,6 @@ defmodule NornsWeb.RealmDefinitionTest do
     conn = Plug.Conn.put_req_header(conn, "authorization", "Bearer #{key.token}")
 
     assert conn |> put("/api/v1/realms/fulla/definition", %{"subagents" => [sub("a")]}) |> json_response(404)
-    assert %{"data" => %{"version" => 1}} = push(conn, "other", %{"subagents" => [sub("a")]})
+    assert %{"data" => %{"version" => 1}} = put_def(conn, "other", %{"subagents" => [sub("a")]})
   end
 end
