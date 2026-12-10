@@ -160,7 +160,7 @@ defmodule NornsWeb.RunLive do
                 <span class="text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
                 <span class="text-xs text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded px-1.5 shrink-0"><%= origin_label(r) %></span>
                 <span class="text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
-                <span class="ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} format="time" /></span>
+                <span class="ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} /></span>
               </.link>
             </li>
           <% end %>

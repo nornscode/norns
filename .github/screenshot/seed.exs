@@ -1,3 +1,4 @@
+# Rerun: story times show the date.
 # Sample data for the run story and live realm screenshots: a Fulla-like
 # realm where a Signal message fanned out across sub-agents over three days.
 import Ecto.Query
