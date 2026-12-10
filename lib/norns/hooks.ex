@@ -73,7 +73,7 @@ defmodule Norns.Hooks do
   defp fire(hook, payload) do
     message = extract_message(hook, payload)
 
-    opts = [trigger_type: "webhook"]
+    opts = [trigger_type: "webhook", origin: %{"kind" => "webhook", "hook_id" => hook.id}]
 
     opts =
       case extract_path(payload, hook.conversation_key_path) do

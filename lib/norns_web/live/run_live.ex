@@ -254,7 +254,7 @@ defmodule NornsWeb.RunLive do
     message = run.input["user_message"]
 
     if message do
-      case Norns.Agents.Registry.send_message(tenant.id, run.agent_id, message) do
+      case Norns.Agents.Registry.send_message(tenant.id, run.agent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
         :ok ->
           {:noreply, socket |> put_flash(:info, "Retrying: #{String.slice(message, 0, 60)}")}
 

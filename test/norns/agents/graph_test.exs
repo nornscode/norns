@@ -54,6 +54,42 @@ defmodule Norns.Agents.GraphTest do
     assert roles[ctx.helper.id] == "subagent"
   end
 
+  test "a run started by another run's tool is an edge, though not lineage", ctx do
+    {:ok, asking} = Runs.create_run(%{tenant_id: ctx.tenant.id, agent_id: ctx.roamer.id, trigger_type: "message"})
+
+    {:ok, _} =
+      Runs.create_run(%{
+        tenant_id: ctx.tenant.id,
+        agent_id: ctx.loner.id,
+        trigger_type: "message",
+        origin_run_id: asking.id,
+        origin: %{"kind" => "run", "run_id" => asking.id}
+      })
+
+    graph = Graph.for_realm(ctx.tenant.id, ctx.lead.realm_id)
+    assert %{allowed: false, launches: 1} = edge(graph, ctx.roamer, ctx.loner)
+    assert Graph.roles(graph)[ctx.loner.id] == "subagent"
+  end
+
+  test "an agent a front door starts stays an entry point, even with edges into it", ctx do
+    {:ok, asking} = Runs.create_run(%{tenant_id: ctx.tenant.id, agent_id: ctx.roamer.id, trigger_type: "message"})
+    origin = fn attrs -> Map.merge(%{tenant_id: ctx.tenant.id, agent_id: ctx.loner.id, trigger_type: "message"}, attrs) end
+
+    {:ok, _} = Runs.create_run(origin.(%{origin_run_id: asking.id, origin: %{"kind" => "run", "run_id" => asking.id}}))
+    # Tried out on the dashboard: not a front door.
+    {:ok, _} = Runs.create_run(origin.(%{origin: %{"kind" => "dashboard"}}))
+
+    graph = Graph.for_realm(ctx.tenant.id, ctx.lead.realm_id)
+    assert Graph.roles(graph)[ctx.loner.id] == "subagent"
+
+    {:ok, _} = Runs.create_run(origin.(%{origin: %{"kind" => "api", "source" => "signal"}}))
+
+    graph = Graph.for_realm(ctx.tenant.id, ctx.lead.realm_id)
+    assert Graph.roles(graph)[ctx.loner.id] == "entry_point"
+    assert Graph.derived_role(graph, ctx.loner.id) == "entry_point"
+    assert edge(graph, ctx.roamer, ctx.loner)
+  end
+
   test "a pinned role wins over the derived one", ctx do
     {:ok, _} = Norns.Agents.update_agent(ctx.writer, %{role: "entry_point"})
     {:ok, _} = Norns.Agents.update_agent(ctx.loner, %{role: "subagent"})

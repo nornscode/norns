@@ -9,9 +9,10 @@ defmodule Norns.Agents.Graph do
     * **allowed** edges — an agent whose `subagents` policy is an allowlist
       names the agents it may launch. Open-mode agents may launch anyone in
       the realm, which says nothing about intent, so they add no allowed edges.
-    * **observed** edges — runs launched by `launch_agent` record their
-      parent run, so every parent-agent → child-agent pair that has happened
-      is an edge, with a count.
+    * **observed** edges — a run records the run that started it
+      (`origin_run_id`: a `launch_agent` parent, or a run whose tool called
+      the API), so every pair of agents where that has happened is an edge,
+      with a count.
 
   An edge can be both. Launches can't cross realms, so a realm's graph is
   closed.
@@ -33,17 +34,17 @@ defmodule Norns.Agents.Graph do
   alias Norns.Repo
   alias Norns.Runs.Run
 
-  defstruct nodes: [], edges: []
+  defstruct nodes: [], edges: [], front_doors: MapSet.new()
 
   @type node_t :: %{agent: %Agent{}, role: String.t(), role_source: :declared | :derived}
   @type edge :: %{from: integer(), to: integer(), allowed: boolean(), launches: non_neg_integer()}
-  @type t :: %__MODULE__{nodes: [node_t()], edges: [edge()]}
+  @type t :: %__MODULE__{nodes: [node_t()], edges: [edge()], front_doors: MapSet.t()}
 
   @doc "The graph of one realm's live agents."
   @spec for_realm(integer(), integer()) :: t()
   def for_realm(tenant_id, realm_id) do
     agents = Repo.all(from a in Agent, where: a.tenant_id == ^tenant_id and a.realm_id == ^realm_id and is_nil(a.archived_at), order_by: a.name)
-    build(agents, launches(tenant_id, [realm_id]))
+    build(agents, launches(tenant_id, [realm_id]), front_doors(tenant_id, [realm_id]))
   end
 
   @doc "The graph of the realm `agent` lives in."
@@ -62,7 +63,7 @@ defmodule Norns.Agents.Graph do
   def for_agents([%Agent{tenant_id: tenant_id} | _] = agents) do
     realm_ids = agents |> Enum.map(& &1.realm_id) |> Enum.uniq()
     all = Repo.all(from a in Agent, where: a.tenant_id == ^tenant_id and a.realm_id in ^realm_ids and is_nil(a.archived_at))
-    build(all, launches(tenant_id, realm_ids))
+    build(all, launches(tenant_id, realm_ids), front_doors(tenant_id, realm_ids))
   end
 
   @doc "Each agent's role, by agent id."
@@ -73,9 +74,14 @@ defmodule Norns.Agents.Graph do
   @spec reach_count(t(), integer()) :: non_neg_integer()
   def reach_count(%__MODULE__{} = graph, agent_id), do: length(reachable(graph, agent_id).nodes) - 1
 
-  @doc "Build a graph from agents and observed `{parent_agent_id, child_agent_id, count}` launches."
-  @spec build([Agent.t()], [{integer(), integer(), non_neg_integer()}]) :: t()
-  def build(agents, launches) do
+  @doc """
+  Build a graph from agents, observed `{parent_agent_id, child_agent_id,
+  count}` launches, and the ids of agents something outside the realm
+  started (a front door: the API, a trigger, a webhook). An agent with an
+  edge into it is a sub-agent unless it is also a front door.
+  """
+  @spec build([Agent.t()], [{integer(), integer(), non_neg_integer()}], MapSet.t()) :: t()
+  def build(agents, launches, front_doors \\ MapSet.new()) do
     ids = MapSet.new(agents, & &1.id)
     by_realm_name = Map.new(agents, &{{&1.realm_id, &1.name}, &1.id})
 
@@ -112,12 +118,11 @@ defmodule Norns.Agents.Graph do
             %{agent: agent, role: role, role_source: :declared}
 
           _ ->
-            role = if MapSet.member?(targets, agent.id), do: "subagent", else: "entry_point"
-            %{agent: agent, role: role, role_source: :derived}
+            %{agent: agent, role: derive(targets, front_doors, agent.id), role_source: :derived}
         end
       end)
 
-    %__MODULE__{nodes: nodes, edges: edges}
+    %__MODULE__{nodes: nodes, edges: edges, front_doors: front_doors}
   end
 
   @doc """
@@ -149,10 +154,17 @@ defmodule Norns.Agents.Graph do
     for %{agent: agent} <- graph.nodes, MapSet.member?(from_ids, agent.id), do: agent
   end
 
-  @doc "The role `agent_id` has when nothing pins it: a sub-agent when any edge points at it."
+  @doc """
+  The role `agent_id` has when nothing pins it: a sub-agent when an edge
+  points at it and nothing outside the realm starts it.
+  """
   @spec derived_role(t(), integer()) :: String.t()
   def derived_role(%__MODULE__{} = graph, agent_id) do
-    if Enum.any?(graph.edges, &(&1.to == agent_id)), do: "subagent", else: "entry_point"
+    derive(MapSet.new(graph.edges, & &1.to), graph.front_doors, agent_id)
+  end
+
+  defp derive(targets, front_doors, id) do
+    if MapSet.member?(targets, id) and not MapSet.member?(front_doors, id), do: "subagent", else: "entry_point"
   end
 
   @doc "The node for `agent_id`, or nil."
@@ -226,12 +238,29 @@ defmodule Norns.Agents.Graph do
     bfs(rest ++ next, children, Enum.reduce(next, columns, &Map.put(&2, &1, col + 1)))
   end
 
+  # Agents with a run that something outside the realm started. Runs from
+  # before origins were kept have no origin kind and say nothing either way;
+  # a message typed on the dashboard is someone trying the agent out.
+  defp front_doors(tenant_id, realm_ids) do
+    Repo.all(
+      from r in Run,
+        where:
+          r.tenant_id == ^tenant_id and r.realm_id in ^realm_ids and is_nil(r.origin_run_id) and
+            is_nil(r.parent_run_id) and fragment("?->>'kind'", r.origin) not in ["dashboard", "retry", "fork"],
+        distinct: true,
+        select: r.agent_id
+    )
+    |> MapSet.new()
+  end
+
   # Observed launches: one row per parent agent → child agent pair.
   defp launches(tenant_id, realm_ids) do
     Repo.all(
       from c in Run,
         join: p in Run,
-        on: p.id == c.parent_run_id,
+        # origin_run_id covers launches and runs a tool started through the
+        # API; runs from before it was kept only have parent_run_id.
+        on: p.id == coalesce(c.origin_run_id, c.parent_run_id),
         where: c.tenant_id == ^tenant_id and c.realm_id in ^realm_ids,
         group_by: [p.agent_id, c.agent_id],
         select: {p.agent_id, c.agent_id, count(c.id)}

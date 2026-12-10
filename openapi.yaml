@@ -127,6 +127,17 @@ paths:
                 conversation_key:
                   type: string
                   description: Key for multi-turn conversations
+                source:
+                  type: string
+                  description: >-
+                    Where the message came from, in the caller's words
+                    ("signal", "web"). Recorded in the run's origin.
+                origin_run_id:
+                  type: integer
+                  description: >-
+                    The run that caused this one, when a tool of that run
+                    makes the call. Must be in the agent's realm. Recorded as
+                    the run's origin; not lineage, so no depth limit applies.
       responses:
         "202":
           description: Message accepted, run started
@@ -1025,6 +1036,17 @@ components:
           enum: [pending, running, completed, failed]
         trigger_type:
           type: string
+        origin_run_id:
+          type: integer
+          nullable: true
+          description: The run that started this one (a launch_agent parent, or a run whose tool called the API).
+        origin:
+          type: object
+          description: >-
+            How the run started: `kind` (launch, run, schedule, event,
+            webhook, api, retry, fork, dashboard) plus `run_id`,
+            `trigger_id`, `hook_id`, `api_key` or `source`. Empty for runs
+            from before origins were kept.
         input:
           type: object
         output:

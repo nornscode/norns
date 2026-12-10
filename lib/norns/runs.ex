@@ -157,6 +157,31 @@ defmodule Norns.Runs do
     |> Norns.Runs.Cost.of_usages()
   end
 
+  @doc """
+  The story of a request: `run_id` and every run it caused, through
+  `origin_run_id` (launches and runs a tool started), all the way down,
+  oldest first. Within the tenant; `[]` when the run isn't one of its.
+  """
+  def list_origin_tree(tenant_id, run_id) do
+    root = from(r in Run, where: r.id == ^run_id and r.tenant_id == ^tenant_id, select: %{id: r.id})
+
+    descendants =
+      from(r in Run,
+        join: t in "origin_tree",
+        on: r.origin_run_id == t.id,
+        where: r.tenant_id == ^tenant_id,
+        select: %{id: r.id}
+      )
+
+    ids =
+      {"origin_tree", Run}
+      |> recursive_ctes(true)
+      |> with_cte("origin_tree", as: ^union_all(root, ^descendants))
+      |> select([t], t.id)
+
+    Repo.all(from r in Run, where: r.id in subquery(ids), order_by: [asc: r.inserted_at, asc: r.id])
+  end
+
   # The run and its descendants through parent_run_id, within its tenant.
   defp run_tree(%Run{id: run_id, tenant_id: tenant_id}) do
     root = from(r in Run, where: r.id == ^run_id, select: %{id: r.id})

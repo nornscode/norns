@@ -21,7 +21,10 @@ defmodule NornsWeb.AgentChannel do
 
     with {:ok, gard_id} <- validate_gard(tenant_id, socket.assigns[:realm_id], Map.get(params, "gard_id")),
          {:ok, run_id} <-
-           Norns.Agents.Registry.send_message(tenant_id, agent_id, content, gard_id: gard_id) do
+           Norns.Agents.Registry.send_message(tenant_id, agent_id, content,
+             gard_id: gard_id,
+             origin: %{"kind" => "api", "source" => "socket"}
+           ) do
       {:reply, {:ok, %{run_id: run_id}}, socket}
     else
       {:error, :gard_not_found} -> {:reply, {:error, %{reason: "gard not found"}}, socket}

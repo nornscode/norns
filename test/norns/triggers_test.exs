@@ -98,6 +98,7 @@ defmodule Norns.TriggersTest do
 
       [run] = Runs.list_runs(agent.id)
       assert run.trigger_type == "schedule"
+      assert run.origin == %{"kind" => "schedule", "trigger_id" => trigger.id}
       assert run.input["user_message"] == "post the report"
 
       assert Triggers.get_trigger(tenant.id, trigger.id).last_fired_at == now

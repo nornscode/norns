@@ -35,6 +35,8 @@ defmodule NornsWeb.JSON do
       realm_id: run.realm_id,
       conversation_id: run.conversation_id,
       parent_run_id: run.parent_run_id,
+      origin_run_id: run.origin_run_id,
+      origin: run.origin || %{},
       depth: run.depth,
       gard_id: run.gard_id,
       status: run.status,
