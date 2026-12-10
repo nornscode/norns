@@ -14,6 +14,12 @@ defmodule Norns.Agents.Agent do
     # Pins the agent's role in its constellation. nil: derived from the realm's
     # agent graph, see Norns.Agents.Graph.
     field :role, :string
+    # Agents that are copies of one shape (one per Signal group) share a
+    # family and are drawn as one node.
+    field :family, :string
+    # The realm definition version that last declared this agent; nil for an
+    # agent made one at a time. See Norns.Realms.Definition.
+    field :definition_version, :integer
     # Set when the agent is retired. The row stays: its runs are the log.
     field :archived_at, :utc_datetime_usec
 
@@ -26,7 +32,7 @@ defmodule Norns.Agents.Agent do
 
   def changeset(agent, attrs) do
     agent
-    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :role, :tenant_id, :realm_id, :archived_at])
+    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :role, :family, :definition_version, :tenant_id, :realm_id, :archived_at])
     |> validate_required([:name, :status, :system_prompt, :tenant_id, :realm_id])
     |> validate_inclusion(:status, ["inactive", "idle", "running"])
     |> validate_inclusion(:role, ["entry_point", "subagent"], message: "must be entry_point, subagent or null")

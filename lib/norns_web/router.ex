@@ -64,6 +64,13 @@ defmodule NornsWeb.Router do
     # The realms this key can see. Creating and deleting them is admin.
     get "/realms", RealmController, :index
 
+    # A realm's agents declared in one definition, pushed whole; each change
+    # is a numbered version. Pushing to a slug that doesn't exist creates the
+    # realm, for a key over every realm.
+    put "/realms/:realm/definition", RealmController, :put_definition
+    get "/realms/:realm/definition", RealmController, :show_definition
+    get "/realms/:realm/versions", RealmController, :versions
+
     # Outbound: run state changes POSTed to a URL. Distinct from /hooks,
     # which is inbound.
     resources "/run_webhooks", RunWebhookController, only: [:create, :index, :show, :update, :delete] do

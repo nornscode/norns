@@ -876,6 +876,117 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /realms/{realm}/definition:
+    parameters:
+      - name: realm
+        in: path
+        required: true
+        description: Realm id or slug.
+        schema:
+          type: string
+    put:
+      operationId: putRealmDefinition
+      summary: Declare a realm's agents in one call
+      description: >-
+        Creates or updates every agent in `subagents` and archives the
+        agents an earlier definition declared that this one leaves out (an
+        agent made some other way is never touched; one with a run under way
+        is kept and listed in `kept`). A definition that differs from the
+        latest becomes the realm's next version, with a diff; one that
+        changes nothing makes no version. A key for all realms creates the
+        realm when `realm` is a new slug. An agent name already used in
+        another realm is refused.
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subagents]
+              properties:
+                name:
+                  type: string
+                  description: The realm's name, when this call creates it.
+                subagents:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, system_prompt]
+                    properties:
+                      name: {type: string}
+                      system_prompt: {type: string}
+                      model: {type: string}
+                      purpose: {type: string}
+                      max_steps: {type: integer}
+                      model_config: {type: object}
+                      tools_config: {type: object}
+                      family: {type: string}
+                      role: {type: string, enum: [entry_point, subagent]}
+                channels:
+                  type: array
+                  description: The ways in (a Signal bridge, a web page), each naming the declared agents it reaches.
+                  items:
+                    type: object
+                    required: [name, to]
+                    properties:
+                      name: {type: string}
+                      to:
+                        type: array
+                        items: {type: string}
+      responses:
+        "200":
+          description: The version now live, what changed, and the realm's agents
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      version: {type: integer}
+                      changed: {type: boolean}
+                      diff: {type: object}
+                      summary: {type: string, description: "e.g. \"fulla-reminder: system_prompt; added fulla-meeting\""}
+                      kept:
+                        type: array
+                        items: {type: string}
+                      agents:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Agent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Validation error, nothing written
+    get:
+      operationId: getRealmDefinition
+      summary: The realm's latest definition
+      tags: [Agents]
+      responses:
+        "200":
+          description: The latest version, with its definition
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /realms/{realm}/versions:
+    parameters:
+      - name: realm
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: listRealmVersions
+      summary: The realm's definition versions, newest first
+      tags: [Agents]
+      responses:
+        "200":
+          description: Versions with their diffs
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -947,6 +1058,18 @@ components:
         role_pinned:
           type: boolean
           description: Whether the agent's own `role` setting decided `role`.
+        family:
+          type: string
+          nullable: true
+          description: >-
+            Agents built from one pattern (one per chat group, say) share a
+            family; the dashboard folds them under it.
+        definition_version:
+          type: integer
+          nullable: true
+          description: >-
+            The realm definition version that last declared this agent; null
+            for an agent made some other way.
         purpose:
           type: string
           nullable: true
