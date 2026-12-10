@@ -35,15 +35,15 @@ uv run my-agent-worker
 
 That gives you a Norns server and a worker connected to it. The [hello agent](https://github.com/nornscode/norns-hello-agent) walks through the rest.
 
-### Self-hosting: tenants and keys
+### Self-hosting: accounts and keys
 
-There is no sign-up page. Set `NORNS_DEFAULT_TENANT_KEY` to have the server create a `default` tenant with that key on first boot, or create tenants from an operator shell on a running release:
+There is no sign-up page. Set `NORNS_DEFAULT_ACCOUNT_KEY` to have the server create a `default` account with that key on first boot, or create accounts from an operator shell on a running release:
 
 ```bash
-bin/norns eval 'Norns.Release.create_tenant("Acme")'
+bin/norns eval 'Norns.Release.create_account("Acme")'
 ```
 
-It prints the new tenant's API key once. Sign in to the dashboard with that key.
+It prints the new account's API key once. Sign in to the dashboard with that key.
 
 ## How it works
 

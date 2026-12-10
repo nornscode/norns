@@ -1,0 +1,89 @@
+# Agents and API keys
+
+A **agent** is an isolation level between an account and its subagents (the Nine
+Agents: one world tree, separate worlds). Use one per product or subagent
+family, e.g. `default` for Fulla and `goodhype` for GoodHype.
+
+## What an agent isolates
+
+- **Subagents and runs.** Every subagent belongs to one agent; its runs carry the
+  same `agent_id`.
+- **Sub-subagents.** `list_agents`, `launch_agent`, `list_runs` and
+  `inspect_run` only see the calling subagent's agent. A name in another agent
+  reads as not found. `SubagentPolicy` still applies on top.
+- **Run webhooks.** A webhook with a `agent_id` hears only that agent. One
+  with no agent hears every agent, and only an all-agent key can see it.
+- **Conversations, triggers, hooks, events.** Scoped through their subagent.
+  `POST /events` fires only the triggers of subagents in the key's agents.
+- **Workers and gards.** A worker connection, a gard and a serverless
+  worker each serve an agent scope: `"all"` or a list of agents. A worker is
+  offered to, and takes tool and LLM tasks from, only runs of the agents it
+  serves, so a tool name served in one agent never reaches another agent's
+  run. See *Workers* below.
+
+## What it does not isolate
+
+The tool catalog page shows every agent's workers. Subagent names stay unique
+per account. Agents say *who sees what*; gards say *where tools run*.
+
+## Workers
+
+Which agents a worker connection serves is settled when it joins
+`worker:lobby`:
+
+| worker | serves |
+|---|---|
+| in a gard (`gard` + `claim_token`) | the gard's agents; the key must cover all of them |
+| joins with `agents: "all"` or `agents: [id or slug, ...]` | those, if its key covers them |
+| names no agents, has a serverless declaration | the declaration's agents |
+| names no agents, key over some agents | the key's agents |
+| names no agents, key over all agents (or an account key) | the default agent |
+
+So a worker that predates agents keeps serving the default agent, where
+every subagent that predates agents lives, and serving every agent is opt-in:
+shared infrastructure such as a sandbox provisioner (Bubbo) or a host-tools
+worker (fulla-host) joins with `agents: "all"`. A key over some agents can
+now open the worker socket, so a product's own worker can run on that
+product's key and never be offered elsewhere.
+
+Gards take `agents` on create (`"all"` or ids/slugs; default: the default
+agent), fixed after. A run may be bound only to a gard serving its agent;
+another agent's gard reads as not found. Serverless workers take `agents`
+on create and update, same default. `GET /workers`, `/gards` and
+`/serverless_workers` report `agents`.
+
+A task with no agent (a caller outside a subagent run) matches any worker.
+
+## Keys
+
+All keys live in `api_keys`, listed and revoked by name:
+
+| kind | scope | can do |
+|---|---|---|
+| `api` | `{"agents": "all"}` | everything (the account's full power, dashboard included) |
+| `api` | `{"agents": [id or slug, ...]}` | REST + subagent socket, only for those agents' subagents, runs, conversations, triggers, hooks, run webhooks; `GET /agents` lists only those. The worker socket, serving only those agents. 403 on keys, agents, gards, workers, serverless workers. No dashboard. |
+| `worker` | `{"gard_id", "capabilities"}` | the worker socket for one gard, serving the gard's agents; 403 on all REST |
+
+Tokens: `nrn_…` api, `nrnw_…` worker. Shown once, on create.
+
+The old `accounts.api_keys` map still authenticates as full power (tests and
+legacy setups), but the agents migration moves every value into the table
+as an all-agent `api` key named after its map key, so production keys are
+now revocable.
+
+## Creating things
+
+- Dashboard: **agents & keys** (`/agents`): create an agent, mint a key over
+  all agents or chosen ones (token shown once), revoke any key.
+- API (all-agent key): `POST /api/v2/subagents {"name": "GoodHype"}`, then
+  `POST /api/v2/keys {"name": "goodhype", "scope": {"kind": "api", "agents": ["goodhype"]}}`.
+- `POST /api/v2/subagents` takes `agent` (id or slug). Left out: the default
+  agent on an all-agent key, the key's agent on a one-agent key; a key over
+  several agents must name one. Subagents do not move between agents.
+
+## Known gaps
+
+- Revoking a key does not end a dashboard session already signed in with
+  it (the session stores the account, not the key) or an open subagent socket.
+- Tokens are stored in plaintext, as before.
+- No per-agent quotas or billing.

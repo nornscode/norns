@@ -40,7 +40,8 @@ defmodule Norns.Application do
   end
 
   defp maybe_create_default_account do
-    case System.get_env("NORNS_DEFAULT_TENANT_KEY") do
+    # NORNS_DEFAULT_TENANT_KEY is the name from before accounts.
+    case System.get_env("NORNS_DEFAULT_ACCOUNT_KEY") || System.get_env("NORNS_DEFAULT_TENANT_KEY") do
       nil ->
         :ok
 
