@@ -33,6 +33,16 @@ defmodule NornsWeb.RealmDefinitionTest do
     assert %{"data" => %{"version" => 1, "changed" => false}} = put_def(conn, "fulla", body)
   end
 
+  test "a push that leaves out role and purpose keeps the ones set on the dashboard", %{conn: conn, tenant: tenant} do
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder")]})
+    reminder = Agents.get_agent_by_name(tenant.id, "fulla-reminder")
+    {:ok, _} = Agents.update_agent(reminder, %{role: "entry_point", purpose: "Reminds."})
+
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder", %{"system_prompt" => "Remind."})]})
+
+    assert %{role: "entry_point", purpose: "Reminds.", system_prompt: "Remind."} = Agents.get_agent_by_name(tenant.id, "fulla-reminder")
+  end
+
   test "a change is the next version with a diff; a dropped agent is archived", %{conn: conn, tenant: tenant} do
     put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder"), sub("fulla-watch")]})
     loose = create_agent(tenant, %{name: "made-by-hand", realm_id: Realms.get_realm_by_slug(tenant.id, "fulla").id})
