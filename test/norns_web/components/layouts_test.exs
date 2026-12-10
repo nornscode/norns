@@ -39,14 +39,15 @@ defmodule NornsWeb.LayoutsTest do
 
   test "nav_sections adds to a core section with the same heading, else appends" do
     Application.put_env(:norns, :extra_nav, [{"deployments", "/deployments"}])
-    assert [{"activity", _}, {"infrastructure", _}, {"more", [{"deployments", "/deployments"}]}] = Layouts.nav_sections(nil)
+    assert [{nil, _}, {"infrastructure", _}, {"more", [{"deployments", "/deployments"}]}, {"admin", _}] = Layouts.nav_sections(nil)
 
     Application.put_env(:norns, :extra_nav, {InfraNav, :sections})
 
     assert Layouts.nav_sections(nil) == [
-             {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
-             {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}, {"deployments", "/deployments"}]},
-             {"operator", [{"telemetry", "/telemetry"}]}
+             {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
+             {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"realms & keys", "/realms"}, {"deployments", "/deployments"}]},
+             {"operator", [{"telemetry", "/telemetry"}]},
+             {"admin", [{"costs", "/costs"}]}
            ]
   end
 end

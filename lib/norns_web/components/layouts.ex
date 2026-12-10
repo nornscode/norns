@@ -4,25 +4,30 @@ defmodule NornsWeb.Layouts do
 
   embed_templates "layouts/*"
 
+  # The first section has no heading: its links sit at the top level.
   @core_nav [
-    {"activity", [{"agents", "/"}, {"runs", "/runs"}, {"costs", "/costs"}]},
-    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"tools", "/tools"}]}
+    {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
+    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"realms & keys", "/realms"}]}
   ]
+
+  # Collapsed by default and always last (see the app layout).
+  @admin_nav {"admin", [{"costs", "/costs"}]}
 
   @doc """
   The sidebar's sections for a tenant: core's, then the embedding app's
-  (`extra_nav/1`). An app section whose heading matches one of core's adds
-  its links to the end of that section instead of starting another.
+  (`extra_nav/1`), then "admin". An app section whose heading matches one of
+  core's adds its links to the end of that section instead of starting
+  another. A `nil` heading is the untitled top-level section.
   """
   def nav_sections(tenant) do
-    Enum.reduce(extra_nav(tenant), @core_nav, fn {heading, links}, sections ->
+    Enum.reduce(extra_nav(tenant), @core_nav ++ [@admin_nav], fn {heading, links}, sections ->
       if List.keymember?(sections, heading, 0) do
         Enum.map(sections, fn
           {^heading, existing} -> {heading, existing ++ links}
           section -> section
         end)
       else
-        sections ++ [{heading, links}]
+        List.insert_at(sections, -2, {heading, links})
       end
     end)
   end
@@ -35,7 +40,8 @@ defmodule NornsWeb.Layouts do
     * `{module, function}`, called with the signed-in tenant (or `nil`) and
       returning `[{heading, [{label, path}]}]`, so an app can show a section
       to some tenants only (an operator section, say). A heading core
-      already uses ("activity", "infrastructure") adds to that section.
+      already uses (`nil` for the top level, "infrastructure", "admin") adds
+      to that section.
 
   Sections with no links are not shown.
   """
