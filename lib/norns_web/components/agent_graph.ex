@@ -21,6 +21,8 @@ defmodule NornsWeb.AgentGraph do
   attr :graph, Graph, required: true
   attr :focus, :integer, default: nil, doc: "agent id to highlight"
   attr :id, :string, default: "agent-graph"
+  attr :activity, :map, default: %{}, doc: "agent id => %{running: n, waiting: n}, from `Norns.Runs.active_runs/2`"
+  attr :live_edges, :any, default: MapSet.new(), doc: "{from_agent_id, to_agent_id} pairs with a run going along them"
 
   def agent_graph(assigns) do
     layout = Graph.layout(assigns.graph)
@@ -36,7 +38,10 @@ defmodule NornsWeb.AgentGraph do
         Map.merge(node, %{x: x, y: y})
       end)
 
-    edges = Enum.map(assigns.graph.edges, &Map.merge(&1, path(&1, positions)))
+    edges =
+      Enum.map(assigns.graph.edges, fn edge ->
+        edge |> Map.merge(path(edge, positions)) |> Map.put(:live, MapSet.member?(assigns.live_edges, {edge.from, edge.to}))
+      end)
 
     assigns = assign(assigns, width: width, height: height, nodes: nodes, edges: edges, node_w: @node_w, node_h: @node_h)
 
@@ -53,6 +58,10 @@ defmodule NornsWeb.AgentGraph do
             <path d={edge.d} fill="none" stroke="currentColor" stroke-width="1.5"
               stroke-dasharray={if edge.launches == 0, do: "5 4"}
               marker-end={"url(##{@id}-arrow)"} />
+            <%= if edge.live do %>
+              <path d={edge.d} fill="none" stroke-width="2.5" stroke-linecap="round"
+                class="stroke-blue-500 dark:stroke-blue-400 animate-edge-flow" data-live-edge={"#{edge.from}-#{edge.to}"} />
+            <% end %>
             <%= if edge.launches > 0 do %>
               <text x={edge.label_x} y={edge.label_y} text-anchor="middle" class="fill-gray-500 dark:fill-gray-500" font-size="10">
                 &times;<%= edge.launches %>
@@ -61,16 +70,28 @@ defmodule NornsWeb.AgentGraph do
           <% end %>
         </svg>
         <%= for node <- @nodes do %>
+          <% act = Map.get(@activity, node.agent.id) %>
           <.link navigate={"/agents/#{node.agent.id}"}
             data-agent={node.agent.name}
+            data-active={act && "true"}
             style={"left: #{node.x}px; top: #{node.y}px; width: #{@node_w}px; height: #{@node_h}px"}
             class={[
               "absolute flex flex-col justify-center rounded border px-3 bg-white dark:bg-gray-950 hover:border-blue-400 dark:hover:border-blue-500",
-              node.role == "entry_point" && "border-blue-300 dark:border-blue-800",
-              node.role != "entry_point" && "border-gray-300 dark:border-gray-700",
+              act && act.running > 0 && "border-blue-500 dark:border-blue-400 ring-4 ring-blue-400/30",
+              act && act.running == 0 && "border-yellow-400 dark:border-yellow-500 ring-4 ring-yellow-400/25",
+              !act && node.role == "entry_point" && "border-blue-300 dark:border-blue-800",
+              !act && node.role != "entry_point" && "border-gray-300 dark:border-gray-700",
               node.agent.id == @focus && "ring-2 ring-blue-400/60"
             ]}>
-            <span class="text-sm text-gray-900 dark:text-white truncate"><%= node.agent.name %></span>
+            <span class="flex items-center gap-1.5 text-sm text-gray-900 dark:text-white">
+              <span class="truncate"><%= node.agent.name %></span>
+              <%= if act do %>
+                <span class="ml-auto shrink-0 flex items-center gap-1 text-[11px] font-normal text-gray-600 dark:text-gray-300">
+                  <span class={["w-1.5 h-1.5 rounded-full animate-pulse-dot", if(act.running > 0, do: "bg-blue-500", else: "bg-yellow-400")]}></span>
+                  <%= activity_label(act) %>
+                </span>
+              <% end %>
+            </span>
             <span class={["text-[11px] truncate", role_color(node.role)]}>
               <%= role_label(node.role) %><%= if node.role_source == :declared, do: " · pinned" %>
             </span>
@@ -90,6 +111,10 @@ defmodule NornsWeb.AgentGraph do
     <span class={["text-xs border rounded px-1.5", badge_color(@role), @class]}><%= role_label(@role) %></span>
     """
   end
+
+  defp activity_label(%{running: r, waiting: 0}), do: "#{r} running"
+  defp activity_label(%{running: 0, waiting: w}), do: "#{w} waiting"
+  defp activity_label(%{running: r, waiting: w}), do: "#{r} running · #{w} waiting"
 
   def role_label("entry_point"), do: "entry point"
   def role_label("subagent"), do: "sub-agent"

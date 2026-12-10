@@ -21,6 +21,21 @@ body {
   animation: pulse-dot 1.5s ease-in-out infinite;
 }
 
+/* A run going along a graph edge (NornsWeb.AgentGraph): dashes flow from
+   launcher to sub-agent. */
+@keyframes edge-flow {
+  to { stroke-dashoffset: -32; }
+}
+
+.animate-edge-flow {
+  stroke-dasharray: 6 10;
+  animation: edge-flow 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-edge-flow, .animate-pulse-dot { animation: none; }
+}
+
 /* Sanitized markdown (NornsWeb.Markdown). Preflight strips element defaults,
    so give the allowed tags enough shape to read as prose. */
 .markdown { overflow-wrap: anywhere; }

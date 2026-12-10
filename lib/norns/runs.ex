@@ -39,6 +39,31 @@ defmodule Norns.Runs do
   defp cast_id(_), do: :error
 
   @doc """
+  Tell a realm's pages that one of its runs moved: started, stepped, waited,
+  finished. Pages subscribed to `realm_topic/1` reload what they show rather
+  than read the payload, so it carries only which run and agent.
+  """
+  def broadcast_activity(%Run{realm_id: realm_id} = run, event) when not is_nil(realm_id) do
+    Phoenix.PubSub.broadcast(Norns.PubSub, realm_topic(realm_id), {:run_activity, %{event: event, run_id: run.id, agent_id: run.agent_id}})
+  end
+
+  def broadcast_activity(_run, _event), do: :ok
+
+  def realm_topic(realm_id), do: "realm:#{realm_id}:runs"
+
+  @doc """
+  A realm's running and waiting runs, oldest first, with their agents.
+  """
+  def active_runs(tenant_id, realm_id) do
+    Repo.all(
+      from r in Run,
+        where: r.tenant_id == ^tenant_id and r.realm_id == ^realm_id and r.status in ["running", "waiting"],
+        order_by: [asc: r.id],
+        preload: [:agent]
+    )
+  end
+
+  @doc """
   The runs this one launched, oldest first.
   """
   def child_runs(run_id) do
