@@ -51,4 +51,36 @@ defmodule NornsWeb.RealmLiveTest do
     realm = Realms.default_realm!(other.id)
     assert {:error, {:live_redirect, %{to: "/realms"}}} = live(conn, "/realms/#{realm.id}")
   end
+
+  test "the realm page lights up agents and edges as runs move through them", %{conn: conn, tenant: tenant} do
+    {lead, scout, _scribe} = constellation(tenant)
+    realm = Realms.default_realm!(tenant.id)
+
+    {:ok, view, _html} = live(conn, "/realms/#{realm.id}")
+    refute has_element?(view, ~s(#realm-graph a[data-active]))
+    assert has_element?(view, "#realm-live", "Nothing running")
+
+    {:ok, parent} = Runs.create_run(%{tenant_id: tenant.id, agent_id: lead.id, trigger_type: "message", status: "running"})
+
+    {:ok, child} =
+      Runs.create_run(%{tenant_id: tenant.id, agent_id: scout.id, trigger_type: "subagent", status: "running", parent_run_id: parent.id, origin_run_id: parent.id, depth: 1, origin: %{"kind" => "launch", "run_id" => parent.id}})
+
+    Runs.broadcast_activity(child, :agent_started)
+    # Skip the debounce.
+    send(view.pid, :refresh)
+
+    assert has_element?(view, ~s(#realm-graph a[data-agent="lead"][data-active]), "1 running")
+    assert has_element?(view, ~s(#realm-graph a[data-agent="scout"][data-active]), "1 running")
+    refute has_element?(view, ~s(#realm-graph a[data-agent="scribe"][data-active]))
+    assert has_element?(view, ~s(#realm-graph path[data-live-edge="#{lead.id}-#{scout.id}"]))
+    assert has_element?(view, ~s(#realm-live a[href="/agents/#{scout.id}/runs/#{child.id}"]), "from run ##{parent.id}")
+
+    {:ok, _} = Runs.update_run(child, %{status: "completed"})
+    {:ok, _} = Runs.update_run(parent, %{status: "waiting"})
+    send(view.pid, :refresh)
+
+    refute has_element?(view, ~s(#realm-graph a[data-agent="scout"][data-active]))
+    assert has_element?(view, ~s(#realm-graph a[data-agent="lead"][data-active]), "1 waiting")
+    refute has_element?(view, "#realm-graph path[data-live-edge]")
+  end
 end

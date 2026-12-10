@@ -2,6 +2,7 @@ defmodule NornsWeb.RunLiveTest do
   use NornsWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
+  import Ecto.Query, only: [from: 2]
 
   setup %{conn: conn} do
     tenant = create_tenant()
@@ -67,5 +68,44 @@ defmodule NornsWeb.RunLiveTest do
 
     {:ok, view, _html} = live(conn, "/costs/#{agent.id}")
     assert page_title(view) == "Costs · alpha"
+  end
+
+  test "the run page tells the story of the request across agents", %{conn: conn, tenant: tenant, agent: agent, run: run} do
+    helper = create_agent(tenant, %{name: "helper", realm_id: agent.realm_id})
+
+    {:ok, child} =
+      Norns.Runs.create_run(%{
+        agent_id: helper.id,
+        tenant_id: tenant.id,
+        trigger_type: "message",
+        status: "running",
+        input: %{"user_message" => "remind Anson about the dentist"},
+        origin_run_id: run.id,
+        origin: %{"kind" => "run", "run_id" => run.id}
+      })
+
+    later = DateTime.add(run.inserted_at, 3 * 86_400, :second)
+    Norns.Repo.update_all(from(r in Norns.Runs.Run, where: r.id == ^child.id), set: [inserted_at: later])
+
+    {:ok, view, _html} = live(conn, "/agents/#{helper.id}/runs/#{child.id}")
+
+    assert has_element?(view, "#run-story", "2 runs across 2 agents")
+    assert has_element?(view, ~s(#run-story li[data-story-run="#{run.id}"] a[href="/agents/#{agent.id}/runs/#{run.id}"]), "alpha")
+    assert has_element?(view, ~s(#run-story li[data-story-run="#{child.id}"]), "started by a tool")
+    assert has_element?(view, ~s(#run-story li[data-story-run="#{child.id}"]), "remind Anson")
+    assert has_element?(view, "#run-story", "3 days later")
+
+    # A run joining the request shows up live.
+    {:ok, third} =
+      Norns.Runs.create_run(%{agent_id: agent.id, tenant_id: tenant.id, trigger_type: "message", status: "running", origin_run_id: child.id, origin: %{"kind" => "run", "run_id" => child.id}})
+
+    Norns.Runs.broadcast_activity(third, :agent_started)
+    send(view.pid, :reload_story)
+    assert has_element?(view, ~s(#run-story li[data-story-run="#{third.id}"]))
+  end
+
+  test "a run alone has no story section", %{conn: conn, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+    refute has_element?(view, "#run-story")
   end
 end

@@ -2,7 +2,11 @@ defmodule NornsWeb.RunLive do
   use NornsWeb, :live_view
 
   alias Norns.Runs
+  alias Norns.Runs.Story
   alias Norns.Runtime.Content
+
+  # Other runs of the story report every step; reload it at most this often.
+  @story_refresh_ms 250
 
   @impl true
   # The same page serves /runs/:id and /agents/:agent/runs/:id (the segment
@@ -29,6 +33,11 @@ defmodule NornsWeb.RunLive do
               Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
             end
 
+            # The story spans the realm's agents; new runs join it as they start.
+            if connected?(socket) && run.realm_id do
+              Phoenix.PubSub.subscribe(Norns.PubSub, Runs.realm_topic(run.realm_id))
+            end
+
             {:ok,
              socket
              |> assign(
@@ -37,7 +46,8 @@ defmodule NornsWeb.RunLive do
              agent: run.agent,
              page_title: "Run ##{run.id} · #{agent_label(run.agent)}",
              from_agent?: agent_id != nil,
-             runs_path: runs_path(params)
+             runs_path: runs_path(params),
+             story_queued: false
            )
              |> assign_run(run, events)}
         end
@@ -120,19 +130,41 @@ defmodule NornsWeb.RunLive do
       </div>
     </div>
 
-    <%!-- What this run launched --%>
-    <%= if @children != [] do %>
-      <div class="mb-6">
-        <div class="text-xs text-gray-500 mb-2">Launched</div>
-        <div class="space-y-1">
-          <%= for child <- @children do %>
-            <.link navigate={"/runs/#{child.id}"} class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
-              <span class={["w-2 h-2 rounded-full", run_status_color(child.status)]}></span>
-              <span class="text-sm">Run #<%= child.id %></span>
-              <span class="text-xs text-gray-500"><%= child.status %></span>
-            </.link>
-          <% end %>
+    <%!-- The request this run is part of --%>
+    <%= if length(@story.entries) > 1 do %>
+      <div id="run-story" class="mb-6">
+        <div class="flex items-baseline gap-2 mb-2">
+          <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Request</h2>
+          <span class="text-xs text-gray-500">
+            <%= length(@story.entries) %> runs across <%= @story.entries |> Enum.map(& &1.run.agent_id) |> Enum.uniq() |> length() %> agents<%= if @story.truncated?, do: " (first #{length(@story.entries)} shown)" %>
+          </span>
         </div>
+        <ol class="border-l border-gray-200 dark:border-gray-800 ml-1">
+          <%= for {entry, i} <- Enum.with_index(@story.entries) do %>
+            <% r = entry.run %>
+            <% prev = i > 0 && Enum.at(@story.entries, i - 1).run %>
+            <%= if gap = prev && gap_label(prev, r) do %>
+              <li class="pl-4 py-1 text-[11px] text-gray-400 dark:text-gray-600"><%= gap %></li>
+            <% end %>
+            <li data-story-run={r.id} class="relative pl-4">
+              <span class={["absolute -left-[5px] top-3 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-gray-950", run_status_color(r.status)]}></span>
+              <.link navigate={story_path(@from_agent?, r)}
+                style={"margin-left: #{min(entry.depth, 6) * 20}px"}
+                class={[
+                  "flex items-center gap-3 rounded px-3 py-2 border",
+                  r.id == @run.id && "bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-800",
+                  r.id != @run.id && "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700"
+                ]}>
+                <%= if entry.depth > 0 do %><span class="text-gray-400 dark:text-gray-600 text-xs">&#8627;</span><% end %>
+                <span class="text-sm text-gray-900 dark:text-white shrink-0"><%= agent_label(r.agent) %></span>
+                <span class="text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
+                <span class="text-xs text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded px-1.5 shrink-0"><%= origin_label(r) %></span>
+                <span class="text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
+                <span class="ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} format="time" /></span>
+              </.link>
+            </li>
+          <% end %>
+        </ol>
       </div>
     <% end %>
 
@@ -274,6 +306,18 @@ defmodule NornsWeb.RunLive do
     {:noreply, assign_run(socket, run, events)}
   end
 
+  def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket), do: {:noreply, socket}
+
+  def handle_info({:run_activity, _}, socket) do
+    Process.send_after(self(), :reload_story, @story_refresh_ms)
+    {:noreply, assign(socket, story_queued: true)}
+  end
+
+  def handle_info(:reload_story, socket) do
+    run = Runs.get_run!(socket.assigns.run.id)
+    {:noreply, socket |> assign(story_queued: false) |> assign_run(run, socket.assigns.events)}
+  end
+
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   # Sub-agents' calls are not on this page, so their share is a query, run
@@ -283,9 +327,56 @@ defmodule NornsWeb.RunLive do
       run: run,
       events: events,
       total_cost: Runs.cost(run, subagents: true),
-      children: Runs.child_runs(run.id)
+      story: Story.for_run(run)
     )
   end
+
+  # Within the page's context: under the agent when opened from one.
+  defp story_path(true, run), do: "/agents/#{run.agent_id}/runs/#{run.id}"
+  defp story_path(_from_agent?, run), do: "/runs/#{run.id}"
+
+  # What started the run: a front door for the first run of a request, the
+  # run before it for the rest.
+  defp origin_label(run) do
+    origin = run.origin || %{}
+
+    case origin["kind"] do
+      "launch" -> "launched"
+      "run" -> "started by a tool"
+      "api" -> if origin["source"], do: "via #{origin["source"]}", else: "API"
+      "schedule" -> "schedule"
+      "event" -> "event"
+      "webhook" -> "webhook"
+      "retry" -> "retry"
+      "fork" -> "fork"
+      "dashboard" -> "dashboard"
+      _ -> legacy_origin(run)
+    end
+  end
+
+  defp legacy_origin(%{parent_run_id: id}) when not is_nil(id), do: "launched"
+  defp legacy_origin(%{trigger_type: type}) when is_binary(type), do: type
+  defp legacy_origin(_run), do: "run"
+
+  defp input_preview(%{input: %{"user_message" => m}}) when m not in [nil, ""], do: m |> Content.to_text() |> String.slice(0, 120)
+  defp input_preview(_run), do: ""
+
+  # A visible break where the request sat idle: a reminder three days later.
+  defp gap_label(prev, run) do
+    seconds = DateTime.diff(to_dt(run.inserted_at), to_dt(prev.inserted_at))
+
+    cond do
+      seconds >= 86_400 -> "#{div(seconds, 86_400)} #{plural(div(seconds, 86_400), "day")} later"
+      seconds >= 3_600 -> "#{div(seconds, 3_600)} #{plural(div(seconds, 3_600), "hour")} later"
+      true -> nil
+    end
+  end
+
+  defp plural(1, word), do: word
+  defp plural(_, word), do: word <> "s"
+
+  defp to_dt(%DateTime{} = dt), do: dt
+  defp to_dt(%NaiveDateTime{} = n), do: DateTime.from_naive!(n, "Etc/UTC")
 
   # Back to /runs with the filters it was opened from, if any.
   defp runs_path(params) do
