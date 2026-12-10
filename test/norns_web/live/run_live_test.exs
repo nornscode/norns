@@ -99,7 +99,7 @@ defmodule NornsWeb.RunLiveTest do
     {:ok, third} =
       Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", status: "running", origin_run_id: child.id, origin: %{"kind" => "run", "run_id" => child.id}})
 
-    Norns.Runs.broadcast_activity(third, :subagent_started)
+    Norns.Runs.broadcast_activity(third, :agent_started)
     send(view.pid, :reload_story)
     assert has_element?(view, ~s(#run-story li[data-story-run="#{third.id}"]))
   end

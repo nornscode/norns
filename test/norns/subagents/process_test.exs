@@ -728,7 +728,7 @@ defmodule Norns.Subagents.ProcessTest do
       events = collect_events_until(:completed)
 
       event_types = Enum.map(events, fn {type, _} -> type end)
-      assert :subagent_started in event_types
+      assert :agent_started in event_types
       assert :llm_response in event_types
       assert :completed in event_types
     end

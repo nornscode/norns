@@ -65,7 +65,7 @@ defmodule NornsWeb.AgentLiveTest do
     {:ok, child} =
       Runs.create_run(%{account_id: account.id, subagent_id: scout.id, trigger_type: "subagent", status: "running", parent_run_id: parent.id, origin_run_id: parent.id, depth: 1, origin: %{"kind" => "launch", "run_id" => parent.id}})
 
-    Runs.broadcast_activity(child, :subagent_started)
+    Runs.broadcast_activity(child, :agent_started)
     # Skip the debounce.
     send(view.pid, :refresh)
 

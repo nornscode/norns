@@ -255,7 +255,7 @@ defmodule NornsWeb.SubagentsLive do
 
   @impl true
   def handle_info({event, _payload}, socket)
-      when event in [:subagent_started, :completed, :error, :subagent_resumed] do
+      when event in [:agent_started, :completed, :error, :agent_resumed] do
     {:noreply, refresh(socket)}
   end
 

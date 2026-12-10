@@ -326,7 +326,7 @@ defmodule NornsWeb.SubagentLive do
   def handle_event("send_message", _params, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_info({:subagent_started, %{run_id: run_id}}, socket) do
+  def handle_info({:agent_started, %{run_id: run_id}}, socket) do
     events = [%{type: "agent_started", detail: "run ##{run_id}"} | socket.assigns.events]
     runs = Runs.list_runs(socket.assigns.subagent.id)
     state = get_process_state(socket.assigns.account.id, socket.assigns.subagent.id)

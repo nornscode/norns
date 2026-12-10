@@ -339,7 +339,7 @@ defmodule Norns.Subagents.Process do
   def handle_continue({:resume, run_id}, state) do
     case Replay.rebuild_state(run_id, state) do
       {:ok, resumed_state} ->
-        broadcast(resumed_state, :subagent_resumed, %{run_id: run_id})
+        broadcast(resumed_state, :agent_resumed, %{run_id: run_id})
         action = resumed_state.resume_action || :llm_loop
         resumed_state = %{resumed_state | resume_action: nil}
 
@@ -1266,13 +1266,13 @@ defmodule Norns.Subagents.Process do
   end
 
   # Ignore child PubSub events we don't act on. A reattached child is resumed
-  # by its parent, so `:subagent_resumed` reaches us too.
+  # by its parent, so `:agent_resumed` reaches us too.
   def handle_info({event, %{subagent_id: _}}, state)
       when event in [
              :completed,
              :error,
-             :subagent_started,
-             :subagent_resumed,
+             :agent_started,
+             :agent_resumed,
              :llm_response,
              :tool_call,
              :tool_result,
@@ -1713,7 +1713,7 @@ defmodule Norns.Subagents.Process do
 
     state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil}
 
-    broadcast(state, :subagent_started, %{run_id: run.id})
+    broadcast(state, :agent_started, %{run_id: run.id})
     state
   end
 

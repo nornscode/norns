@@ -300,7 +300,7 @@ defmodule NornsWeb.RunLive do
 
   @impl true
   def handle_info({event, _payload}, socket)
-      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :subagent_resumed] do
+      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :agent_resumed] do
     run = Runs.get_run!(socket.assigns.run.id)
     events = Runs.list_events(run.id)
     {:noreply, assign_run(socket, run, events)}
