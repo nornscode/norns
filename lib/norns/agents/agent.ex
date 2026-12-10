@@ -11,6 +11,9 @@ defmodule Norns.Agents.Agent do
     field :model_config, :map, default: %{}
     field :tools_config, :map, default: %{}
     field :max_steps, :integer, default: 50
+    # Pins the agent's role in its constellation. nil: derived from the realm's
+    # agent graph, see Norns.Agents.Graph.
+    field :role, :string
     # Set when the agent is retired. The row stays: its runs are the log.
     field :archived_at, :utc_datetime_usec
 
@@ -23,9 +26,10 @@ defmodule Norns.Agents.Agent do
 
   def changeset(agent, attrs) do
     agent
-    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :tenant_id, :realm_id, :archived_at])
+    |> cast(attrs, [:name, :purpose, :status, :system_prompt, :model, :model_config, :tools_config, :max_steps, :role, :tenant_id, :realm_id, :archived_at])
     |> validate_required([:name, :status, :system_prompt, :tenant_id, :realm_id])
     |> validate_inclusion(:status, ["inactive", "idle", "running"])
+    |> validate_inclusion(:role, ["entry_point", "subagent"], message: "must be entry_point, subagent or null")
     |> unique_constraint([:tenant_id, :name])
     |> foreign_key_constraint(:tenant_id)
     |> foreign_key_constraint(:realm_id)

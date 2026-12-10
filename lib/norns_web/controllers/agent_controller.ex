@@ -2,13 +2,14 @@ defmodule NornsWeb.AgentController do
   use NornsWeb, :controller
 
   alias Norns.{Agents, Runs}
-  alias Norns.Agents.{Process, Registry}
+  alias Norns.Agents.{Graph, Process, Registry}
   alias NornsWeb.RealmScope
 
   def index(conn, _params) do
     tenant = conn.assigns.current_tenant
     agents = Agents.list_agents(tenant.id, RealmScope.realms(conn))
-    json(conn, %{data: Enum.map(agents, &NornsWeb.JSON.agent/1)})
+    roles = agents |> Graph.for_agents() |> Graph.roles()
+    json(conn, %{data: Enum.map(agents, &NornsWeb.JSON.agent(&1, roles[&1.id]))})
   end
 
   def create(conn, params) do
@@ -20,7 +21,7 @@ defmodule NornsWeb.AgentController do
 
         case Agents.create_agent(attrs) do
           {:ok, agent} ->
-            conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
+            conn |> put_status(201) |> json(%{data: agent_json(agent)})
 
           {:error, changeset} ->
             conn |> put_status(422) |> json(%{error: format_errors(changeset)})
@@ -33,7 +34,7 @@ defmodule NornsWeb.AgentController do
 
   def show(conn, %{"id" => id}) do
     with {:ok, agent} <- fetch_agent(conn, id) do
-      json(conn, %{data: NornsWeb.JSON.agent(agent)})
+      json(conn, %{data: agent_json(agent)})
     end
   end
 
@@ -44,7 +45,7 @@ defmodule NornsWeb.AgentController do
 
       case Agents.update_agent(agent, attrs) do
         {:ok, agent} ->
-          json(conn, %{data: NornsWeb.JSON.agent(agent)})
+          json(conn, %{data: agent_json(agent)})
 
         {:error, changeset} ->
           conn |> put_status(422) |> json(%{error: format_errors(changeset)})
@@ -116,6 +117,11 @@ defmodule NornsWeb.AgentController do
   # A gard id from another tenant or realm (or a typo) would create a run no
   # worker can ever serve — reject it as not-found rather than letting it
   # queue to timeout.
+  defp agent_json(agent) do
+    role = agent |> Graph.for_agent() |> Graph.roles() |> Map.get(agent.id)
+    NornsWeb.JSON.agent(agent, role)
+  end
+
   defp put_gard_opt(opts, _agent, nil), do: {:ok, opts}
 
   defp put_gard_opt(opts, agent, gard_id) do

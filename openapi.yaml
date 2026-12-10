@@ -923,6 +923,19 @@ components:
           type: integer
         name:
           type: string
+        realm_id:
+          type: integer
+        role:
+          type: string
+          enum: [entry_point, subagent]
+          description: >-
+            The agent's role in its realm's agent graph. A sub-agent is one
+            another agent's allowlist names, or that another agent has
+            launched; any other agent is an entry point. Pinned when the
+            agent sets `role` itself.
+        role_pinned:
+          type: boolean
+          description: Whether the agent's own `role` setting decided `role`.
         purpose:
           type: string
           nullable: true
@@ -972,6 +985,13 @@ components:
           type: string
         max_steps:
           type: integer
+        role:
+          type: string
+          enum: [entry_point, subagent]
+          nullable: true
+          description: >-
+            Pin the agent's role. Leave out or null to have it worked out from
+            the realm's agent graph.
         model_config:
           type: object
           properties:
