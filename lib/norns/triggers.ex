@@ -159,7 +159,7 @@ defmodule Norns.Triggers do
 
   defp start_run(trigger, message) do
     type = if trigger.kind == "event", do: "event", else: "schedule"
-    opts = [trigger_type: type]
+    opts = [trigger_type: type, origin: %{"kind" => type, "trigger_id" => trigger.id}]
 
     opts =
       if trigger.conversation_key,

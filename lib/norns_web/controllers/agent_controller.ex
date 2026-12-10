@@ -101,12 +101,19 @@ defmodule NornsWeb.AgentController do
     opts = if Map.get(params, "interject") == true, do: Keyword.put(opts, :interject, true), else: opts
 
     with {:ok, agent} <- fetch_agent(conn, agent_id),
-         {:ok, opts} <- put_gard_opt(opts, agent, Map.get(params, "gard_id")) do
-      case Registry.send_message(tenant.id, agent.id, content, opts) do
+         {:ok, opts} <- put_gard_opt(opts, agent, Map.get(params, "gard_id")),
+         {:ok, origin} <- origin(conn, agent, params) do
+      case Registry.send_message(tenant.id, agent.id, content, Keyword.put(opts, :origin, origin)) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
         {:error, :busy} -> conn |> put_status(409) |> json(%{error: "agent is busy"})
         {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
       end
+    else
+      {:error, :origin_run_not_found} ->
+        conn |> put_status(422) |> json(%{error: %{origin_run_id: ["is not a run of this agent's realm"]}})
+
+      other ->
+        other
     end
   end
 
@@ -120,6 +127,34 @@ defmodule NornsWeb.AgentController do
   defp agent_json(agent) do
     role = agent |> Graph.for_agent() |> Graph.roles() |> Map.get(agent.id)
     NornsWeb.JSON.agent(agent, role)
+  end
+
+  # Who started the run: the calling key, the caller's own label for where the
+  # message came from (`source`, e.g. "signal"), and, when a tool of another
+  # run made the call, that run. The run must be in the target's realm:
+  # launches can't cross realms, and neither can this.
+  defp origin(conn, agent, params) do
+    base = %{"kind" => "api", "api_key" => conn.assigns[:api_key_name]}
+
+    base =
+      case Map.get(params, "source") do
+        source when is_binary(source) and source != "" -> Map.put(base, "source", String.slice(source, 0, 64))
+        _ -> base
+      end
+
+    case Map.get(params, "origin_run_id") do
+      nil ->
+        {:ok, base}
+
+      run_id ->
+        case Runs.fetch_run(agent.tenant_id, run_id) do
+          {:ok, %{realm_id: realm_id, id: id}} when realm_id == agent.realm_id ->
+            {:ok, Map.merge(base, %{"kind" => "run", "run_id" => id})}
+
+          _ ->
+            {:error, :origin_run_not_found}
+        end
+    end
   end
 
   defp put_gard_opt(opts, _agent, nil), do: {:ok, opts}

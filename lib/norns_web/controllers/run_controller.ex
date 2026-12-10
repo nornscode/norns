@@ -58,7 +58,7 @@ defmodule NornsWeb.RunController do
           conn |> put_status(422) |> json(%{error: "run has no user_message to retry"})
 
         true ->
-          case Registry.send_message(tenant.id, run.agent_id, message) do
+          case Registry.send_message(tenant.id, run.agent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
             {:ok, run_id} ->
               conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
 

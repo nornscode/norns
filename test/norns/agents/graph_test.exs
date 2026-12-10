@@ -54,6 +54,23 @@ defmodule Norns.Agents.GraphTest do
     assert roles[ctx.helper.id] == "subagent"
   end
 
+  test "a run started by another run's tool is an edge, though not lineage", ctx do
+    {:ok, asking} = Runs.create_run(%{tenant_id: ctx.tenant.id, agent_id: ctx.roamer.id, trigger_type: "message"})
+
+    {:ok, _} =
+      Runs.create_run(%{
+        tenant_id: ctx.tenant.id,
+        agent_id: ctx.loner.id,
+        trigger_type: "message",
+        origin_run_id: asking.id,
+        origin: %{"kind" => "run", "run_id" => asking.id}
+      })
+
+    graph = Graph.for_realm(ctx.tenant.id, ctx.lead.realm_id)
+    assert %{allowed: false, launches: 1} = edge(graph, ctx.roamer, ctx.loner)
+    assert Graph.roles(graph)[ctx.loner.id] == "subagent"
+  end
+
   test "a pinned role wins over the derived one", ctx do
     {:ok, _} = Norns.Agents.update_agent(ctx.writer, %{role: "entry_point"})
     {:ok, _} = Norns.Agents.update_agent(ctx.loner, %{role: "subagent"})

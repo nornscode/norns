@@ -36,6 +36,8 @@ defmodule Norns.Agents.Process do
       launched by another run. Absent for user-initiated runs.
     * `:trigger_type` — what started the run: `"message"` (default) or
       `"schedule"` (cron trigger) or `"event"` (event trigger).
+    * `:origin` — what started the run, stored on it as `origin` (see
+      `Norns.Runs.Run`); its `"run_id"` also becomes `origin_run_id`.
     * `:gard_id` — bind this run to a gard: all tool dispatch goes only to
       workers in that gard. Per-run, not per-process.
     * `:interject` — when a run is already under way, take the message
@@ -54,7 +56,7 @@ defmodule Norns.Agents.Process do
   def send_message(pid, content, opts \\ []) when not is_nil(content) do
     lineage =
       opts
-      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject])
+      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin])
       |> Keyword.put_new(:depth, 0)
 
     GenServer.call(pid, {:send_message, content, lineage}, 10_000)
@@ -833,7 +835,8 @@ defmodule Norns.Agents.Process do
           conversation_key: conversation_key,
           parent_run_id: st.run && st.run.id,
           depth: child_depth,
-          gard_id: child_gard
+          gard_id: child_gard,
+          origin: %{"kind" => "launch", "run_id" => st.run && st.run.id}
         ]
 
         spawn_opts = if context, do: Keyword.put(spawn_opts, :context, context), else: spawn_opts
@@ -1700,7 +1703,9 @@ defmodule Norns.Agents.Process do
         status: "pending",
         parent_run_id: Keyword.get(opts, :parent_run_id),
         depth: Keyword.get(opts, :depth, 0),
-        gard_id: gard_id
+        gard_id: gard_id,
+        origin: Keyword.get(opts, :origin, %{}),
+        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"])
       })
 
     append(run, Events.run_started())

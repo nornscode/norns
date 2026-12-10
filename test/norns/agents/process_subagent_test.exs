@@ -262,6 +262,8 @@ defmodule Norns.Agents.ProcessSubagentTest do
       child_run = Runs.get_run!(payload["data"]["run_id"])
       assert child_run.depth == 1
       assert child_run.parent_run_id == AgentProcess.get_state(pid).run_id
+      assert child_run.origin_run_id == child_run.parent_run_id
+      assert child_run.origin == %{"kind" => "launch", "run_id" => child_run.parent_run_id}
     end
 
     test "a child run records its parent and depth", %{tenant: tenant, agent: agent} do

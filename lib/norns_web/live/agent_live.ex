@@ -309,7 +309,7 @@ defmodule NornsWeb.AgentLive do
     agent = socket.assigns.agent
     tenant = socket.assigns.tenant
 
-    case Registry.send_message(tenant.id, agent.id, content) do
+    case Registry.send_message(tenant.id, agent.id, content, origin: %{"kind" => "dashboard"}) do
       {:ok, run_id} ->
         events = [%{type: "message_sent", detail: "run ##{run_id}: #{String.slice(content, 0, 60)}"} | socket.assigns.events]
         {:noreply, assign(socket, message: "", events: events, state: %{status: :running, step: 0})}

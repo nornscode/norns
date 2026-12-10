@@ -9,9 +9,10 @@ defmodule Norns.Agents.Graph do
     * **allowed** edges — an agent whose `subagents` policy is an allowlist
       names the agents it may launch. Open-mode agents may launch anyone in
       the realm, which says nothing about intent, so they add no allowed edges.
-    * **observed** edges — runs launched by `launch_agent` record their
-      parent run, so every parent-agent → child-agent pair that has happened
-      is an edge, with a count.
+    * **observed** edges — a run records the run that started it
+      (`origin_run_id`: a `launch_agent` parent, or a run whose tool called
+      the API), so every pair of agents where that has happened is an edge,
+      with a count.
 
   An edge can be both. Launches can't cross realms, so a realm's graph is
   closed.
@@ -231,7 +232,9 @@ defmodule Norns.Agents.Graph do
     Repo.all(
       from c in Run,
         join: p in Run,
-        on: p.id == c.parent_run_id,
+        # origin_run_id covers launches and runs a tool started through the
+        # API; runs from before it was kept only have parent_run_id.
+        on: p.id == coalesce(c.origin_run_id, c.parent_run_id),
         where: c.tenant_id == ^tenant_id and c.realm_id in ^realm_ids,
         group_by: [p.agent_id, c.agent_id],
         select: {p.agent_id, c.agent_id, count(c.id)}

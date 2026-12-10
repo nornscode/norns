@@ -53,6 +53,8 @@ defmodule Norns.Runs.Fork do
           tenant_id: parent.tenant_id,
           conversation_id: conversation.id,
           trigger_type: "fork",
+          origin: %{"kind" => "fork", "run_id" => parent.id},
+          origin_run_id: parent.id,
           input: input,
           status: "running",
           gard_id: parent.gard_id

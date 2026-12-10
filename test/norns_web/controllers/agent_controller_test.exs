@@ -174,6 +174,51 @@ defmodule NornsWeb.AgentControllerTest do
       Norns.Agents.Registry.stop_agent(tenant.id, agent.id, "slack:C123")
     end
 
+    test "records who started the run: key, source and the run that asked", %{conn: conn, tenant: tenant} do
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"},
+        %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}
+      ])
+
+      manager = create_agent(tenant)
+      helper = create_agent(tenant)
+      {:ok, asking} = Norns.Runs.create_run(%{tenant_id: tenant.id, agent_id: manager.id, trigger_type: "message"})
+
+      %{"run_id" => first} =
+        conn |> post("/api/v1/agents/#{manager.id}/messages", %{"content" => "hi", "source" => "signal"}) |> json_response(202)
+
+      %{"run_id" => second} =
+        conn
+        |> post("/api/v1/agents/#{helper.id}/messages", %{"content" => "remind", "origin_run_id" => asking.id})
+        |> json_response(202)
+
+      assert %{origin: %{"kind" => "api", "api_key" => "legacy", "source" => "signal"}, origin_run_id: nil} =
+               Norns.Runs.get_run!(first)
+
+      assert %{origin: %{"kind" => "run", "run_id" => run_id}, origin_run_id: run_id} = Norns.Runs.get_run!(second)
+      assert run_id == asking.id
+
+      assert %{"data" => %{"origin" => %{"kind" => "run"}, "origin_run_id" => ^run_id}} =
+               conn |> get("/api/v1/runs/#{second}") |> json_response(200)
+
+      assert [asking.id, second] == Norns.Runs.list_origin_tree(tenant.id, asking.id) |> Enum.map(& &1.id)
+
+      Process.sleep(100)
+      Norns.Agents.Registry.stop_agent(tenant.id, manager.id)
+    end
+
+    test "refuses an origin run from another realm", %{conn: conn, tenant: tenant} do
+      {:ok, other} = Norns.Realms.create_realm(tenant.id, %{"name" => "Other"})
+      stranger = create_agent(tenant, %{realm_id: other.id})
+      {:ok, run} = Norns.Runs.create_run(%{tenant_id: tenant.id, agent_id: stranger.id, trigger_type: "message"})
+      agent = create_agent(tenant)
+
+      assert %{"error" => %{"origin_run_id" => _}} =
+               conn
+               |> post("/api/v1/agents/#{agent.id}/messages", %{"content" => "hi", "origin_run_id" => run.id})
+               |> json_response(422)
+    end
+
     test "returns 404 for unknown agent", %{conn: conn} do
       conn = post(conn, "/api/v1/agents/999999/messages", %{"content" => "hello"})
       assert %{"error" => "not found"} = json_response(conn, 404)

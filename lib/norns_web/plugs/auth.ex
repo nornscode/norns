@@ -33,6 +33,7 @@ defmodule NornsWeb.Plugs.Auth do
           conn
           |> assign(:current_tenant, tenant)
           |> assign(:realms, Norns.Tenants.realms_for(key))
+          |> assign(:api_key_name, key_name(key))
       end
     else
       _ ->
@@ -42,4 +43,8 @@ defmodule NornsWeb.Plugs.Auth do
         |> halt()
     end
   end
+
+  # Recorded on runs the key starts, so a run says which caller it came from.
+  defp key_name(%ApiKey{name: name}), do: name
+  defp key_name(_legacy), do: "legacy"
 end
