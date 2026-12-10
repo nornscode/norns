@@ -1,23 +1,23 @@
 defmodule Norns.Tools.CatalogTest do
   use Norns.DataCase, async: false
 
-  alias Norns.Agents.ToolPolicy
+  alias Norns.Subagents.ToolPolicy
   alias Norns.Tools.Catalog
   alias Norns.Tools.Tool
   alias Norns.Workers.WorkerRegistry
 
-  # Unique tenant ids per test keep the shared registry from cross-talking.
-  defp tenant_id, do: System.unique_integer([:positive]) + 200_000
+  # Unique account ids per test keep the shared registry from cross-talking.
+  defp account_id, do: System.unique_integer([:positive]) + 200_000
 
   defp tool_def(name), do: %{"name" => name, "description" => name, "input_schema" => %{}}
   defp tool(name), do: %Tool{name: name, description: name, input_schema: %{}}
   defp names(tools), do: Enum.map(tools, & &1.name)
 
   test "built-ins are always there and a worker cannot displace one" do
-    tid = tenant_id()
+    tid = account_id()
     :ok = WorkerRegistry.register_worker(tid, "w", self(), [tool_def("ask_human"), tool_def("search")])
 
-    tools = Catalog.for_tenant(tid)
+    tools = Catalog.for_account(tid)
 
     assert "search" in names(tools)
     # One entry per name, and the surviving ask_human is the orchestrator's.
@@ -28,18 +28,18 @@ defmodule Norns.Tools.CatalogTest do
   end
 
   test "gard-filtered, because a list is a promise that dispatch can reach the tool" do
-    tid = tenant_id()
+    tid = account_id()
     :ok = WorkerRegistry.register_worker(tid, "plain", self(), [tool_def("plain_tool")])
     :ok = WorkerRegistry.register_worker(tid, "garded", self(), [tool_def("gard_tool")], gard: 7)
     :ok = WorkerRegistry.register_worker(tid, "other", self(), [tool_def("other_tool")], gard: 8)
 
     # A no-gard run reaches no gard's tools.
-    assert "plain_tool" in names(Catalog.for_tenant(tid))
-    refute "gard_tool" in names(Catalog.for_tenant(tid))
+    assert "plain_tool" in names(Catalog.for_account(tid))
+    refute "gard_tool" in names(Catalog.for_account(tid))
 
     # A gard-bound run reaches its gard's tools and the no-gard workers'
-    # (the tenant-wide services), never another gard's.
-    in_gard = Catalog.for_tenant(tid, gard: 7)
+    # (the account-wide services), never another gard's.
+    in_gard = Catalog.for_account(tid, gard: 7)
     assert %{gard: 7} = Enum.find(in_gard, &(&1.name == "gard_tool"))
     assert %{gard: nil} = Enum.find(in_gard, &(&1.name == "plain_tool"))
     refute "other_tool" in names(in_gard)
@@ -50,11 +50,11 @@ defmodule Norns.Tools.CatalogTest do
   end
 
   test "the policy filters the agent's own and the worker's tools, never the built-ins" do
-    tid = tenant_id()
+    tid = account_id()
     :ok = WorkerRegistry.register_worker(tid, "w", self(), [tool_def("allowed"), tool_def("denied")])
     policy = %ToolPolicy{mode: :allowlist, allowed_tools: ["allowed", "mine"]}
 
-    tools = Catalog.for_tenant(tid, policy: policy, extra: [tool("mine"), tool("not_mine")])
+    tools = Catalog.for_account(tid, policy: policy, extra: [tool("mine"), tool("not_mine")])
     names = names(tools)
 
     assert "allowed" in names
@@ -70,11 +70,11 @@ defmodule Norns.Tools.CatalogTest do
   end
 
   test "builtins withholds built-ins, and a withheld name stays reserved" do
-    tid = tenant_id()
+    tid = account_id()
     :ok = WorkerRegistry.register_worker(tid, "w", self(), [tool_def("wait"), tool_def("search")])
     policy = %ToolPolicy{builtins: ["list_agents"]}
 
-    tools = Catalog.for_tenant(tid, policy: policy, extra: [tool("ask_human"), tool("mine")])
+    tools = Catalog.for_account(tid, policy: policy, extra: [tool("ask_human"), tool("mine")])
     names = names(tools)
 
     assert "list_agents" in names
@@ -89,21 +89,21 @@ defmodule Norns.Tools.CatalogTest do
   end
 
   test "an empty builtins list offers no built-ins at all" do
-    tid = tenant_id()
-    tools = Catalog.for_tenant(tid, policy: %ToolPolicy{builtins: []}, extra: [tool("mine")])
+    tid = account_id()
+    tools = Catalog.for_account(tid, policy: %ToolPolicy{builtins: []}, extra: [tool("mine")])
 
     assert names(tools) == ["mine"]
   end
 
   test "with no worker of its own, a tenant still has the built-ins and the agent's own" do
-    tid = tenant_id()
-    names = names(Catalog.for_tenant(tid, extra: [tool("mine")]))
+    tid = account_id()
+    names = names(Catalog.for_account(tid, extra: [tool("mine")]))
 
     assert "mine" in names
     assert "ask_human" in names
 
-    # No tool worker for this tenant, yet LLM dispatch is available: it falls
-    # back to :default-tenant workers and tool dispatch does not. The pair is
+    # No tool worker for this account, yet LLM dispatch is available: it falls
+    # back to :default-account workers and tool dispatch does not. The pair is
     # coherent, and a caller reading an empty tool list needs to know that.
     assert %{workers_connected: 0, llm_available: true} = Catalog.availability(tid)
   end

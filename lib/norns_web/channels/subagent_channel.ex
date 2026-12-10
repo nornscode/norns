@@ -1,0 +1,56 @@
+defmodule NornsWeb.SubagentChannel do
+  use NornsWeb, :channel
+
+  alias Norns.Subagents
+
+  @impl true
+  def join("agent:" <> subagent_id_str, _params, socket) do
+    agents = Map.get(socket.assigns, :agents, :all)
+
+    # The subagent must be this account's, and in the key's agents.
+    case Subagents.fetch_subagent(socket.assigns.account_id, subagent_id_str, agents) do
+      {:ok, subagent} -> {:ok, socket |> assign(:subagent_id, subagent.id) |> assign(:agent_id, subagent.agent_id)}
+      {:error, :not_found} -> {:error, %{reason: "not found"}}
+    end
+  end
+
+  @impl true
+  def handle_in("send_message", %{"content" => content} = params, socket) do
+    account_id = socket.assigns.account_id
+    subagent_id = socket.assigns.subagent_id
+
+    with {:ok, gard_id} <- validate_gard(account_id, socket.assigns[:agent_id], Map.get(params, "gard_id")),
+         {:ok, run_id} <-
+           Norns.Subagents.Registry.send_message(account_id, subagent_id, content,
+             gard_id: gard_id,
+             origin: %{"kind" => "api", "source" => "socket"}
+           ) do
+      {:reply, {:ok, %{run_id: run_id}}, socket}
+    else
+      {:error, :gard_not_found} -> {:reply, {:error, %{reason: "gard not found"}}, socket}
+      {:error, :busy} -> {:reply, {:error, %{reason: "agent is busy"}}, socket}
+      {:error, reason} -> {:reply, {:error, %{reason: inspect(reason)}}, socket}
+    end
+  end
+
+  # A gard id from another account or agent (or a typo) would create a run no
+  # worker can ever serve — reject it up front rather than letting it queue
+  # to timeout.
+  defp validate_gard(_account_id, _agent_id, nil), do: {:ok, nil}
+
+  defp validate_gard(account_id, agent_id, gard_id) do
+    case Norns.Gards.get_gard_for_agent(account_id, gard_id, agent_id) do
+      nil -> {:error, :gard_not_found}
+      gard -> {:ok, gard.id}
+    end
+  end
+
+  # Forward PubSub broadcasts from the subagent process to the WebSocket client
+  @impl true
+  def handle_info({event, payload}, socket) when is_atom(event) do
+    push(socket, Atom.to_string(event), payload)
+    {:noreply, socket}
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+end

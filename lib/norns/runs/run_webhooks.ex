@@ -1,13 +1,13 @@
 defmodule Norns.Runs.RunWebhooks do
   @moduledoc """
-  Run webhooks: tenant-scoped CRUD, and the delivery of run events to them.
+  Run webhooks: account-scoped CRUD, and the delivery of run events to them.
 
   Delivery is the wake (`Norns.Workers.Wake`) pointed the other way: a signed
   `POST` with a JSON body, `Content-Type: application/json`, `X-Norns-Event`
   naming the event, and `X-Norns-Signature` from
   `Norns.Workers.HttpSignature`. The body is
 
-      {"type": "run.waiting", "run_id": 42, "agent_id": 7, "conversation_id": 9,
+      {"type": "run.waiting", "run_id": 42, "subagent_id": 7, "conversation_id": 9,
        "trigger_type": "message", "status": "waiting",
        "question": "Proceed?", "tool_call_id": "toolu_..."}
 
@@ -17,8 +17,8 @@ defmodule Norns.Runs.RunWebhooks do
   failure or a 5xx is retried a few times with backoff, since a receiver that
   sleeps between events can look refused while it starts.
 
-  The orchestrator calls `notify/4` from the agent process's broadcast, so
-  the events here are exactly the moments the dashboard and the agent
+  The orchestrator calls `notify/4` from the subagent process's broadcast, so
+  the events here are exactly the moments the dashboard and the subagent
   channel see — no second source of truth about what a run is doing.
 
   Set `:norns, :run_webhook_req_options` to add Req options, which tests use
@@ -38,19 +38,19 @@ defmodule Norns.Runs.RunWebhooks do
   # ----------------------------------------------------------------- CRUD
 
   @doc """
-  The tenant's run webhooks that a realm scope may see. A webhook with no
-  realm hears every realm, so only an all-realm scope sees it.
+  The account's run webhooks that an agent scope may see. A webhook with no
+  agent hears every agent, so only an all-agent scope sees it.
   """
-  def list_run_webhooks(tenant_id, realms \\ :all) do
+  def list_run_webhooks(account_id, agents \\ :all) do
     Repo.all(
-      from(w in RunWebhook, where: w.tenant_id == ^tenant_id, order_by: w.id)
-      |> Norns.Realms.scope_query(realms)
+      from(w in RunWebhook, where: w.account_id == ^account_id, order_by: w.id)
+      |> Norns.Agents.scope_query(agents)
     )
   end
 
-  def get_run_webhook(tenant_id, id, realms \\ :all) do
-    with %RunWebhook{} = webhook <- Repo.get_by(RunWebhook, id: id, tenant_id: tenant_id),
-         true <- realms == :all or Norns.Realms.allowed?(realms, webhook.realm_id) do
+  def get_run_webhook(account_id, id, agents \\ :all) do
+    with %RunWebhook{} = webhook <- Repo.get_by(RunWebhook, id: id, account_id: account_id),
+         true <- agents == :all or Norns.Agents.allowed?(agents, webhook.agent_id) do
       webhook
     else
       _ -> nil
@@ -70,19 +70,19 @@ defmodule Norns.Runs.RunWebhooks do
   end
 
   @doc """
-  Enabled webhooks of a tenant subscribed to `event` for a run in
-  `realm_id`: the realm's own, and those with no realm, which hear all.
+  Enabled webhooks of an account subscribed to `event` for a run in
+  `agent_id`: the agent's own, and those with no agent, which hear all.
   """
-  def subscribed(tenant_id, event, realm_id \\ nil) do
+  def subscribed(account_id, event, agent_id \\ nil) do
     query =
       from w in RunWebhook,
-        where: w.tenant_id == ^tenant_id and w.enabled == true and ^event in w.events,
+        where: w.account_id == ^account_id and w.enabled == true and ^event in w.events,
         order_by: w.id
 
     query =
-      if realm_id,
-        do: where(query, [w], is_nil(w.realm_id) or w.realm_id == ^realm_id),
-        else: where(query, [w], is_nil(w.realm_id))
+      if agent_id,
+        do: where(query, [w], is_nil(w.agent_id) or w.agent_id == ^agent_id),
+        else: where(query, [w], is_nil(w.agent_id))
 
     Repo.all(query)
   end
@@ -90,13 +90,13 @@ defmodule Norns.Runs.RunWebhooks do
   # ------------------------------------------------------------- delivery
 
   @doc """
-  Called by the agent process on every broadcast. Turns the three broadcasts
+  Called by the subagent process on every broadcast. Turns the three broadcasts
   that are run state changes into deliveries and ignores the rest. `run` is
   the run struct as of the broadcast; `payload` is the broadcast payload.
   """
-  def notify(_tenant_id, nil, _event, _payload), do: :ok
+  def notify(_account_id, nil, _event, _payload), do: :ok
 
-  def notify(tenant_id, run, event, payload) do
+  def notify(account_id, run, event, payload) do
     case event_type(event) do
       nil ->
         :ok
@@ -104,7 +104,7 @@ defmodule Norns.Runs.RunWebhooks do
       type ->
         # One query per state change. State changes are rare next to tool
         # calls, and a cache would need invalidating from the API.
-        case subscribed(tenant_id, type, Map.get(run, :realm_id)) do
+        case subscribed(account_id, type, Map.get(run, :agent_id)) do
           [] -> :ok
           webhooks -> deliver_all_async(webhooks, type, body(type, run, payload))
         end
@@ -120,7 +120,7 @@ defmodule Norns.Runs.RunWebhooks do
     base = %{
       type: type,
       run_id: run.id,
-      agent_id: run.agent_id,
+      subagent_id: run.subagent_id,
       conversation_id: run.conversation_id,
       trigger_type: run.trigger_type,
       status: status(type)
@@ -197,7 +197,7 @@ defmodule Norns.Runs.RunWebhooks do
 
   @doc "A sample event for checking a receiver end to end."
   def test_body do
-    %{type: "run.test", run_id: nil, agent_id: nil, conversation_id: nil, trigger_type: nil, status: "test"}
+    %{type: "run.test", run_id: nil, subagent_id: nil, conversation_id: nil, trigger_type: nil, status: "test"}
   end
 
   defp retry?(_request, %Req.TransportError{reason: :timeout}), do: false

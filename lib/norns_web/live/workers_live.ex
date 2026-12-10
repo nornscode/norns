@@ -1,11 +1,11 @@
 defmodule NornsWeb.WorkersLive do
   @moduledoc """
-  Every worker holding a connection to this node for the current tenant.
+  Every worker holding a connection to this node for the current account.
 
   This is the liveness half of the deployment picture. A container can be
   "running" and still absent here — crash-looping, or unable to reach Norns.
   The list is read from `WorkerRegistry` on every refresh, so it is the same
-  answer `GET /api/v1/workers` gives.
+  answer `GET /api/v2/workers` gives.
   """
 
   use NornsWeb, :live_view
@@ -18,13 +18,13 @@ defmodule NornsWeb.WorkersLive do
   def mount(_params, session, socket) do
     socket = assign(socket, page_title: "Workers")
 
-    case load_tenant(session) do
-      {:ok, tenant} ->
+    case load_account(session) do
+      {:ok, account} ->
         if connected?(socket), do: :timer.send_interval(@refresh_ms, :refresh)
-        {:ok, assign(socket, tenant: tenant, current_tenant: tenant) |> load_workers()}
+        {:ok, assign(socket, account: account, current_account: account) |> load_workers()}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, workers: [], asleep: [], realm_names: %{})}
+        {:ok, assign(socket, account: nil, current_account: nil, workers: [], asleep: [], agent_names: %{})}
     end
   end
 
@@ -38,9 +38,9 @@ defmodule NornsWeb.WorkersLive do
     {:noreply, load_workers(socket)}
   end
 
-  defp load_workers(%{assigns: %{tenant: tenant}} = socket) do
+  defp load_workers(%{assigns: %{account: account}} = socket) do
     workers =
-      tenant.id
+      account.id
       |> WorkerRegistry.connected_workers()
       |> Enum.sort_by(& &1.worker_id)
 
@@ -48,20 +48,20 @@ defmodule NornsWeb.WorkersLive do
     # already in `workers` with its `serverless` badge; listing it twice
     # would suggest two of it.
     asleep =
-      tenant.id
+      account.id
       |> WorkerRegistry.serverless_workers()
       |> Enum.reject(& &1.awake)
       |> Enum.sort_by(& &1.worker_id)
 
-    realm_names = tenant.id |> Norns.Realms.list_realms() |> Map.new(&{&1.id, &1.slug})
+    agent_names = account.id |> Norns.Agents.list_agents() |> Map.new(&{&1.id, &1.slug})
 
-    assign(socket, workers: workers, asleep: asleep, realm_names: realm_names)
+    assign(socket, workers: workers, asleep: asleep, agent_names: agent_names)
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <%= if @tenant == nil do %>
+    <%= if @account == nil do %>
       <div class="mt-20 text-center text-gray-500">
         <p class="text-lg mb-2">Not authenticated</p>
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
@@ -94,7 +94,7 @@ defmodule NornsWeb.WorkersLive do
                 <%= if worker.gard do %>
                   <.link navigate="/gards" class="text-xs text-blue-700 dark:text-blue-500 hover:underline">gard <%= worker.gard %></.link>
                 <% end %>
-                <NornsWeb.RealmBadges.realm_badges realms={worker.realms} names={@realm_names} />
+                <NornsWeb.AgentBadges.agent_badges agents={worker.agents} names={@agent_names} />
                 <span class="text-xs text-gray-500 ml-auto">
                   connected <.local_time id={"worker-#{worker.worker_id}-at"} at={worker.connected_at} format="time" />
                 </span>
@@ -123,7 +123,7 @@ defmodule NornsWeb.WorkersLive do
                   <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
                 <% end %>
                 <span class="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400">serverless</span>
-                <NornsWeb.RealmBadges.realm_badges realms={worker.realms} names={@realm_names} />
+                <NornsWeb.AgentBadges.agent_badges agents={worker.agents} names={@agent_names} />
                 <span class="text-xs text-gray-500 ml-auto">
                   <%= if worker.last_woken_at do %>
                     last woken <.local_time id={"asleep-#{worker.worker_id}-at"} at={worker.last_woken_at} format="time" />
@@ -157,11 +157,11 @@ defmodule NornsWeb.WorkersLive do
     """
   end
 
-  defp load_tenant(%{"tenant_id" => tenant_id}) do
-    {:ok, Norns.Tenants.get_tenant!(tenant_id)}
+  defp load_account(%{"account_id" => account_id}) do
+    {:ok, Norns.Accounts.get_account!(account_id)}
   rescue
     _ -> :error
   end
 
-  defp load_tenant(_), do: :error
+  defp load_account(_), do: :error
 end

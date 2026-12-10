@@ -4,7 +4,7 @@ defmodule NornsWeb.WorkerController do
   alias Norns.Workers.WorkerRegistry
 
   @doc """
-  Workers currently holding a connection for this tenant.
+  Workers currently holding a connection for this account.
 
   The liveness half of the deployment picture: an operator (or provisioner)
   can see that a container is running, but only this endpoint says whether
@@ -12,7 +12,7 @@ defmodule NornsWeb.WorkerController do
   "running" in Docker and absent here is crash-looping or can't connect.
   """
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
-    json(conn, %{data: WorkerRegistry.connected_workers(tenant.id)})
+    account = conn.assigns.current_account
+    json(conn, %{data: WorkerRegistry.connected_workers(account.id)})
   end
 end

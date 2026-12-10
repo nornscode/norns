@@ -1,15 +1,15 @@
 defmodule Norns.Runtime.ReplayConformanceTest do
   use Norns.DataCase, async: false
 
-  alias Norns.Agents.Process, as: AgentProcess
-  alias Norns.Agents.Replay
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.Subagents.Replay
   alias Norns.TestWorker.LLM
   alias Norns.Runs
   alias Norns.TestWorker.Tool
 
   setup do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
+    account = create_account()
+    subagent = create_subagent(account)
     {:ok, side_effects} = Agent.start_link(fn -> [] end)
 
     tool = %Tool{
@@ -33,15 +33,15 @@ defmodule Norns.Runtime.ReplayConformanceTest do
       end
     }
 
-    %{tenant: tenant, agent: agent, side_effects: side_effects, tool: tool}
+    %{account: account, subagent: subagent, side_effects: side_effects, tool: tool}
   end
 
-  test "rebuild_state detects pending tool calls and sets resume_tools action", %{tenant: tenant, agent: agent, tool: tool} do
+  test "rebuild_state detects pending tool calls and sets resume_tools action", %{account: account, subagent: subagent, tool: tool} do
     # Simulate: tool_call logged but no tool_result — crash before result arrived
     {:ok, run} =
       Runs.create_run(%{
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+        subagent_id: subagent.id,
+        account_id: account.id,
         trigger_type: "message",
         input: %{"user_message" => "do work"},
         status: "running"
@@ -71,10 +71,10 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     # NO tool_result — crash happened here
 
     base_state = %{
-      agent_id: agent.id,
-      tenant_id: tenant.id,
-      agent: agent,
-      agent_def: Norns.Agents.AgentDef.from_agent(agent, tools: [tool]),
+      subagent_id: subagent.id,
+      account_id: account.id,
+      subagent: subagent,
+      subagent_def: Norns.Subagents.SubagentDef.from_subagent(subagent, tools: [tool]),
       conversation: nil,
       messages: [],
       step: 0,
@@ -97,13 +97,13 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     assert length(rebuilt.messages) == 2  # user + assistant
   end
 
-  test "resumes from crash after tool result persisted without re-executing", %{tenant: tenant, agent: agent, side_effects: side_effects, tool: tool} do
-    # Simulate: agent dispatched tool, result came back and was persisted,
+  test "resumes from crash after tool result persisted without re-executing", %{account: account, subagent: subagent, side_effects: side_effects, tool: tool} do
+    # Simulate: subagent dispatched tool, result came back and was persisted,
     # then crashed before the next LLM call. On resume, tool should NOT re-execute.
     {:ok, run} =
       Runs.create_run(%{
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+        subagent_id: subagent.id,
+        account_id: account.id,
         trigger_type: "message",
         input: %{"user_message" => "do work"},
         status: "running"
@@ -147,12 +147,12 @@ defmodule Norns.Runtime.ReplayConformanceTest do
       %{content: [%{"type" => "text", "text" => "finished"}], stop_reason: "end_turn"}
     ])
 
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
 
     {:ok, resumed_pid} =
-      AgentProcess.start_link(
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+      SubagentProcess.start_link(
+        subagent_id: subagent.id,
+        account_id: account.id,
         tools: [tool],
         resume_run_id: run.id
       )
@@ -176,7 +176,7 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     assert Enum.count(events, &(&1.event_type == "tool_result")) == 1
   end
 
-  test "reconstructs equivalent state when crashing before checkpoint write", %{tenant: tenant, agent: agent, tool: tool} do
+  test "reconstructs equivalent state when crashing before checkpoint write", %{account: account, subagent: subagent, tool: tool} do
     Process.flag(:trap_exit, true)
 
     LLM.set_responses([
@@ -187,29 +187,29 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     ])
 
     {:ok, pid} =
-      AgentProcess.start_link(
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+      SubagentProcess.start_link(
+        subagent_id: subagent.id,
+        account_id: account.id,
         tools: [tool],
         test_pid: self()
       )
 
     ref = Process.monitor(pid)
-    AgentProcess.send_message(pid, "checkpoint")
+    SubagentProcess.send_message(pid, "checkpoint")
 
     assert_receive {:runtime_hook, hook, _payload}, 1_000
     send(pid, {:runtime_hook_reply, hook, :crash})
     assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 1_000
 
-    [run] = Runs.list_runs(agent.id)
+    [run] = Runs.list_runs(subagent.id)
     events = Runs.list_events(run.id)
     refute Enum.any?(events, &(&1.event_type == "checkpoint_saved"))
 
     base_state = %{
-      agent_id: agent.id,
-      tenant_id: tenant.id,
-      agent: agent,
-      agent_def: Norns.Agents.AgentDef.from_agent(agent, tools: [tool]),
+      subagent_id: subagent.id,
+      account_id: account.id,
+      subagent: subagent,
+      subagent_def: Norns.Subagents.SubagentDef.from_subagent(subagent, tools: [tool]),
       conversation: nil,
       tools: [tool],
       messages: [],
@@ -236,11 +236,11 @@ defmodule Norns.Runtime.ReplayConformanceTest do
            end)
   end
 
-  test "resume from checkpoint plus trailing events keeps event sequence consistent", %{tenant: tenant, agent: agent} do
+  test "resume from checkpoint plus trailing events keeps event sequence consistent", %{account: account, subagent: subagent} do
     {:ok, run} =
       Runs.create_run(%{
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+        subagent_id: subagent.id,
+        account_id: account.id,
         trigger_type: "message",
         input: %{"user_message" => "hello"},
         status: "running"
@@ -267,10 +267,10 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     })
 
     base_state = %{
-      agent_id: agent.id,
-      tenant_id: tenant.id,
-      agent: agent,
-      agent_def: Norns.Agents.AgentDef.from_agent(agent),
+      subagent_id: subagent.id,
+      account_id: account.id,
+      subagent: subagent,
+      subagent_def: Norns.Subagents.SubagentDef.from_subagent(subagent),
       conversation: nil,
       messages: [],
       step: 0,
@@ -292,11 +292,11 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     assert List.last(rebuilt.messages).content == "new"
   end
 
-  test "rebuild skips duplicate side effects and resumes deterministically", %{tenant: tenant, agent: agent} do
+  test "rebuild skips duplicate side effects and resumes deterministically", %{account: account, subagent: subagent} do
     {:ok, run} =
       Runs.create_run(%{
-        agent_id: agent.id,
-        tenant_id: tenant.id,
+        subagent_id: subagent.id,
+        account_id: account.id,
         trigger_type: "message",
         input: %{"user_message" => "hello"},
         status: "running"
@@ -339,10 +339,10 @@ defmodule Norns.Runtime.ReplayConformanceTest do
     })
 
     base_state = %{
-      agent_id: agent.id,
-      tenant_id: tenant.id,
-      agent: agent,
-      agent_def: Norns.Agents.AgentDef.from_agent(agent),
+      subagent_id: subagent.id,
+      account_id: account.id,
+      subagent: subagent,
+      subagent_def: Norns.Subagents.SubagentDef.from_subagent(subagent),
       conversation: nil,
       messages: [],
       step: 0,

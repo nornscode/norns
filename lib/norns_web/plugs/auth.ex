@@ -2,12 +2,12 @@ defmodule NornsWeb.Plugs.Auth do
   @moduledoc """
   Bearer token auth for the REST API.
 
-  Assigns `current_tenant` and `realms`, the realm scope the key carries
-  (`Norns.Realms`): `:all` for a legacy tenant key or an api key over all
-  realms, a list of realm ids for an api key over some. Controllers narrow
-  every read and write to `realms`.
+  Assigns `current_account` and `agents`, the agent scope the key carries
+  (`Norns.Agents`): `:all` for a legacy account key or an api key over all
+  agents, a list of agent ids for an api key over some. Controllers narrow
+  every read and write to `agents`.
 
-  A worker key (`Norns.Tenants.ApiKey`, kind `worker`) is recognised and
+  A worker key (`Norns.Accounts.ApiKey`, kind `worker`) is recognised and
   refused: its one job is the worker socket, and every REST route answers
   403 so that a key read out of a gard's process environment is worth
   nothing here.
@@ -15,13 +15,13 @@ defmodule NornsWeb.Plugs.Auth do
 
   import Plug.Conn
 
-  alias Norns.Tenants.ApiKey
+  alias Norns.Accounts.ApiKey
 
   def init(opts), do: opts
 
   def call(conn, _opts) do
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
-         {:ok, tenant, key} <- Norns.Tenants.authenticate(token) do
+         {:ok, account, key} <- Norns.Accounts.authenticate(token) do
       case key do
         %ApiKey{scope: %{"kind" => "worker"}} ->
           conn
@@ -31,8 +31,8 @@ defmodule NornsWeb.Plugs.Auth do
 
         _ ->
           conn
-          |> assign(:current_tenant, tenant)
-          |> assign(:realms, Norns.Tenants.realms_for(key))
+          |> assign(:current_account, account)
+          |> assign(:agents, Norns.Accounts.agents_for(key))
           |> assign(:api_key_name, key_name(key))
       end
     else

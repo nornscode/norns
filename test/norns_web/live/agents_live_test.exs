@@ -3,49 +3,44 @@ defmodule NornsWeb.AgentsLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Norns.Realms
+  alias Norns.{Agents, Accounts}
 
   setup %{conn: conn} do
-    tenant = create_tenant()
-    conn = Plug.Test.init_test_session(conn, %{tenant_id: tenant.id})
-
-    lead =
-      create_agent(tenant, %{name: "lead", model_config: %{"subagents" => %{"mode" => "allowlist", "allowed_agents" => ["scout", "scribe"]}}})
-
-    scout = create_agent(tenant, %{name: "scout"})
-    scribe = create_agent(tenant, %{name: "scribe"})
-    %{conn: conn, tenant: tenant, lead: lead, scout: scout, scribe: scribe}
+    account = create_account()
+    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    %{conn: conn, account: account}
   end
 
-  defp listed?(view, agent), do: has_element?(view, ~s(a[href="/agents/#{agent.id}"]), agent.name)
+  test "the home page lists agents with their entry points, and creates one", %{conn: conn, account: account} do
+    create_subagent(account, %{name: "front-door"})
 
-  test "lists entry points by default and includes sub-agents on request", ctx do
-    {:ok, view, html} = live(ctx.conn, "/")
+    {:ok, view, html} = live(conn, "/")
+    assert html =~ "default"
+    assert html =~ "entry: front-door"
+    assert has_element?(view, ~s(a[href="/agents/default"]))
 
-    assert listed?(view, ctx.lead)
-    refute listed?(view, ctx.scout)
-    assert html =~ "+2 sub-agents"
-    assert html =~ "2 sub-agents hidden"
-
-    view |> element("#filter-all") |> render_click()
-    assert_patch(view, "/?subagents=1")
-
-    assert listed?(view, ctx.scout)
-    assert listed?(view, ctx.scribe)
-    assert render(view) =~ "&larr; lead" or render(view) =~ "← lead"
-
-    view |> element("#filter-entry-points") |> render_click()
-    refute listed?(view, ctx.scout)
+    view |> form("form[phx-submit=create_agent]", %{name: "GoodHype"}) |> render_submit()
+    assert Agents.get_agent_by_slug(account.id, "goodhype")
+    assert has_element?(view, ~s(a[href="/agents/goodhype"]))
   end
 
-  test "filters by realm", ctx do
-    {:ok, other} = Realms.create_realm(ctx.tenant.id, %{"name" => "Other"})
-    stranger = create_agent(ctx.tenant, %{name: "stranger", realm_id: other.id})
+  test "the keys page mints a key for some agents, shown once, and revokes it", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "GoodHype"})
 
-    {:ok, view, _html} = live(ctx.conn, "/?realm=other&subagents=1")
+    {:ok, view, _html} = live(conn, "/keys")
 
-    assert listed?(view, stranger)
-    refute listed?(view, ctx.lead)
-    refute listed?(view, ctx.scout)
+    html =
+      view
+      |> form("form[phx-submit=create_key]", %{name: "gh-prod", access: "some", agent_ids: [to_string(agent.id)]})
+      |> render_submit()
+
+    [key] = Accounts.list_api_keys(account.id)
+    assert key.scope == %{"kind" => "api", "agents" => [agent.id]}
+    assert html =~ key.token
+    assert html =~ "agents: goodhype"
+
+    view |> element("button[phx-click=revoke_key][phx-value-name=gh-prod]") |> render_click()
+    assert Accounts.list_api_keys(account.id) == []
+    refute render(view) =~ key.token
   end
 end

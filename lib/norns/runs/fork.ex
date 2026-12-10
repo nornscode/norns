@@ -11,32 +11,32 @@ defmodule Norns.Runs.Fork do
 
   A fork is a task-mode run in a fresh conversation, never appended to
   the parent's, and stays on the parent's gard, where the working tree
-  is. `system_prompt` and `model` overrides create a variant agent (the
+  is. `system_prompt` and `model` overrides create a variant subagent (the
   def with the overrides applied) and fork onto it: the process re-reads
   its def every step, so an override has nowhere else to live, and one
-  agent per variant keeps prompt experiments legible.
+  subagent per variant keeps prompt experiments legible.
 
   Core copies content here and never reads it.
   """
 
-  alias Norns.{Agents, Conversations, Runs}
-  alias Norns.Agents.Registry
-  alias Norns.Agents.Replay
+  alias Norns.{Subagents, Conversations, Runs}
+  alias Norns.Subagents.Registry
+  alias Norns.Subagents.Replay
   alias Norns.Runs.Run
   alias Norns.Runtime.{Content, Events}
 
   @type opts :: [step: non_neg_integer(), message: term(), system_prompt: String.t() | nil, model: String.t() | nil]
 
-  @spec fork(Run.t(), opts()) :: {:ok, %{run: Run.t(), agent: Agents.Agent.t()}} | {:error, {:invalid, String.t()} | term()}
+  @spec fork(Run.t(), opts()) :: {:ok, %{run: Run.t(), subagent: Subagents.Subagent.t()}} | {:error, {:invalid, String.t()} | term()}
   def fork(%Run{} = parent, opts) do
     with {:ok, step} <- parse_step(Keyword.get(opts, :step), parent),
          {:ok, message} <- parse_message(Keyword.get(opts, :message)),
-         {:ok, agent} <- agent_for(parent, opts) do
+         {:ok, subagent} <- subagent_for(parent, opts) do
       history = Replay.history_at(parent, step)
       messages = history.messages |> drop_unanswered(history.pending_tools?) |> append_message(message)
 
       key = "fork_#{parent.id}_#{System.unique_integer([:positive])}"
-      {:ok, conversation} = Conversations.find_or_create_conversation(agent.id, parent.tenant_id, key)
+      {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, parent.account_id, key)
 
       {:ok, conversation} =
         Conversations.update_conversation(conversation, %{
@@ -49,8 +49,8 @@ defmodule Norns.Runs.Fork do
 
       {:ok, run} =
         Runs.create_run(%{
-          agent_id: agent.id,
-          tenant_id: parent.tenant_id,
+          subagent_id: subagent.id,
+          account_id: parent.account_id,
           conversation_id: conversation.id,
           trigger_type: "fork",
           origin: %{"kind" => "fork", "run_id" => parent.id},
@@ -68,8 +68,8 @@ defmodule Norns.Runs.Fork do
 
       {:ok, _} = Runs.append_event(run, unwrap!(Events.checkpoint_saved(checkpoint)))
 
-      case Registry.resume_agent(run.id, agent.id, parent.tenant_id, conversation_key: key) do
-        {:ok, _pid} -> {:ok, %{run: Runs.get_run!(run.id), agent: agent}}
+      case Registry.resume_subagent(run.id, subagent.id, parent.account_id, conversation_key: key) do
+        {:ok, _pid} -> {:ok, %{run: Runs.get_run!(run.id), subagent: subagent}}
         {:error, reason} -> {:error, reason}
       end
     end
@@ -127,16 +127,16 @@ defmodule Norns.Runs.Fork do
   defp append_message(messages, nil), do: messages
   defp append_message(messages, message), do: messages ++ [%{role: "user", content: message}]
 
-  defp agent_for(parent, opts) do
-    base = Agents.get_agent!(parent.agent_id)
+  defp subagent_for(parent, opts) do
+    base = Subagents.get_subagent!(parent.subagent_id)
     overrides = Enum.reject([system_prompt: opts[:system_prompt], model: opts[:model]], fn {_k, v} -> v in [nil, ""] end)
 
     if overrides == [] do
       {:ok, base}
     else
-      Agents.create_agent(%{
-        tenant_id: base.tenant_id,
-        realm_id: base.realm_id,
+      Subagents.create_subagent(%{
+        account_id: base.account_id,
+        agent_id: base.agent_id,
         name: "#{base.name}-fork-#{System.unique_integer([:positive])}",
         purpose: base.purpose,
         status: "idle",

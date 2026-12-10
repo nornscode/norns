@@ -54,17 +54,17 @@ defmodule Norns.Tools.Health do
   end
 
   @doc """
-  One row per tool name for `tenant_id`, busiest first. Options: `:realms`
-  (a realm scope, default `:all`), `:since` (a `DateTime`, default 7 days
-  ago), `:agent_id`.
+  One row per tool name for `account_id`, busiest first. Options: `:agents`
+  (an agent scope, default `:all`), `:since` (a `DateTime`, default 7 days
+  ago), `:subagent_id`.
   """
-  def summary(tenant_id, opts \\ []) do
+  def summary(account_id, opts \\ []) do
     since = Keyword.get_lazy(opts, :since, fn -> DateTime.add(DateTime.utc_now(), -7, :day) end)
 
     CallStat
-    |> where([s], s.tenant_id == ^tenant_id and s.inserted_at >= ^since)
-    |> Norns.Realms.scope_query(Keyword.get(opts, :realms, :all))
-    |> maybe_agent(Keyword.get(opts, :agent_id))
+    |> where([s], s.account_id == ^account_id and s.inserted_at >= ^since)
+    |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
+    |> maybe_subagent(Keyword.get(opts, :subagent_id))
     |> group_by([s], s.name)
     |> select([s], %{
       name: s.name,
@@ -92,8 +92,8 @@ defmodule Norns.Tools.Health do
     |> Enum.map(&normalize/1)
   end
 
-  defp maybe_agent(query, nil), do: query
-  defp maybe_agent(query, agent_id), do: where(query, [s], s.agent_id == ^agent_id)
+  defp maybe_subagent(query, nil), do: query
+  defp maybe_subagent(query, subagent_id), do: where(query, [s], s.subagent_id == ^subagent_id)
 
   defp normalize(row) do
     failures = row.errors + row.timeouts

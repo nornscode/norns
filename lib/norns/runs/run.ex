@@ -15,17 +15,17 @@ defmodule Norns.Runs.Run do
     # How the run started: %{"kind" => ..., "run_id" | "trigger_id" | "hook_id"
     # | "api_key" | "source" => ...}. Empty for runs from before it was kept.
     field :origin, :map, default: %{}
-    # The realm definition version the agent was on when the run started.
+    # The agent definition version the subagent was on when the run started.
     field :definition_version, :integer
 
-    belongs_to :tenant, Norns.Tenants.Tenant
-    belongs_to :agent, Norns.Agents.Agent
-    # Always the agent's realm, copied in on insert so that a realm's runs
+    belongs_to :account, Norns.Accounts.Account
+    belongs_to :subagent, Norns.Subagents.Subagent
+    # Always the subagent's agent, copied in on insert so that an agent's runs
     # are one indexed query rather than a join.
-    belongs_to :realm, Norns.Realms.Realm
+    belongs_to :agent, Norns.Agents.Agent
     belongs_to :conversation, Norns.Conversations.Conversation
     belongs_to :parent_run, Norns.Runs.Run, foreign_key: :parent_run_id
-    # The run that caused this one: a launch_agent parent, or a run whose tool
+    # The run that caused this one: a launch_subagent parent, or a run whose tool
     # started it through the API. Not lineage; see `origin`.
     belongs_to :origin_run, Norns.Runs.Run, foreign_key: :origin_run_id
     belongs_to :gard, Norns.Gards.Gard
@@ -36,26 +36,26 @@ defmodule Norns.Runs.Run do
 
   def changeset(run, attrs) do
     run
-    |> cast(attrs, [:tenant_id, :agent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin])
-    |> validate_required([:tenant_id, :agent_id, :status, :trigger_type])
-    |> put_realm_from_agent()
+    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin])
+    |> validate_required([:account_id, :subagent_id, :status, :trigger_type])
+    |> put_agent_from_subagent()
     |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed"])
     |> validate_number(:depth, greater_than_or_equal_to: 0)
-    |> foreign_key_constraint(:agent_id)
+    |> foreign_key_constraint(:subagent_id)
     |> foreign_key_constraint(:gard_id)
     |> foreign_key_constraint(:parent_run_id)
     |> foreign_key_constraint(:origin_run_id)
     |> foreign_key_constraint(:conversation_id)
-    |> foreign_key_constraint(:tenant_id)
+    |> foreign_key_constraint(:account_id)
   end
 
-  defp put_realm_from_agent(changeset) do
-    with nil <- get_field(changeset, :realm_id),
-         agent_id when not is_nil(agent_id) <- get_field(changeset, :agent_id),
-         {realm_id, version} when not is_nil(realm_id) <-
-           Norns.Repo.one(from(a in Norns.Agents.Agent, where: a.id == ^agent_id, select: {a.realm_id, a.definition_version})) do
+  defp put_agent_from_subagent(changeset) do
+    with nil <- get_field(changeset, :agent_id),
+         subagent_id when not is_nil(subagent_id) <- get_field(changeset, :subagent_id),
+         {agent_id, version} when not is_nil(agent_id) <-
+           Norns.Repo.one(from(a in Norns.Subagents.Subagent, where: a.id == ^subagent_id, select: {a.agent_id, a.definition_version})) do
       changeset
-      |> put_change(:realm_id, realm_id)
+      |> put_change(:agent_id, agent_id)
       |> put_change(:definition_version, version)
     else
       _ -> changeset

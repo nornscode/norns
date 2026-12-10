@@ -1,7 +1,7 @@
 defmodule Norns.Hooks.Hook do
   @moduledoc """
-  An inbound webhook: `POST /api/v1/hooks/:token` starts a run on the mapped
-  agent. Pure ingress — this is the messages endpoint with per-hook token
+  An inbound webhook: `POST /api/v2/hooks/:token` starts a run on the mapped
+  subagent. Pure ingress — this is the messages endpoint with per-hook token
   auth, so services that speak HTTP (Twilio, Mailgun, GitHub, Stripe) become
   configuration instead of connector code.
 
@@ -32,8 +32,8 @@ defmodule Norns.Hooks.Hook do
     field :signing_secret, :string
     field :enabled, :boolean, default: true
 
-    belongs_to :tenant, Norns.Tenants.Tenant
-    belongs_to :agent, Norns.Agents.Agent
+    belongs_to :account, Norns.Accounts.Account
+    belongs_to :subagent, Norns.Subagents.Subagent
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -43,8 +43,8 @@ defmodule Norns.Hooks.Hook do
   def changeset(hook, attrs) do
     hook
     |> cast(attrs, [
-      :tenant_id,
-      :agent_id,
+      :account_id,
+      :subagent_id,
       :name,
       :message_path,
       :conversation_key_path,
@@ -52,13 +52,13 @@ defmodule Norns.Hooks.Hook do
       :signing_secret,
       :enabled
     ])
-    |> validate_required([:tenant_id, :agent_id, :name])
+    |> validate_required([:account_id, :subagent_id, :name])
     |> validate_inclusion(:signature_type, @signature_types)
     |> validate_secret_present()
     |> put_token()
-    |> unique_constraint([:tenant_id, :name])
+    |> unique_constraint([:account_id, :name])
     |> unique_constraint(:token)
-    |> foreign_key_constraint(:agent_id)
+    |> foreign_key_constraint(:subagent_id)
   end
 
   defp validate_secret_present(changeset) do

@@ -7,17 +7,17 @@ defmodule Norns.Conversations do
   alias Norns.Repo
 
   @doc """
-  Every conversation of a tenant, newest first, each with its agent and its
+  Every conversation of an account, newest first, each with its subagent and its
   latest run. This is the session list a client shows: one row per
-  conversation across every agent and gard.
+  conversation across every subagent and gard.
 
-  Conversations of archived agents are left out — retiring an agent is how
+  Conversations of archived subagents are left out — retiring a subagent is how
   you clear its sessions from the sidebar. They remain reachable by id.
 
   Archived sessions are left out too, unless `archived: true`, which lists
   only those: the drawer you go to when you want one back.
 
-  Sub-agent conversations are listed, because a client drawing a session tree
+  Sub-subagent conversations are listed, because a client drawing a session tree
   needs them: a child parked on a question is what makes its parent session
   "needs you". They are recognisable by key (every child conversation key
   starts with `subagent`) and by the embedded run's `parent_run_id`.
@@ -26,21 +26,21 @@ defmodule Norns.Conversations do
   `parent_run_id`; one a person has also messaged directly stays in, and so
   does one with no runs yet.
   """
-  def list_sessions(tenant_id, opts \\ []) do
+  def list_sessions(account_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 100)
     archived? = Keyword.get(opts, :archived, false)
     subagents? = Keyword.get(opts, :subagents, true)
 
     conversations =
       from(c in Conversation, as: :conversation)
-      |> join(:inner, [c], a in Norns.Agents.Agent, on: a.id == c.agent_id)
-      |> where([c, a], c.tenant_id == ^tenant_id and is_nil(a.archived_at))
-      |> realm_filter(Keyword.get(opts, :realms, :all))
+      |> join(:inner, [c], a in Norns.Subagents.Subagent, on: a.id == c.subagent_id)
+      |> where([c, a], c.account_id == ^account_id and is_nil(a.archived_at))
+      |> agent_filter(Keyword.get(opts, :agents, :all))
       |> archived_filter(archived?)
       |> subagent_filter(subagents?)
       |> order_by([c], desc: c.updated_at)
       |> limit(^limit)
-      |> preload(:agent)
+      |> preload(:subagent)
       |> Repo.all()
 
     with_latest_runs(conversations)
@@ -76,7 +76,7 @@ defmodule Norns.Conversations do
   Refuses while its latest run is in flight unless `force: true`. Archiving
   a session someone is waiting on is almost always a mistake.
   """
-  def archive(tenant_id, id, opts \\ []), do: set_archived(tenant_id, id, DateTime.utc_now(), opts)
+  def archive(account_id, id, opts \\ []), do: set_archived(account_id, id, DateTime.utc_now(), opts)
 
   @doc """
   Name a session, or clear the name it was given.
@@ -85,11 +85,11 @@ defmodule Norns.Conversations do
   sometimes a poor one. The name lives here so it is the same name in every
   window on every machine. Blank clears it and the guess comes back.
   """
-  def rename(tenant_id, id, title) do
+  def rename(account_id, id, title) do
     title = if is_binary(title), do: String.trim(title), else: nil
     title = if title in [nil, ""], do: nil, else: String.slice(title, 0, 200)
 
-    query = from c in Conversation, where: c.id == ^id and c.tenant_id == ^tenant_id
+    query = from c in Conversation, where: c.id == ^id and c.account_id == ^account_id
 
     case Repo.update_all(query, set: [title: title, updated_at: DateTime.utc_now()]) do
       {1, _} -> :ok
@@ -100,18 +100,18 @@ defmodule Norns.Conversations do
   end
 
   @doc "Take a session back out of the archive. See `archive/3`."
-  def restore(tenant_id, id), do: set_archived(tenant_id, id, nil, force: true)
+  def restore(account_id, id), do: set_archived(account_id, id, nil, force: true)
 
-  defp set_archived(tenant_id, id, at, opts) do
+  defp set_archived(account_id, id, at, opts) do
     force = Keyword.get(opts, :force, false)
 
-    with %Conversation{} = conversation <- Repo.get_by(Conversation, id: id, tenant_id: tenant_id),
+    with %Conversation{} = conversation <- Repo.get_by(Conversation, id: id, account_id: account_id),
          false <- not force and has_active_run?(id) do
       {1, _} = Repo.update_all(from(c in Conversation, where: c.id == ^id), set: [archived_at: at])
 
       # An archived session should not keep a process alive. Nothing is in
       # flight to lose: either no run is active, or the caller forced it.
-      if at, do: Norns.Agents.Registry.stop_agent(tenant_id, conversation.agent_id, conversation.key)
+      if at, do: Norns.Subagents.Registry.stop_subagent(account_id, conversation.subagent_id, conversation.key)
 
       :ok
     else
@@ -130,33 +130,33 @@ defmodule Norns.Conversations do
   end
 
   @doc """
-  Whether conversation `id` is the tenant's and its agent is in the realm
-  scope `realms`.
+  Whether conversation `id` is the account's and its subagent is in the agent
+  scope `agents`.
   """
-  def in_scope?(tenant_id, id, realms) do
+  def in_scope?(account_id, id, agents) do
     query =
       from c in Conversation,
-        join: a in Norns.Agents.Agent,
-        on: a.id == c.agent_id,
-        where: c.id == ^id and c.tenant_id == ^tenant_id,
-        select: a.realm_id
+        join: a in Norns.Subagents.Subagent,
+        on: a.id == c.subagent_id,
+        where: c.id == ^id and c.account_id == ^account_id,
+        select: a.agent_id
 
     case Repo.one(query) do
       nil -> false
-      realm_id -> Norns.Realms.allowed?(realms, realm_id)
+      agent_id -> Norns.Agents.allowed?(agents, agent_id)
     end
   rescue
     Ecto.Query.CastError -> false
   end
 
-  defp realm_filter(query, :all), do: query
-  defp realm_filter(query, ids) when is_list(ids), do: where(query, [c, a], a.realm_id in ^ids)
+  defp agent_filter(query, :all), do: query
+  defp agent_filter(query, ids) when is_list(ids), do: where(query, [c, a], a.agent_id in ^ids)
 
-  @doc "One conversation of a tenant with its agent and latest run, or nil."
-  def get_session(tenant_id, id) do
-    case Repo.get_by(Conversation, id: id, tenant_id: tenant_id) do
+  @doc "One conversation of an account with its subagent and latest run, or nil."
+  def get_session(account_id, id) do
+    case Repo.get_by(Conversation, id: id, account_id: account_id) do
       nil -> nil
-      conversation -> conversation |> Repo.preload(:agent) |> List.wrap() |> with_latest_runs() |> hd()
+      conversation -> conversation |> Repo.preload(:subagent) |> List.wrap() |> with_latest_runs() |> hd()
     end
   end
 
@@ -192,9 +192,9 @@ defmodule Norns.Conversations do
     Enum.map(conversations, fn c -> %{conversation: c, run: Map.get(latest, c.id)} end)
   end
 
-  def list_conversations(agent_id) do
+  def list_conversations(subagent_id) do
     Conversation
-    |> where([c], c.agent_id == ^agent_id)
+    |> where([c], c.subagent_id == ^subagent_id)
     |> order_by([c], desc: c.updated_at)
     |> Repo.all()
   end
@@ -202,15 +202,15 @@ defmodule Norns.Conversations do
   def get_conversation(id), do: Repo.get(Conversation, id)
   def get_conversation!(id), do: Repo.get!(Conversation, id)
 
-  def get_conversation_by_agent_key(agent_id, key) do
+  def get_conversation_by_subagent_key(subagent_id, key) do
     Conversation
-    |> where([c], c.agent_id == ^agent_id and c.key == ^key)
+    |> where([c], c.subagent_id == ^subagent_id and c.key == ^key)
     |> Repo.one()
   end
 
-  def get_conversation_by_agent_key!(agent_id, key) do
+  def get_conversation_by_subagent_key!(subagent_id, key) do
     Conversation
-    |> where([c], c.agent_id == ^agent_id and c.key == ^key)
+    |> where([c], c.subagent_id == ^subagent_id and c.key == ^key)
     |> Repo.one!()
   end
 
@@ -234,8 +234,8 @@ defmodule Norns.Conversations do
     Repo.delete(conversation)
   end
 
-  def find_or_create_conversation(agent_id, tenant_id, key, attrs \\ %{}) do
-    case get_conversation_by_agent_key(agent_id, key) do
+  def find_or_create_conversation(subagent_id, account_id, key, attrs \\ %{}) do
+    case get_conversation_by_subagent_key(subagent_id, key) do
       %Conversation{} = conversation ->
         {:ok, conversation}
 
@@ -243,8 +243,8 @@ defmodule Norns.Conversations do
         attrs =
           attrs
           |> Map.new()
-          |> Map.put(:agent_id, agent_id)
-          |> Map.put(:tenant_id, tenant_id)
+          |> Map.put(:subagent_id, subagent_id)
+          |> Map.put(:account_id, account_id)
           |> Map.put(:key, key)
 
         create_conversation(attrs)

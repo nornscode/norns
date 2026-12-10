@@ -25,26 +25,26 @@ defmodule Norns.DataCase do
     :ok
   end
 
-  @doc "Create a default tenant for tests."
-  def create_tenant(attrs \\ %{}) do
-    {:ok, tenant} =
-      Norns.Tenants.create_tenant(
+  @doc "Create a default account for tests."
+  def create_account(attrs \\ %{}) do
+    {:ok, account} =
+      Norns.Accounts.create_account(
         Map.merge(
-          %{name: "Test Tenant", slug: "test-#{System.unique_integer([:positive])}", api_keys: %{"norns" => "test-key"}},
+          %{name: "Test Tenant", slug: "test-#{System.unique_integer([:positive])}"},
           attrs
         )
       )
 
-    tenant
+    account
   end
 
-  @doc "Create a test agent."
-  def create_agent(tenant, attrs \\ %{}) do
-    {:ok, agent} =
-      Norns.Agents.create_agent(
+  @doc "Create a test subagent."
+  def create_subagent(account, attrs \\ %{}) do
+    {:ok, subagent} =
+      Norns.Subagents.create_subagent(
         Map.merge(
           %{
-            tenant_id: tenant.id,
+            account_id: account.id,
             name: "test-agent-#{System.unique_integer([:positive])}",
             system_prompt: "You are a test agent.",
             status: "idle"
@@ -53,6 +53,6 @@ defmodule Norns.DataCase do
         )
       )
 
-    agent
+    subagent
   end
 end

@@ -3,7 +3,7 @@ defmodule Norns.Workers.WorkerRegistryRoundRobinTest do
 
   alias Norns.Workers.WorkerRegistry
 
-  @tenant 7_100
+  @account 7_100
   @tools [%{"name" => "search", "description" => "Search", "input_schema" => %{}}]
 
   # A stand-in channel: forwards every push to the test process tagged with
@@ -23,10 +23,10 @@ defmodule Norns.Workers.WorkerRegistryRoundRobinTest do
 
   defp register(names, opts \\ []) do
     for name <- names do
-      :ok = WorkerRegistry.register_worker(@tenant, name, channel(name), @tools, opts)
+      :ok = WorkerRegistry.register_worker(@account, name, channel(name), @tools, opts)
     end
 
-    on_exit(fn -> Enum.each(names, &WorkerRegistry.unregister_worker(@tenant, &1)) end)
+    on_exit(fn -> Enum.each(names, &WorkerRegistry.unregister_worker(@account, &1)) end)
   end
 
   defp collect(tag, n) do
@@ -40,7 +40,7 @@ defmodule Norns.Workers.WorkerRegistryRoundRobinTest do
     register(["rr-a", "rr-b", "rr-c"])
 
     for i <- 1..6 do
-      {:ok, _} = WorkerRegistry.dispatch_task(@tenant, "search", %{"i" => i}, from_pid: self())
+      {:ok, _} = WorkerRegistry.dispatch_task(@account, "search", %{"i" => i}, from_pid: self())
     end
 
     assert collect(:push_tool_task, 6) |> Enum.frequencies() ==
@@ -51,7 +51,7 @@ defmodule Norns.Workers.WorkerRegistryRoundRobinTest do
     register(["llm-a", "llm-b"], capabilities: [:llm])
 
     for _ <- 1..4 do
-      {:ok, _, _} = WorkerRegistry.dispatch_llm_task(@tenant, %{messages: []}, from_pid: self())
+      {:ok, _, _} = WorkerRegistry.dispatch_llm_task(@account, %{messages: []}, from_pid: self())
     end
 
     assert collect(:llm_task, 4) |> Enum.frequencies() == %{"llm-a" => 2, "llm-b" => 2}
@@ -59,12 +59,12 @@ defmodule Norns.Workers.WorkerRegistryRoundRobinTest do
 
   test "a draining worker drops out of the rotation" do
     register(["dr-a", "dr-b"])
-    WorkerRegistry.drain_worker(@tenant, "dr-a")
+    WorkerRegistry.drain_worker(@account, "dr-a")
     # drain is a cast; a call behind it guarantees it has been applied
-    _ = WorkerRegistry.connected_workers(@tenant)
+    _ = WorkerRegistry.connected_workers(@account)
 
     for i <- 1..3 do
-      {:ok, _} = WorkerRegistry.dispatch_task(@tenant, "search", %{"i" => i}, from_pid: self())
+      {:ok, _} = WorkerRegistry.dispatch_task(@account, "search", %{"i" => i}, from_pid: self())
     end
 
     assert collect(:push_tool_task, 3) |> Enum.uniq() == ["dr-b"]

@@ -1,6 +1,6 @@
 defmodule NornsWeb.HookIngestController do
   @moduledoc """
-  The public webhook ingress: `POST /api/v1/hooks/:token`.
+  The public webhook ingress: `POST /api/v2/hooks/:token`.
 
   The token in the URL is the credential. Status codes are chosen for
   provider retry semantics: 202 on success, 409 when the mapped conversation

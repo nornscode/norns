@@ -5,23 +5,23 @@ defmodule NornsWeb.HookControllerTest do
   alias Norns.TestWorker.LLM
 
   setup %{conn: conn} do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
-    conn = authenticated_conn(conn, tenant)
-    %{conn: conn, tenant: tenant, agent: agent}
+    account = create_account()
+    subagent = create_subagent(account)
+    conn = authenticated_conn(conn, account)
+    %{conn: conn, account: account, subagent: subagent}
   end
 
-  defp create_hook(conn, agent, attrs \\ %{}) do
+  defp create_hook(conn, subagent, attrs \\ %{}) do
     params =
       Map.merge(
-        %{"agent_id" => agent.id, "name" => "hook-#{System.unique_integer([:positive])}"},
+        %{"subagent_id" => subagent.id, "name" => "hook-#{System.unique_integer([:positive])}"},
         attrs
       )
 
-    json_response(post(conn, "/api/v1/hooks", params), 201)["data"]
+    json_response(post(conn, "/api/v2/hooks", params), 201)["data"]
   end
 
-  defp await_completion(_agent_id) do
+  defp await_completion(_subagent_id) do
     receive do
       {:completed, _} -> :ok
       {:error, _} -> :ok
@@ -31,19 +31,19 @@ defmodule NornsWeb.HookControllerTest do
   end
 
   describe "management CRUD" do
-    test "creates a hook with a server-generated token", %{conn: conn, agent: agent} do
-      data = create_hook(conn, agent)
+    test "creates a hook with a server-generated token", %{conn: conn, subagent: subagent} do
+      data = create_hook(conn, subagent)
 
       assert String.length(data["token"]) == 43
-      assert data["path"] == "/api/v1/hooks/#{data["token"]}"
+      assert data["path"] == "/api/v2/hooks/#{data["token"]}"
       assert data["signature_type"] == "none"
       assert data["enabled"] == true
     end
 
-    test "a signature type requires a secret", %{conn: conn, agent: agent} do
+    test "a signature type requires a secret", %{conn: conn, subagent: subagent} do
       conn =
-        post(conn, "/api/v1/hooks", %{
-          "agent_id" => agent.id,
+        post(conn, "/api/v2/hooks", %{
+          "subagent_id" => subagent.id,
           "name" => "gh",
           "signature_type" => "github"
         })
@@ -52,58 +52,58 @@ defmodule NornsWeb.HookControllerTest do
     end
 
     test "rejects another tenant's agent", %{conn: conn} do
-      other_agent = create_agent(create_tenant())
+      other_subagent = create_subagent(create_account())
 
-      conn = post(conn, "/api/v1/hooks", %{"agent_id" => other_agent.id, "name" => "theirs"})
-      assert %{"error" => %{"agent_id" => _}} = json_response(conn, 422)
+      conn = post(conn, "/api/v2/hooks", %{"subagent_id" => other_subagent.id, "name" => "theirs"})
+      assert %{"error" => %{"subagent_id" => _}} = json_response(conn, 422)
       assert Norns.Repo.aggregate(Norns.Hooks.Hook, :count) == 0
     end
 
-    test "a client-supplied token is ignored", %{conn: conn, agent: agent} do
-      data = create_hook(conn, agent, %{"token" => "attacker-chosen"})
+    test "a client-supplied token is ignored", %{conn: conn, subagent: subagent} do
+      data = create_hook(conn, subagent, %{"token" => "attacker-chosen"})
       refute data["token"] == "attacker-chosen"
     end
 
-    test "list and show are tenant-scoped", %{conn: conn, agent: agent} do
-      created = create_hook(conn, agent)
+    test "list and show are tenant-scoped", %{conn: conn, subagent: subagent} do
+      created = create_hook(conn, subagent)
 
-      other = create_tenant()
-      other_agent = create_agent(other)
-      {:ok, theirs} = Hooks.create_hook(%{tenant_id: other.id, agent_id: other_agent.id, name: "theirs"})
+      other = create_account()
+      other_subagent = create_subagent(other)
+      {:ok, theirs} = Hooks.create_hook(%{account_id: other.id, subagent_id: other_subagent.id, name: "theirs"})
 
-      assert %{"data" => [%{"id" => id}]} = json_response(get(conn, "/api/v1/hooks"), 200)
+      assert %{"data" => [%{"id" => id}]} = json_response(get(conn, "/api/v2/hooks"), 200)
       assert id == created["id"]
-      assert json_response(get(conn, "/api/v1/hooks/#{theirs.id}"), 404)
+      assert json_response(get(conn, "/api/v2/hooks/#{theirs.id}"), 404)
     end
 
-    test "update can disable; delete removes", %{conn: conn, agent: agent} do
-      %{"id" => id} = create_hook(conn, agent)
+    test "update can disable; delete removes", %{conn: conn, subagent: subagent} do
+      %{"id" => id} = create_hook(conn, subagent)
 
       assert %{"data" => %{"enabled" => false}} =
-               json_response(patch(conn, "/api/v1/hooks/#{id}", %{"enabled" => false}), 200)
+               json_response(patch(conn, "/api/v2/hooks/#{id}", %{"enabled" => false}), 200)
 
-      assert response(delete(conn, "/api/v1/hooks/#{id}"), 204)
-      assert json_response(get(conn, "/api/v1/hooks/#{id}"), 404)
+      assert response(delete(conn, "/api/v2/hooks/#{id}"), 204)
+      assert json_response(get(conn, "/api/v2/hooks/#{id}"), 404)
     end
   end
 
   describe "ingest" do
-    test "a delivery starts a webhook-triggered run; payload is the message", %{conn: conn, agent: agent} do
-      %{"token" => token} = create_hook(conn, agent)
+    test "a delivery starts a webhook-triggered run; payload is the message", %{conn: conn, subagent: subagent} do
+      %{"token" => token} = create_hook(conn, subagent)
 
       LLM.set_responses([
         %{content: [%{"type" => "text", "text" => "handled"}], stop_reason: "end_turn"}
       ])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
 
       # No auth header — ingest is public, the token is the credential.
       conn =
         Phoenix.ConnTest.build_conn()
-        |> post("/api/v1/hooks/#{token}", %{"event" => "invoice.paid", "amount" => 42})
+        |> post("/api/v2/hooks/#{token}", %{"event" => "invoice.paid", "amount" => 42})
 
       assert %{"status" => "accepted", "run_id" => run_id} = json_response(conn, 202)
-      await_completion(agent.id)
+      await_completion(subagent.id)
 
       run = Runs.get_run!(run_id)
       assert run.trigger_type == "webhook"
@@ -111,9 +111,9 @@ defmodule NornsWeb.HookControllerTest do
       assert run.input["user_message"] =~ "42"
     end
 
-    test "message_path extracts a field; conversation_key_path keys history", %{conn: conn, agent: agent} do
+    test "message_path extracts a field; conversation_key_path keys history", %{conn: conn, subagent: subagent} do
       %{"token" => token} =
-        create_hook(conn, agent, %{
+        create_hook(conn, subagent, %{
           "message_path" => "Body",
           "conversation_key_path" => "From"
         })
@@ -123,21 +123,21 @@ defmodule NornsWeb.HookControllerTest do
         %{content: [%{"type" => "text", "text" => "two"}], stop_reason: "end_turn"}
       ])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
 
-      post(Phoenix.ConnTest.build_conn(), "/api/v1/hooks/#{token}", %{
+      post(Phoenix.ConnTest.build_conn(), "/api/v2/hooks/#{token}", %{
         "From" => "+15551234567",
         "Body" => "first text"
       })
 
-      await_completion(agent.id)
+      await_completion(subagent.id)
 
-      post(Phoenix.ConnTest.build_conn(), "/api/v1/hooks/#{token}", %{
+      post(Phoenix.ConnTest.build_conn(), "/api/v2/hooks/#{token}", %{
         "From" => "+15551234567",
         "Body" => "second text"
       })
 
-      await_completion(agent.id)
+      await_completion(subagent.id)
 
       # Same sender → same conversation → the second call sees history.
       [first, second] = LLM.calls()
@@ -146,28 +146,28 @@ defmodule NornsWeb.HookControllerTest do
       assert %{"content" => "first text"} = hd(first.messages)
     end
 
-    test "unknown and disabled tokens read identically", %{conn: conn, agent: agent} do
-      %{"id" => id, "token" => token} = create_hook(conn, agent)
-      patch(conn, "/api/v1/hooks/#{id}", %{"enabled" => false})
+    test "unknown and disabled tokens read identically", %{conn: conn, subagent: subagent} do
+      %{"id" => id, "token" => token} = create_hook(conn, subagent)
+      patch(conn, "/api/v2/hooks/#{id}", %{"enabled" => false})
 
-      unknown = post(Phoenix.ConnTest.build_conn(), "/api/v1/hooks/nope", %{"a" => 1})
-      disabled = post(Phoenix.ConnTest.build_conn(), "/api/v1/hooks/#{token}", %{"a" => 1})
+      unknown = post(Phoenix.ConnTest.build_conn(), "/api/v2/hooks/nope", %{"a" => 1})
+      disabled = post(Phoenix.ConnTest.build_conn(), "/api/v2/hooks/#{token}", %{"a" => 1})
 
       assert json_response(unknown, 404) == json_response(disabled, 404)
     end
 
-    test "a signed hook rejects bad and missing signatures, accepts valid ones", %{conn: conn, agent: agent} do
+    test "a signed hook rejects bad and missing signatures, accepts valid ones", %{conn: conn, subagent: subagent} do
       secret = "gh_secret"
 
       %{"token" => token} =
-        create_hook(conn, agent, %{"signature_type" => "github", "signing_secret" => secret})
+        create_hook(conn, subagent, %{"signature_type" => "github", "signing_secret" => secret})
 
       body = Jason.encode!(%{"action" => "opened"})
 
       unsigned =
         Phoenix.ConnTest.build_conn()
         |> put_req_header("content-type", "application/json")
-        |> post("/api/v1/hooks/#{token}", body)
+        |> post("/api/v2/hooks/#{token}", body)
 
       assert json_response(unsigned, 401)["error"] == "missing_signature"
 
@@ -175,7 +175,7 @@ defmodule NornsWeb.HookControllerTest do
         Phoenix.ConnTest.build_conn()
         |> put_req_header("content-type", "application/json")
         |> put_req_header("x-hub-signature-256", "sha256=" <> String.duplicate("0", 64))
-        |> post("/api/v1/hooks/#{token}", body)
+        |> post("/api/v2/hooks/#{token}", body)
 
       assert json_response(forged, 401)["error"] == "invalid_signature"
 
@@ -183,7 +183,7 @@ defmodule NornsWeb.HookControllerTest do
         %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}
       ])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
 
       mac = :hmac |> :crypto.mac(:sha256, secret, body) |> Base.encode16(case: :lower)
 
@@ -191,16 +191,16 @@ defmodule NornsWeb.HookControllerTest do
         Phoenix.ConnTest.build_conn()
         |> put_req_header("content-type", "application/json")
         |> put_req_header("x-hub-signature-256", "sha256=" <> mac)
-        |> post("/api/v1/hooks/#{token}", body)
+        |> post("/api/v2/hooks/#{token}", body)
 
       assert %{"run_id" => _} = json_response(signed, 202)
-      await_completion(agent.id)
+      await_completion(subagent.id)
     end
 
-    test "ingest does not require tenant auth but management does", %{agent: agent, conn: conn} do
-      %{"token" => _token} = create_hook(conn, agent)
+    test "ingest does not require tenant auth but management does", %{subagent: subagent, conn: conn} do
+      %{"token" => _token} = create_hook(conn, subagent)
 
-      unauthed = get(Phoenix.ConnTest.build_conn(), "/api/v1/hooks")
+      unauthed = get(Phoenix.ConnTest.build_conn(), "/api/v2/hooks")
       assert unauthed.status in [401, 403]
     end
   end

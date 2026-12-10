@@ -7,7 +7,7 @@ defmodule NornsWeb.ConnCase do
     quote do
       import Plug.Conn
       import Phoenix.ConnTest
-      import Norns.DataCase, only: [create_tenant: 0, create_tenant: 1, create_agent: 1, create_agent: 2]
+      import Norns.DataCase, only: [create_account: 0, create_account: 1, create_subagent: 1, create_subagent: 2]
       import NornsWeb.ConnCase
 
       @endpoint NornsWeb.Endpoint
@@ -25,10 +25,14 @@ defmodule NornsWeb.ConnCase do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 
-  @doc "Build an authenticated connection for a tenant."
-  def authenticated_conn(conn, tenant) do
-    # Use the first api key value from the tenant
-    token = tenant.api_keys |> Map.values() |> List.first()
+  @doc "Build an authenticated connection for an account."
+  def authenticated_conn(conn, account) do
+    # The account's full-power "test" key, made on first use.
+    token =
+      case Norns.Repo.get_by(Norns.Accounts.ApiKey, account_id: account.id, name: "test") do
+        %{token: token} -> token
+        nil -> Norns.Accounts.create_admin_key(account.id, "test") |> elem(1) |> Map.fetch!(:token)
+      end
 
     conn
     |> Plug.Conn.put_req_header("authorization", "Bearer #{token}")

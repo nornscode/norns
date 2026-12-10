@@ -8,7 +8,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
 
   alias Norns.Workers.WorkerRegistry
 
-  @tenant 9_001
+  @account 9_001
   @task %{
     model: "m",
     messages: [%{role: "user", content: "hi"}, %{role: "assistant", content: "yo"}],
@@ -19,7 +19,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
 
   setup do
     on_exit(fn ->
-      for id <- ["caching", "plain", "other"], do: WorkerRegistry.unregister_worker(@tenant, id)
+      for id <- ["caching", "plain", "other"], do: WorkerRegistry.unregister_worker(@account, id)
     end)
 
     :ok
@@ -27,13 +27,13 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
 
   test "a caching worker gets the delta when it is the connection the delta was built for" do
     :ok =
-      WorkerRegistry.register_worker(@tenant, "caching", self(), [],
+      WorkerRegistry.register_worker(@account, "caching", self(), [],
         capabilities: [:llm],
         features: [:message_cache]
       )
 
     {:ok, task_id, %{worker: pid, caches?: true}} =
-      WorkerRegistry.dispatch_llm_task(@tenant, @task, from_pid: self(), delta: {self(), @delta})
+      WorkerRegistry.dispatch_llm_task(@account, @task, from_pid: self(), delta: {self(), @delta})
 
     assert pid == self()
     assert_receive {:llm_task, %{task_id: ^task_id, messages_delta: @delta} = task}
@@ -42,7 +42,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
 
   test "the full list goes out when the delta was built for another connection" do
     :ok =
-      WorkerRegistry.register_worker(@tenant, "caching", self(), [],
+      WorkerRegistry.register_worker(@account, "caching", self(), [],
         capabilities: [:llm],
         features: [:message_cache]
       )
@@ -50,7 +50,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
     other = spawn(fn -> :ok end)
 
     {:ok, task_id, %{caches?: true}} =
-      WorkerRegistry.dispatch_llm_task(@tenant, @task, from_pid: self(), delta: {other, @delta})
+      WorkerRegistry.dispatch_llm_task(@account, @task, from_pid: self(), delta: {other, @delta})
 
     assert_receive {:llm_task, %{task_id: ^task_id, messages: [_, _]} = task}
     refute Map.has_key?(task, :messages_delta)
@@ -58,7 +58,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
 
   test "a run stays on the worker holding its history instead of rotating away" do
     :ok =
-      WorkerRegistry.register_worker(@tenant, "caching", self(), [],
+      WorkerRegistry.register_worker(@account, "caching", self(), [],
         capabilities: [:llm],
         features: [:message_cache]
       )
@@ -66,7 +66,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
     other = spawn(fn -> Process.sleep(:infinity) end)
 
     :ok =
-      WorkerRegistry.register_worker(@tenant, "other", other, [],
+      WorkerRegistry.register_worker(@account, "other", other, [],
         capabilities: [:llm],
         features: [:message_cache]
       )
@@ -75,7 +75,7 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
     # alone would send some of them to the other worker as full lists.
     for _ <- 1..3 do
       {:ok, task_id, %{worker: pid}} =
-        WorkerRegistry.dispatch_llm_task(@tenant, @task, from_pid: self(), delta: {self(), @delta})
+        WorkerRegistry.dispatch_llm_task(@account, @task, from_pid: self(), delta: {self(), @delta})
 
       assert pid == self()
       assert_receive {:llm_task, %{task_id: ^task_id, messages_delta: @delta}}
@@ -85,10 +85,10 @@ defmodule Norns.Workers.WorkerRegistryDeltaTest do
   end
 
   test "a worker without the feature gets the full list and is reported as not caching" do
-    :ok = WorkerRegistry.register_worker(@tenant, "plain", self(), [], capabilities: [:llm])
+    :ok = WorkerRegistry.register_worker(@account, "plain", self(), [], capabilities: [:llm])
 
     {:ok, task_id, %{worker: pid, caches?: false}} =
-      WorkerRegistry.dispatch_llm_task(@tenant, @task, from_pid: self(), delta: {self(), @delta})
+      WorkerRegistry.dispatch_llm_task(@account, @task, from_pid: self(), delta: {self(), @delta})
 
     assert pid == self()
     assert_receive {:llm_task, %{task_id: ^task_id, messages: [_, _]} = task}

@@ -3,14 +3,14 @@ defmodule NornsWeb.RunWebhookControllerTest do
 
   setup %{conn: conn} do
     Norns.RunWebhookStub.install()
-    tenant = create_tenant()
-    conn = authenticated_conn(conn, tenant)
-    %{conn: conn, tenant: tenant}
+    account = create_account()
+    conn = authenticated_conn(conn, account)
+    %{conn: conn, account: account}
   end
 
   defp create(conn, attrs \\ %{}) do
     params = Map.merge(%{"url" => "https://channel.example.com/norns/events"}, attrs)
-    json_response(post(conn, "/api/v1/run_webhooks", params), 201)["data"]
+    json_response(post(conn, "/api/v2/run_webhooks", params), 201)["data"]
   end
 
   test "create returns the secret once; later reads omit it", %{conn: conn} do
@@ -19,10 +19,10 @@ defmodule NornsWeb.RunWebhookControllerTest do
     assert data["events"] == ["run.waiting", "run.completed", "run.failed"]
     assert data["enabled"] == true
 
-    shown = json_response(get(conn, "/api/v1/run_webhooks/#{data["id"]}"), 200)["data"]
+    shown = json_response(get(conn, "/api/v2/run_webhooks/#{data["id"]}"), 200)["data"]
     refute Map.has_key?(shown, "secret")
 
-    [listed] = json_response(get(conn, "/api/v1/run_webhooks"), 200)["data"]
+    [listed] = json_response(get(conn, "/api/v2/run_webhooks"), 200)["data"]
     assert listed["id"] == data["id"]
     refute Map.has_key?(listed, "secret")
   end
@@ -34,11 +34,11 @@ defmodule NornsWeb.RunWebhookControllerTest do
 
   test "validates the URL and events", %{conn: conn} do
     assert %{"error" => %{"url" => _}} =
-             json_response(post(conn, "/api/v1/run_webhooks", %{"url" => "ftp://x"}), 422)
+             json_response(post(conn, "/api/v2/run_webhooks", %{"url" => "ftp://x"}), 422)
 
     assert %{"error" => %{"events" => _}} =
              json_response(
-               post(conn, "/api/v1/run_webhooks", %{"url" => "https://x.test", "events" => ["nope"]}),
+               post(conn, "/api/v2/run_webhooks", %{"url" => "https://x.test", "events" => ["nope"]}),
                422
              )
   end
@@ -48,15 +48,15 @@ defmodule NornsWeb.RunWebhookControllerTest do
 
     updated =
       json_response(
-        patch(conn, "/api/v1/run_webhooks/#{data["id"]}", %{"events" => ["run.waiting"], "enabled" => false}),
+        patch(conn, "/api/v2/run_webhooks/#{data["id"]}", %{"events" => ["run.waiting"], "enabled" => false}),
         200
       )["data"]
 
     assert updated["events"] == ["run.waiting"]
     assert updated["enabled"] == false
 
-    assert response(delete(conn, "/api/v1/run_webhooks/#{data["id"]}"), 204)
-    assert json_response(get(conn, "/api/v1/run_webhooks/#{data["id"]}"), 404)
+    assert response(delete(conn, "/api/v2/run_webhooks/#{data["id"]}"), 204)
+    assert json_response(get(conn, "/api/v2/run_webhooks/#{data["id"]}"), 404)
   end
 
   test "is tenant-scoped", %{conn: conn} do
@@ -64,15 +64,15 @@ defmodule NornsWeb.RunWebhookControllerTest do
 
     {:ok, theirs} =
       Norns.Runs.RunWebhooks.create_run_webhook(%{
-        tenant_id: create_tenant().id,
+        account_id: create_account().id,
         url: "https://theirs.example.com/events"
       })
 
-    assert json_response(get(conn, "/api/v1/run_webhooks/#{theirs.id}"), 404)
-    assert json_response(patch(conn, "/api/v1/run_webhooks/#{theirs.id}", %{"enabled" => false}), 404)
-    assert json_response(delete(conn, "/api/v1/run_webhooks/#{theirs.id}"), 404)
+    assert json_response(get(conn, "/api/v2/run_webhooks/#{theirs.id}"), 404)
+    assert json_response(patch(conn, "/api/v2/run_webhooks/#{theirs.id}", %{"enabled" => false}), 404)
+    assert json_response(delete(conn, "/api/v2/run_webhooks/#{theirs.id}"), 404)
 
-    assert [%{"id" => id}] = json_response(get(conn, "/api/v1/run_webhooks"), 200)["data"]
+    assert [%{"id" => id}] = json_response(get(conn, "/api/v2/run_webhooks"), 200)["data"]
     assert id == mine["id"]
   end
 
@@ -80,7 +80,7 @@ defmodule NornsWeb.RunWebhookControllerTest do
     data = create(conn)
 
     assert %{"data" => %{"status" => "delivered"}} =
-             json_response(post(conn, "/api/v1/run_webhooks/#{data["id"]}/test"), 200)
+             json_response(post(conn, "/api/v2/run_webhooks/#{data["id"]}/test"), 200)
 
     assert_receive {:run_webhook, %{event: "run.test", body: body}}, 2000
     assert %{"type" => "run.test", "status" => "test"} = Jason.decode!(body)
@@ -88,6 +88,6 @@ defmodule NornsWeb.RunWebhookControllerTest do
     Norns.RunWebhookStub.install(500)
 
     assert %{"data" => %{"status" => "rejected", "http_status" => 500}} =
-             json_response(post(conn, "/api/v1/run_webhooks/#{data["id"]}/test"), 502)
+             json_response(post(conn, "/api/v2/run_webhooks/#{data["id"]}/test"), 502)
   end
 end

@@ -11,9 +11,9 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
 
   setup %{conn: conn} do
     Norns.WakeStub.install()
-    tenant = create_tenant()
-    conn = authenticated_conn(conn, tenant)
-    %{conn: conn, tenant: tenant}
+    account = create_account()
+    conn = authenticated_conn(conn, account)
+    %{conn: conn, account: account}
   end
 
   # The sandbox rolls the row back at test end, but the registry's copy of the
@@ -30,10 +30,10 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
         attrs
       )
 
-    resp = post(conn, "/api/v1/serverless_workers", params)
+    resp = post(conn, "/api/v2/serverless_workers", params)
     data = json_response(resp, 201)["data"]
-    tenant_id = resp.assigns.current_tenant.id
-    on_exit(fn -> WorkerRegistry.unregister_serverless_worker(tenant_id, data["worker_id"]) end)
+    account_id = resp.assigns.current_account.id
+    on_exit(fn -> WorkerRegistry.unregister_serverless_worker(account_id, data["worker_id"]) end)
     data
   end
 
@@ -42,10 +42,10 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
     assert String.length(data["secret"]) == 43
     assert data["awake"] == false
 
-    shown = json_response(get(conn, "/api/v1/serverless_workers/#{data["id"]}"), 200)["data"]
+    shown = json_response(get(conn, "/api/v2/serverless_workers/#{data["id"]}"), 200)["data"]
     refute Map.has_key?(shown, "secret")
 
-    [listed] = json_response(get(conn, "/api/v1/serverless_workers"), 200)["data"]
+    [listed] = json_response(get(conn, "/api/v2/serverless_workers"), 200)["data"]
     assert listed["worker_id"] == data["worker_id"]
     refute Map.has_key?(listed, "secret")
   end
@@ -57,12 +57,12 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
 
   test "validates the URL, tools and capabilities", %{conn: conn} do
     conn1 =
-      post(conn, "/api/v1/serverless_workers", %{"worker_id" => "a", "wake_url" => "ftp://x"})
+      post(conn, "/api/v2/serverless_workers", %{"worker_id" => "a", "wake_url" => "ftp://x"})
 
     assert %{"error" => %{"wake_url" => _}} = json_response(conn1, 422)
 
     conn2 =
-      post(conn, "/api/v1/serverless_workers", %{
+      post(conn, "/api/v2/serverless_workers", %{
         "worker_id" => "b",
         "wake_url" => "https://x.test",
         "tools" => [%{"name" => "no_schema"}]
@@ -71,7 +71,7 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
     assert %{"error" => %{"tools" => _}} = json_response(conn2, 422)
 
     conn3 =
-      post(conn, "/api/v1/serverless_workers", %{
+      post(conn, "/api/v2/serverless_workers", %{
         "worker_id" => "c",
         "wake_url" => "https://x.test",
         "capabilities" => ["gpu"]
@@ -84,7 +84,7 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
     create(conn, %{"worker_id" => "dup"})
 
     conn =
-      post(conn, "/api/v1/serverless_workers", %{
+      post(conn, "/api/v2/serverless_workers", %{
         "worker_id" => "dup",
         "wake_url" => "https://x.test"
       })
@@ -98,7 +98,7 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
 
     names = fn ->
       conn
-      |> get("/api/v1/tools")
+      |> get("/api/v2/tools")
       |> json_response(200)
       |> Map.get("data")
       |> Enum.map(& &1["name"])
@@ -106,40 +106,40 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
 
     assert "fetch_page" in names.()
 
-    patch(conn, "/api/v1/serverless_workers/#{data["id"]}", %{"enabled" => false})
+    patch(conn, "/api/v2/serverless_workers/#{data["id"]}", %{"enabled" => false})
     Process.sleep(20)
     refute "fetch_page" in names.()
 
-    patch(conn, "/api/v1/serverless_workers/#{data["id"]}", %{"enabled" => true})
+    patch(conn, "/api/v2/serverless_workers/#{data["id"]}", %{"enabled" => true})
     assert "fetch_page" in names.()
 
-    assert response(delete(conn, "/api/v1/serverless_workers/#{data["id"]}"), 204)
+    assert response(delete(conn, "/api/v2/serverless_workers/#{data["id"]}"), 204)
     Process.sleep(20)
     refute "fetch_page" in names.()
   end
 
-  test "awake reflects a connected incarnation", %{conn: conn, tenant: tenant} do
+  test "awake reflects a connected incarnation", %{conn: conn, account: account} do
     data = create(conn)
     # Declared, never woken, nothing connected.
     assert %{"awake" => false, "last_woken_at" => nil} =
-             json_response(get(conn, "/api/v1/serverless_workers/#{data["id"]}"), 200)["data"]
+             json_response(get(conn, "/api/v2/serverless_workers/#{data["id"]}"), 200)["data"]
 
-    :ok = WorkerRegistry.register_worker(tenant.id, data["worker_id"], self(), [@tool])
+    :ok = WorkerRegistry.register_worker(account.id, data["worker_id"], self(), [@tool])
 
-    assert json_response(get(conn, "/api/v1/serverless_workers/#{data["id"]}"), 200)["data"][
+    assert json_response(get(conn, "/api/v2/serverless_workers/#{data["id"]}"), 200)["data"][
              "awake"
            ] == true
 
-    assert [%{"serverless" => true}] = json_response(get(conn, "/api/v1/workers"), 200)["data"]
+    assert [%{"serverless" => true}] = json_response(get(conn, "/api/v2/workers"), 200)["data"]
 
-    WorkerRegistry.unregister_worker(tenant.id, data["worker_id"])
+    WorkerRegistry.unregister_worker(account.id, data["worker_id"])
   end
 
   test "POST /wake sends a signed wake now", %{conn: conn} do
     data = create(conn)
 
     assert %{"status" => "waking"} =
-             json_response(post(conn, "/api/v1/serverless_workers/#{data["id"]}/wake"), 202)[
+             json_response(post(conn, "/api/v2/serverless_workers/#{data["id"]}/wake"), 202)[
                "data"
              ]
 
@@ -154,10 +154,10 @@ defmodule NornsWeb.ServerlessWorkerControllerTest do
     other =
       authenticated_conn(
         Phoenix.ConnTest.build_conn(),
-        create_tenant(%{api_keys: %{"norns" => "other-key"}})
+        create_account()
       )
 
-    assert json_response(get(other, "/api/v1/serverless_workers/#{data["id"]}"), 404)
-    assert json_response(get(other, "/api/v1/serverless_workers"), 200)["data"] == []
+    assert json_response(get(other, "/api/v2/serverless_workers/#{data["id"]}"), 404)
+    assert json_response(get(other, "/api/v2/serverless_workers"), 200)["data"] == []
   end
 end

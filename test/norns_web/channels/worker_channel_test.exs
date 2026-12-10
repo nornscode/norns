@@ -5,16 +5,17 @@ defmodule NornsWeb.WorkerChannelTest do
   alias Norns.Workers.WorkerRegistry
 
   setup do
-    tenant = create_tenant()
-    token = tenant.api_keys |> Map.values() |> List.first()
+    account = create_account()
+    {:ok, key} = Norns.Accounts.create_admin_key(account.id, "test-key")
+    token = key.token
 
     {:ok, socket} = connect(WorkerSocket, %{"token" => token})
 
-    %{socket: socket, tenant: tenant}
+    %{socket: socket, account: account}
   end
 
   describe "drain" do
-    test "marks the worker draining so it is skipped by dispatch", %{socket: socket, tenant: tenant} do
+    test "marks the worker draining so it is skipped by dispatch", %{socket: socket, account: account} do
       {:ok, _, socket} =
         subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
           "worker_id" => "draining-worker",
@@ -25,12 +26,12 @@ defmodule NornsWeb.WorkerChannelTest do
       ref = push(socket, "drain", %{})
       assert_reply ref, :ok
 
-      assert [%{worker_id: "draining-worker", draining: true}] = WorkerRegistry.connected_workers(tenant.id)
+      assert [%{worker_id: "draining-worker", draining: true}] = WorkerRegistry.connected_workers(account.id)
 
-      {:ok, task_id} = WorkerRegistry.dispatch_task(tenant.id, "t", %{}, from_pid: self())
+      {:ok, task_id} = WorkerRegistry.dispatch_task(account.id, "t", %{}, from_pid: self())
       refute_push "tool_task", %{"task_id" => ^task_id}, 50
 
-      WorkerRegistry.unregister_worker(tenant.id, "draining-worker")
+      WorkerRegistry.unregister_worker(account.id, "draining-worker")
     end
   end
 
@@ -45,10 +46,10 @@ defmodule NornsWeb.WorkerChannelTest do
                })
 
       # Cleanup
-      WorkerRegistry.unregister_worker(socket.assigns.tenant_id, "test-worker")
+      WorkerRegistry.unregister_worker(socket.assigns.account_id, "test-worker")
     end
 
-    test "worker joins with capabilities and receives llm tasks", %{socket: socket, tenant: tenant} do
+    test "worker joins with capabilities and receives llm tasks", %{socket: socket, account: account} do
       {:ok, _, socket} =
         subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
           "worker_id" => "llm-worker",
@@ -57,12 +58,12 @@ defmodule NornsWeb.WorkerChannelTest do
         })
 
       {:ok, task_id, _} =
-        WorkerRegistry.dispatch_llm_task(tenant.id, %{
+        WorkerRegistry.dispatch_llm_task(account.id, %{
           model: "claude-sonnet-4-20250514",
           system_prompt: "You are helpful.",
           messages: [%{role: "user", content: "hello"}],
           opts: [],
-          agent_id: 11,
+          subagent_id: 11,
           run_id: 22,
           step: 1
         }, from_pid: self())
@@ -75,56 +76,56 @@ defmodule NornsWeb.WorkerChannelTest do
       message = List.first(messages)
       assert (message["role"] || message[:role]) == "user"
       assert (message["content"] || message[:content]) == "hello"
-      assert (task["agent_id"] || task[:agent_id]) == 11
+      assert (task["subagent_id"] || task[:subagent_id]) == 11
       assert (task["run_id"] || task[:run_id]) == 22
       assert (task["step"] || task[:step]) == 1
 
-      WorkerRegistry.unregister_worker(tenant.id, "llm-worker")
+      WorkerRegistry.unregister_worker(account.id, "llm-worker")
     end
 
-    # Routing is by capability, tool name and gard — never by agent — so a
-    # worker that lists several agents at join serves every one of them.
-    test "a worker serving several agents gets the work of each, in its gard", %{socket: socket, tenant: tenant} do
-      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "team"})
-      agents = for name <- ["sleipnir", "sleipnir-explore", "sleipnir-code"], do: create_agent(tenant, %{name: name})
+    # Routing is by capability, tool name and gard — never by subagent — so a
+    # worker that lists several subagents at join serves every one of them.
+    test "a worker serving several agents gets the work of each, in its gard", %{socket: socket, account: account} do
+      {:ok, gard} = Norns.Gards.create_gard(%{account_id: account.id, name: "team"})
+      subagents = for name <- ["sleipnir", "sleipnir-explore", "sleipnir-code"], do: create_subagent(account, %{name: name})
 
       {:ok, _, _socket} =
         subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
           "worker_id" => "team-worker",
           "tools" => [%{"name" => "read_file", "description" => "Reads a file", "input_schema" => %{}}],
           "capabilities" => ["llm", "tools"],
-          "agents" => Enum.map(agents, &%{"name" => &1.name}),
+          "agents" => Enum.map(subagents, &%{"name" => &1.name}),
           "gard" => gard.id,
           "claim_token" => gard.claim_token
         })
 
-      for agent <- agents do
+      for subagent <- subagents do
         {:ok, llm_task_id, _} =
           WorkerRegistry.dispatch_llm_task(
-            tenant.id,
-            %{model: "m", system_prompt: "p", messages: [], agent_id: agent.id, run_id: 1, step: 1},
+            account.id,
+            %{model: "m", system_prompt: "p", messages: [], subagent_id: subagent.id, run_id: 1, step: 1},
             from_pid: self(),
             gard: gard.id
           )
 
         assert_push "llm_task", llm_task, 1_000
         assert (llm_task["task_id"] || llm_task[:task_id]) == llm_task_id
-        assert (llm_task["agent_id"] || llm_task[:agent_id]) == agent.id
+        assert (llm_task["subagent_id"] || llm_task[:subagent_id]) == subagent.id
 
         {:ok, tool_task_id} =
-          WorkerRegistry.dispatch_task(tenant.id, "read_file", %{},
+          WorkerRegistry.dispatch_task(account.id, "read_file", %{},
             from_pid: self(),
-            agent_id: agent.id,
+            subagent_id: subagent.id,
             run_id: 1,
             gard: gard.id
           )
 
         assert_push "tool_task", tool_task, 1_000
         assert (tool_task["task_id"] || tool_task[:task_id]) == tool_task_id
-        assert (tool_task["agent_id"] || tool_task[:agent_id]) == agent.id
+        assert (tool_task["subagent_id"] || tool_task[:subagent_id]) == subagent.id
       end
 
-      WorkerRegistry.unregister_worker(tenant.id, "team-worker")
+      WorkerRegistry.unregister_worker(account.id, "team-worker")
     end
 
     test "rejects join without worker_id", %{socket: socket} do
@@ -142,7 +143,7 @@ defmodule NornsWeb.WorkerChannelTest do
   end
 
   describe "tool_result" do
-    test "delivers result to waiting process", %{socket: socket, tenant: tenant} do
+    test "delivers result to waiting process", %{socket: socket, account: account} do
       tools = [%{"name" => "rpc_tool", "description" => "RPC", "input_schema" => %{}}]
 
       {:ok, _, socket} =
@@ -151,9 +152,9 @@ defmodule NornsWeb.WorkerChannelTest do
           "tools" => tools
         })
 
-      # Dispatch a task from a test "agent"
+      # Dispatch a task from a test "subagent"
       {:ok, task_id} =
-        WorkerRegistry.dispatch_task(tenant.id, "rpc_tool", %{"arg" => "val"}, from_pid: self())
+        WorkerRegistry.dispatch_task(account.id, "rpc_tool", %{"arg" => "val"}, from_pid: self())
 
       # Simulate worker responding
       push(socket, "tool_result", %{
@@ -167,10 +168,10 @@ defmodule NornsWeb.WorkerChannelTest do
 
       assert {:ok, "rpc done"} = WorkerRegistry.await_result(task_id, 1000)
 
-      WorkerRegistry.unregister_worker(tenant.id, "rpc-worker")
+      WorkerRegistry.unregister_worker(account.id, "rpc-worker")
     end
 
-    test "normalizes llm result payloads for waiting processes", %{socket: socket, tenant: tenant} do
+    test "normalizes llm result payloads for waiting processes", %{socket: socket, account: account} do
       {:ok, _, socket} =
         subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
           "worker_id" => "llm-result-worker",
@@ -179,7 +180,7 @@ defmodule NornsWeb.WorkerChannelTest do
         })
 
       {:ok, task_id, _} =
-        WorkerRegistry.dispatch_llm_task(tenant.id, %{
+        WorkerRegistry.dispatch_llm_task(account.id, %{
           model: "claude-sonnet-4-20250514",
           system_prompt: "You are helpful.",
           messages: [%{role: "user", content: "hello"}],
@@ -203,7 +204,7 @@ defmodule NornsWeb.WorkerChannelTest do
                 "usage" => %{"input_tokens" => 1, "output_tokens" => 2}
               }} = WorkerRegistry.await_result(task_id, 1_000)
 
-      WorkerRegistry.unregister_worker(tenant.id, "llm-result-worker")
+      WorkerRegistry.unregister_worker(account.id, "llm-result-worker")
     end
   end
 
@@ -218,11 +219,11 @@ defmodule NornsWeb.WorkerChannelTest do
   end
 
   describe "a key scoped to a gard worker" do
-    setup %{tenant: tenant} do
-      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "box"})
+    setup %{account: account} do
+      {:ok, gard} = Norns.Gards.create_gard(%{account_id: account.id, name: "box"})
 
       {:ok, key} =
-        Norns.Tenants.create_api_key(tenant.id, %{
+        Norns.Accounts.create_api_key(account.id, %{
           name: "box-worker",
           scope: %{"kind" => "worker", "gard_id" => gard.id, "capabilities" => ["tools"]}
         })
@@ -245,19 +246,19 @@ defmodule NornsWeb.WorkerChannelTest do
     end
 
     test "joins its gard within its capabilities, with the claim token still required",
-         %{scoped_socket: socket, tenant: tenant, gard: gard} do
+         %{scoped_socket: socket, account: account, gard: gard} do
       assert {:error, %{code: "gard_claim_failed"}} =
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(gard, %{"claim_token" => "wrong"}))
 
       {:ok, _, _joined} = subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(gard))
 
-      assert [%{worker_id: "box-worker", gard: gard_id}] = WorkerRegistry.connected_workers(tenant.id)
+      assert [%{worker_id: "box-worker", gard: gard_id}] = WorkerRegistry.connected_workers(account.id)
       assert gard_id == gard.id
 
-      {:ok, task_id} = WorkerRegistry.dispatch_task(tenant.id, "sh", %{}, from_pid: self(), gard: gard.id)
+      {:ok, task_id} = WorkerRegistry.dispatch_task(account.id, "sh", %{}, from_pid: self(), gard: gard.id)
       assert_push "tool_task", %{task_id: ^task_id}, 1_000
 
-      WorkerRegistry.unregister_worker(tenant.id, "box-worker")
+      WorkerRegistry.unregister_worker(account.id, "box-worker")
     end
 
     test "cannot declare a capability the key does not carry", %{scoped_socket: socket, gard: gard} do
@@ -265,27 +266,27 @@ defmodule NornsWeb.WorkerChannelTest do
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(gard, %{"capabilities" => ["llm", "tools"]}))
     end
 
-    test "cannot join without its gard or with another one", %{scoped_socket: socket, tenant: tenant, gard: gard} do
+    test "cannot join without its gard or with another one", %{scoped_socket: socket, account: account, gard: gard} do
       assert {:error, %{reason: "gard_not_in_key_scope", code: "key_scope"}} =
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(gard, %{"gard" => nil, "claim_token" => nil}))
 
-      {:ok, other} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "other"})
+      {:ok, other} = Norns.Gards.create_gard(%{account_id: account.id, name: "other"})
 
       assert {:error, %{reason: "gard_not_in_key_scope", code: "key_scope"}} =
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(other))
     end
 
     test "a revoked key's connection is closed, and a join on it is refused",
-         %{scoped_socket: socket, tenant: tenant, gard: gard} do
+         %{scoped_socket: socket, account: account, gard: gard} do
       {:ok, _, joined} = subscribe_and_join(socket, WorkerChannel, "worker:lobby", join_params(gard))
       ref = Process.monitor(joined.channel_pid)
 
-      :ok = Norns.Tenants.revoke_api_key(tenant.id, "box-worker")
+      :ok = Norns.Accounts.revoke_api_key(account.id, "box-worker")
 
       assert_push "key_revoked", %{}
       assert_receive {:DOWN, ^ref, :process, _, _}, 1_000
       Process.sleep(50)
-      assert WorkerRegistry.connected_workers(tenant.id) == []
+      assert WorkerRegistry.connected_workers(account.id) == []
 
       # The socket that was open before the revocation cannot join again.
       assert {:error, %{reason: "key_revoked", code: "key_scope"}} =
@@ -293,72 +294,72 @@ defmodule NornsWeb.WorkerChannelTest do
     end
 
     test "does not open the agent socket", %{key: key} do
-      assert :error = connect(NornsWeb.AgentSocket, %{"token" => key.token})
+      assert :error = connect(NornsWeb.SubagentSocket, %{"token" => key.token})
     end
   end
-  describe "realms" do
+  describe "agents" do
     @tool [%{"name" => "t", "description" => "t", "input_schema" => %{}}]
 
     defp join_lobby(socket, worker_id, extra \\ %{}) do
       subscribe_and_join(socket, WorkerChannel, "worker:lobby", Map.merge(%{"worker_id" => worker_id, "tools" => @tool}, extra))
     end
 
-    defp realms_of(tenant_id, worker_id) do
-      tenant_id |> WorkerRegistry.connected_workers() |> Enum.find(&(&1.worker_id == worker_id)) |> Map.get(:realms)
+    defp agents_of(account_id, worker_id) do
+      account_id |> WorkerRegistry.connected_workers() |> Enum.find(&(&1.worker_id == worker_id)) |> Map.get(:agents)
     end
 
-    test "a worker that names no realm serves the default realm", %{socket: socket, tenant: tenant} do
-      default = Norns.Realms.default_realm!(tenant.id)
+    test "a worker that names no realm serves the default realm", %{socket: socket, account: account} do
+      default = Norns.Agents.default_agent!(account.id)
       {:ok, _, _} = join_lobby(socket, "legacy")
-      assert realms_of(tenant.id, "legacy") == [default.id]
-      WorkerRegistry.unregister_worker(tenant.id, "legacy")
+      assert agents_of(account.id, "legacy") == [default.id]
+      WorkerRegistry.unregister_worker(account.id, "legacy")
     end
 
-    test "a worker may opt into all realms or several by slug", %{socket: socket, tenant: tenant} do
-      {:ok, goodhype} = Norns.Realms.create_realm(tenant.id, %{name: "GoodHype"})
-      default = Norns.Realms.default_realm!(tenant.id)
+    test "a worker may opt into all realms or several by slug", %{socket: socket, account: account} do
+      {:ok, goodhype} = Norns.Agents.create_agent(account.id, %{name: "GoodHype"})
+      default = Norns.Agents.default_agent!(account.id)
 
-      {:ok, _, _} = join_lobby(socket, "shared", %{"realms" => "all"})
-      assert realms_of(tenant.id, "shared") == :all
+      {:ok, _, _} = join_lobby(socket, "shared", %{"agents" => "all"})
+      assert agents_of(account.id, "shared") == :all
 
-      {:ok, _, _} = join_lobby(socket, "two", %{"realms" => ["default", goodhype.slug]})
-      assert realms_of(tenant.id, "two") == Enum.sort([default.id, goodhype.id])
+      {:ok, _, _} = join_lobby(socket, "two", %{"agents" => ["default", goodhype.slug]})
+      assert agents_of(account.id, "two") == Enum.sort([default.id, goodhype.id])
 
-      assert {:error, %{code: "invalid_realms"}} = join_lobby(socket, "bad", %{"realms" => ["nope"]})
+      assert {:error, %{code: "invalid_agents"}} = join_lobby(socket, "bad", %{"agents" => ["nope"]})
 
-      WorkerRegistry.unregister_worker(tenant.id, "shared")
-      WorkerRegistry.unregister_worker(tenant.id, "two")
+      WorkerRegistry.unregister_worker(account.id, "shared")
+      WorkerRegistry.unregister_worker(account.id, "two")
     end
 
-    test "a key over some realms joins within them", %{tenant: tenant} do
-      {:ok, goodhype} = Norns.Realms.create_realm(tenant.id, %{name: "GoodHype"})
+    test "a key over some realms joins within them", %{account: account} do
+      {:ok, goodhype} = Norns.Agents.create_agent(account.id, %{name: "GoodHype"})
 
       {:ok, key} =
-        Norns.Tenants.create_api_key(tenant.id, %{name: "gh", scope: %{"kind" => "api", "realms" => [goodhype.id]}})
+        Norns.Accounts.create_api_key(account.id, %{name: "gh", scope: %{"kind" => "api", "agents" => [goodhype.id]}})
 
       {:ok, socket} = connect(WorkerSocket, %{"token" => key.token})
 
-      assert {:error, %{reason: "realms_exceed_key_scope"}} = join_lobby(socket, "greedy", %{"realms" => "all"})
+      assert {:error, %{reason: "agents_exceed_key_scope"}} = join_lobby(socket, "greedy", %{"agents" => "all"})
 
       {:ok, _, _} = join_lobby(socket, "gh-worker")
-      assert realms_of(tenant.id, "gh-worker") == [goodhype.id]
+      assert agents_of(account.id, "gh-worker") == [goodhype.id]
 
-      # A gard of another realm is not this key's to claim.
-      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "fulla-box"})
+      # A gard of another agent is not this key's to claim.
+      {:ok, gard} = Norns.Gards.create_gard(%{account_id: account.id, name: "fulla-box"})
 
-      assert {:error, %{reason: "gard_not_in_key_realms"}} =
+      assert {:error, %{reason: "gard_not_in_key_agents"}} =
                join_lobby(socket, "box", %{"gard" => gard.id, "claim_token" => gard.claim_token})
 
-      WorkerRegistry.unregister_worker(tenant.id, "gh-worker")
+      WorkerRegistry.unregister_worker(account.id, "gh-worker")
     end
 
-    test "a gard's worker serves the gard's realms", %{socket: socket, tenant: tenant} do
-      {:ok, gard} = Norns.Gards.create_gard(%{tenant_id: tenant.id, name: "shared-box", realms: "all"})
+    test "a gard's worker serves the gard's realms", %{socket: socket, account: account} do
+      {:ok, gard} = Norns.Gards.create_gard(%{account_id: account.id, name: "shared-box", agents: "all"})
 
       {:ok, _, _} = join_lobby(socket, "box", %{"gard" => gard.id, "claim_token" => gard.claim_token})
-      assert realms_of(tenant.id, "box") == :all
+      assert agents_of(account.id, "box") == :all
 
-      WorkerRegistry.unregister_worker(tenant.id, "box")
+      WorkerRegistry.unregister_worker(account.id, "box")
     end
   end
 end

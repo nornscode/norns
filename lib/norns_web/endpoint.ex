@@ -8,7 +8,7 @@ defmodule NornsWeb.Endpoint do
     same_site: "Lax"
   ]
 
-  socket "/socket", NornsWeb.AgentSocket, websocket: true
+  socket "/socket", NornsWeb.SubagentSocket, websocket: true
   socket "/worker", NornsWeb.WorkerSocket, websocket: true
   socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
 

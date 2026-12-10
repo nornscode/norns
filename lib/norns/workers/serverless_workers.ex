@@ -1,6 +1,6 @@
 defmodule Norns.Workers.ServerlessWorkers do
   @moduledoc """
-  Serverless workers: tenant-scoped CRUD, kept in step with the registry.
+  Serverless workers: account-scoped CRUD, kept in step with the registry.
 
   A row here is a standing declaration. Creating or enabling one tells
   `Norns.Workers.WorkerRegistry` what the worker offers and where to wake it;
@@ -16,19 +16,19 @@ defmodule Norns.Workers.ServerlessWorkers do
   alias Norns.Repo
   alias Norns.Workers.{ServerlessWorker, WorkerRegistry}
 
-  def list_serverless_workers(tenant_id) do
-    Repo.all(from w in ServerlessWorker, where: w.tenant_id == ^tenant_id, order_by: w.id)
+  def list_serverless_workers(account_id) do
+    Repo.all(from w in ServerlessWorker, where: w.account_id == ^account_id, order_by: w.id)
   end
 
-  def get_serverless_worker(tenant_id, id) do
-    Repo.get_by(ServerlessWorker, id: id, tenant_id: tenant_id)
+  def get_serverless_worker(account_id, id) do
+    Repo.get_by(ServerlessWorker, id: id, account_id: account_id)
   end
 
-  def get_by_worker_id(tenant_id, worker_id) when is_binary(worker_id) do
-    Repo.get_by(ServerlessWorker, tenant_id: tenant_id, worker_id: worker_id)
+  def get_by_worker_id(account_id, worker_id) when is_binary(worker_id) do
+    Repo.get_by(ServerlessWorker, account_id: account_id, worker_id: worker_id)
   end
 
-  def get_by_worker_id(_tenant_id, _worker_id), do: nil
+  def get_by_worker_id(_account_id, _worker_id), do: nil
 
   def create_serverless_worker(attrs) do
     %ServerlessWorker{}
@@ -47,7 +47,7 @@ defmodule Norns.Workers.ServerlessWorkers do
   def delete_serverless_worker(%ServerlessWorker{} = worker) do
     worker
     |> Repo.delete()
-    |> tap_ok(&WorkerRegistry.unregister_serverless_worker(&1.tenant_id, &1.worker_id))
+    |> tap_ok(&WorkerRegistry.unregister_serverless_worker(&1.account_id, &1.worker_id))
   end
 
   @doc """
@@ -57,8 +57,8 @@ defmodule Norns.Workers.ServerlessWorkers do
   the fact survives a restart. Idempotent and quiet: a missing row (deleted
   while the wake was in flight) updates nothing.
   """
-  def mark_woken(tenant_id, worker_id, %DateTime{} = at) do
-    from(w in ServerlessWorker, where: w.tenant_id == ^tenant_id and w.worker_id == ^worker_id)
+  def mark_woken(account_id, worker_id, %DateTime{} = at) do
+    from(w in ServerlessWorker, where: w.account_id == ^account_id and w.worker_id == ^worker_id)
     |> Repo.update_all(set: [last_woken_at: at])
 
     :ok
@@ -78,7 +78,7 @@ defmodule Norns.Workers.ServerlessWorkers do
     do: WorkerRegistry.register_serverless_worker(worker)
 
   defp sync_registry(%ServerlessWorker{} = worker),
-    do: WorkerRegistry.unregister_serverless_worker(worker.tenant_id, worker.worker_id)
+    do: WorkerRegistry.unregister_serverless_worker(worker.account_id, worker.worker_id)
 
   defp tap_ok({:ok, value} = result, fun) do
     fun.(value)

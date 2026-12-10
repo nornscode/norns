@@ -2,7 +2,7 @@ defmodule Norns.Runs.TraceSummary do
   @moduledoc """
   A fixed-size, machine-readable account of what a run did.
 
-  Built for an agent reading another agent's run: it is the body of the
+  Built for a subagent reading another subagent's run: it is the body of the
   `inspect_run` built-in (`Norns.Runs.Introspection`) and of
   `GET /runs/:id/summary`.
 
@@ -51,7 +51,7 @@ defmodule Norns.Runs.TraceSummary do
   """
   @spec build(integer()) :: {:ok, t()} | {:error, :not_found}
   def build(run_id) do
-    case Repo.get(Run, run_id) |> Repo.preload(:agent) do
+    case Repo.get(Run, run_id) |> Repo.preload(:subagent) do
       nil -> {:error, :not_found}
       run -> {:ok, summarize(run, scan(run_id))}
     end
@@ -91,11 +91,11 @@ defmodule Norns.Runs.TraceSummary do
 
     %{
       run_id: run.id,
-      agent: %{
-        id: run.agent_id,
-        name: run.agent && run.agent.name,
-        model: run.agent && run.agent.model,
-        max_steps: run.agent && run.agent.max_steps
+      subagent: %{
+        id: run.subagent_id,
+        name: run.subagent && run.subagent.name,
+        model: run.subagent && run.subagent.model,
+        max_steps: run.subagent && run.subagent.max_steps
       },
       parent_run_id: run.parent_run_id,
       depth: run.depth,
@@ -331,7 +331,7 @@ defmodule Norns.Runs.TraceSummary do
   end
 
   defp max_steps_signal(%{status: "failed"} = run, events) do
-    max_steps = run.agent && run.agent.max_steps
+    max_steps = run.subagent && run.subagent.max_steps
     reached = events |> Enum.map(& &1.step) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> 0 end)
 
     if max_steps && reached >= max_steps do

@@ -1,7 +1,7 @@
 defmodule Norns.Workers.WorkerRegistry do
   @moduledoc """
   Tracks connected workers and their capabilities. Dispatches LLM tasks
-  and tool tasks to workers, routes results back to waiting agent processes.
+  and tool tasks to workers, routes results back to waiting subagent processes.
 
   Also holds the declarations of serverless workers (`Norns.Workers.ServerlessWorker`):
   workers that are asleep until woken. Their declared tools are advertised
@@ -42,19 +42,19 @@ defmodule Norns.Workers.WorkerRegistry do
   serve; today only `:message_cache` (it keeps the history it was last sent
   per run, so LLM tasks can carry the change instead of the list).
 
-  `realms` is the realm scope it serves (`:all` or realm ids): it is offered
-  to, and takes tasks from, only runs of those realms. The worker channel
+  `agents` is the agent scope it serves (`:all` or agent ids): it is offered
+  to, and takes tasks from, only runs of those agents. The worker channel
   always passes it; `:all` when left out.
   """
-  def register_worker(tenant_id, worker_id, channel_pid, tools, opts \\ []) do
+  def register_worker(account_id, worker_id, channel_pid, tools, opts \\ []) do
     capabilities = Keyword.get(opts, :capabilities, [:tools])
     gard = Keyword.get(opts, :gard)
     features = Keyword.get(opts, :features, [])
-    realms = Keyword.get(opts, :realms, :all)
+    agents = Keyword.get(opts, :agents, :all)
 
     GenServer.call(
       __MODULE__,
-      {:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features, realms}
+      {:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features, agents}
     )
   end
 
@@ -63,29 +63,29 @@ defmodule Norns.Workers.WorkerRegistry do
   from a connection that has already been replaced by a reconnect is ignored
   instead of evicting the healthy new worker.
   """
-  def unregister_worker(tenant_id, worker_id, channel_pid \\ nil) do
-    GenServer.cast(__MODULE__, {:unregister, tenant_id, worker_id, channel_pid})
+  def unregister_worker(account_id, worker_id, channel_pid \\ nil) do
+    GenServer.cast(__MODULE__, {:unregister, account_id, worker_id, channel_pid})
   end
 
   @doc """
-  Get all tools from connected workers for a tenant, as %Tool{} structs.
+  Get all tools from connected workers for an account, as %Tool{} structs.
 
   Without `gard:`, the no-gard workers' tools. With it, that gard's workers'
   tools plus the no-gard workers' tools, the gard winning on a name
   collision — so `read_file` in a gard still goes to the gard. Each tool is
   tagged with the gard it will be dispatched to (`Tool.gard`), which is how
-  a gard-bound run can call the tenant-wide service workers' tools without
+  a gard-bound run can call the account-wide service workers' tools without
   a gard's tools ever being served from outside it. A no-gard caller never
   sees a gard's tools. The list advertised to the LLM must only contain
   tools dispatch can actually reach.
 
-  With `realm:`, only the tools of workers that serve that realm. Without
-  it, every realm's (the tenant-wide view a tools page wants).
+  With `agent:`, only the tools of workers that serve that agent. Without
+  it, every agent's (the account-wide view a tools page wants).
   """
-  def available_tools(tenant_id, opts \\ []) do
+  def available_tools(account_id, opts \\ []) do
     GenServer.call(
       __MODULE__,
-      {:available_tools, tenant_id, Keyword.get(opts, :gard), Keyword.get(opts, :realm)}
+      {:available_tools, account_id, Keyword.get(opts, :gard), Keyword.get(opts, :agent)}
     )
   end
 
@@ -97,8 +97,8 @@ defmodule Norns.Workers.WorkerRegistry do
   (or go to another matching worker), so a connector restarted under a
   supervisor loses nothing.
   """
-  def drain_worker(tenant_id, worker_id) do
-    GenServer.cast(__MODULE__, {:drain, tenant_id, worker_id})
+  def drain_worker(account_id, worker_id) do
+    GenServer.cast(__MODULE__, {:drain, account_id, worker_id})
   end
 
   @doc """
@@ -111,12 +111,12 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @doc "Withdraw a serverless declaration. A connected incarnation is untouched."
-  def unregister_serverless_worker(tenant_id, worker_id) do
-    GenServer.cast(__MODULE__, {:unregister_serverless, tenant_id, worker_id})
+  def unregister_serverless_worker(account_id, worker_id) do
+    GenServer.cast(__MODULE__, {:unregister_serverless, account_id, worker_id})
   end
 
   @doc """
-  Every serverless worker declared for a tenant, awake or not, as
+  Every serverless worker declared for an account, awake or not, as
   `%{worker_id:, capabilities:, tools:, tool_count:, awake:, last_woken_at:}`.
 
   The complement of `connected_workers/1`: a declared worker that is asleep
@@ -124,29 +124,29 @@ defmodule Norns.Workers.WorkerRegistry do
   dispatchable incarnation is connected right now; `last_woken_at` is when
   this node last sent it a wake, or nil if it never has.
   """
-  def serverless_workers(tenant_id) do
-    GenServer.call(__MODULE__, {:serverless_workers, tenant_id})
+  def serverless_workers(account_id) do
+    GenServer.call(__MODULE__, {:serverless_workers, account_id})
   end
 
   @doc "Kick every worker claiming `gard_id` — used when the gard is destroyed."
-  def kick_gard_workers(tenant_id, gard_id) do
-    GenServer.cast(__MODULE__, {:kick_gard_workers, tenant_id, gard_id})
+  def kick_gard_workers(account_id, gard_id) do
+    GenServer.cast(__MODULE__, {:kick_gard_workers, account_id, gard_id})
   end
 
-  @doc "Check if any worker with LLM capability is available for a tenant (or :default)."
-  def llm_available?(tenant_id) do
-    GenServer.call(__MODULE__, {:llm_available?, tenant_id})
+  @doc "Check if any worker with LLM capability is available for an account (or :default)."
+  def llm_available?(account_id) do
+    GenServer.call(__MODULE__, {:llm_available?, account_id})
   end
 
   @doc """
-  Workers currently connected for a tenant, as
+  Workers currently connected for an account, as
   `%{worker_id:, capabilities:, tools:, tool_count:, gard:, draining:, serverless:, connected_at:}`.
 
   Lets a caller tell "no tools because nothing is connected" apart from "no
   tools because none were registered" — different problems with different fixes.
   """
-  def connected_workers(tenant_id) do
-    GenServer.call(__MODULE__, {:connected_workers, tenant_id})
+  def connected_workers(account_id) do
+    GenServer.call(__MODULE__, {:connected_workers, account_id})
   end
 
   @doc """
@@ -159,26 +159,26 @@ defmodule Norns.Workers.WorkerRegistry do
 
   `delta: {channel_pid, delta}` offers the change since the last task in
   place of `task.messages`; it is used only if the worker chosen is that
-  connection and it caches history (`Norns.Agents.HistoryDelta`).
+  connection and it caches history (`Norns.Subagents.HistoryDelta`).
 
   Returns `{:ok, task_id, %{worker: pid | nil, caches?: boolean}}`: which
   connection took the task (nil when queued) and whether it keeps history,
   so the caller knows what to offer next time.
   """
-  def dispatch_llm_task(tenant_id, task, opts \\ []) do
+  def dispatch_llm_task(account_id, task, opts \\ []) do
     from_pid = Keyword.get(opts, :from_pid, self())
     gard = Keyword.get(opts, :gard)
     delta = Keyword.get(opts, :delta)
-    realm = Keyword.get(opts, :realm)
-    GenServer.call(__MODULE__, {:dispatch_llm, tenant_id, task, from_pid, gard, delta, realm})
+    agent = Keyword.get(opts, :agent)
+    GenServer.call(__MODULE__, {:dispatch_llm, account_id, task, from_pid, gard, delta, agent})
   end
 
   @doc """
-  Dispatch a tool task to a connected worker. `realm:` is the run's realm:
+  Dispatch a tool task to a connected worker. `agent:` is the run's agent:
   only a worker serving it takes the task.
   """
-  def dispatch_task(tenant_id, tool_name, input, opts \\ []) do
-    GenServer.call(__MODULE__, {:dispatch, tenant_id, tool_name, input, opts})
+  def dispatch_task(account_id, tool_name, input, opts \\ []) do
+    GenServer.call(__MODULE__, {:dispatch, account_id, tool_name, input, opts})
   end
 
   @doc "Block until a result arrives for a task."
@@ -204,9 +204,9 @@ defmodule Norns.Workers.WorkerRegistry do
     state = %{
       workers: %{},
       pending: %{},
-      # {tenant_id, worker_id} => %{worker: %ServerlessWorker{}, last_wake_at: monotonic ms | nil}
+      # {account_id, worker_id} => %{worker: %ServerlessWorker{}, last_wake_at: monotonic ms | nil}
       serverless: %{},
-      # {tenant_id, tool_name} => how many tasks for that tool the tenant has
+      # {account_id, tool_name} => how many tasks for that tool the account has
       # dispatched. Drives round-robin selection among the workers that take
       # it, so a fleet shares the load instead of the first-registered
       # worker taking everything.
@@ -218,7 +218,7 @@ defmodule Norns.Workers.WorkerRegistry do
 
   @impl true
   def handle_call({:register_serverless, worker}, _from, state) do
-    key = {worker.tenant_id, worker.worker_id}
+    key = {worker.account_id, worker.worker_id}
     # A re-declaration (edit, boot replay) keeps the wake bookkeeping: the
     # cooldown still applies, and "last woken" is still true. On a fresh
     # boot there is no previous entry, so the row's persisted value seeds it.
@@ -237,8 +237,8 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
-  def handle_call({:register, tenant_id, worker_id, channel_pid, tools, capabilities, gard, features, realms}, _from, state) do
-    key = {tenant_id, worker_id}
+  def handle_call({:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features, agents}, _from, state) do
+    key = {account_id, worker_id}
 
     # A registration under a key that already holds a worker means a reconnect
     # (the worker crashed and came back). Stop monitoring the dead incarnation;
@@ -253,9 +253,9 @@ defmodule Norns.Workers.WorkerRegistry do
       capabilities: capabilities,
       features: features,
       monitor_ref: ref,
-      tenant_id: tenant_id,
+      account_id: account_id,
       gard: gard,
-      realms: realms,
+      agents: agents,
       draining: false,
       connected_at: DateTime.utc_now()
     }
@@ -271,31 +271,31 @@ defmodule Norns.Workers.WorkerRegistry do
       tools
       |> Enum.map(&tool_name/1)
       |> Enum.reduce(state, fn name, acc ->
-        tenant_id
+        account_id
         # Gard-strict flush: a queued gard-bound task must never flush to a
         # worker in a different gard (or no gard) — that would silently break
         # the affinity invariant right when the run resumes.
-        |> TaskQueue.flush(name, gard: gard, realms: realms)
+        |> TaskQueue.flush(name, gard: gard, agents: agents)
         |> Enum.reduce(acc, fn task, pending_state ->
           push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
 
           put_in(pending_state.pending[task.task_id], %{
             from_pid: task.from_pid,
-            tenant_id: tenant_id,
+            account_id: account_id,
             type: :tool,
             worker_key: key,
-            task: Map.merge(%{tenant_id: tenant_id, attempts: 1}, task)
+            task: Map.merge(%{account_id: account_id, attempts: 1}, task)
           })
         end)
       end)
 
     state =
       if :llm in capabilities do
-        tenant_id
-        |> TaskQueue.flush("__llm__", gard: gard, realms: realms)
+        account_id
+        |> TaskQueue.flush("__llm__", gard: gard, agents: agents)
         |> Enum.reduce(state, fn task, pending_state ->
           push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
-          put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, tenant_id: tenant_id, type: :llm, worker_key: key})
+          put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, account_id: account_id, type: :llm, worker_key: key})
         end)
       else
         state
@@ -304,7 +304,7 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, :ok, state}
   end
 
-  def handle_call({:available_tools, tenant_id, gard, realm}, _from, state) do
+  def handle_call({:available_tools, account_id, gard, agent}, _from, state) do
     # The gard's own workers' tools first, so they win the dedup by name;
     # then the no-gard workers' tools, each tagged nil because that is the
     # worker dispatch will reach them on. For a no-gard caller the two
@@ -314,13 +314,13 @@ defmodule Norns.Workers.WorkerRegistry do
       |> Enum.uniq()
       |> Enum.flat_map(fn g ->
         state
-        |> tool_defs_serving(tenant_id, g, realm)
+        |> tool_defs_serving(account_id, g, agent)
         |> Enum.map(fn tool_def ->
           %Tool{
             name: tool_name(tool_def),
             description: tool_def["description"] || "",
             input_schema: tool_def["input_schema"] || %{},
-            source: {:remote, tenant_id},
+            source: {:remote, account_id},
             side_effect?: tool_def["side_effect"] || false,
             gard: g
           }
@@ -331,10 +331,10 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, tools, state}
   end
 
-  def handle_call({:connected_workers, tenant_id}, _from, state) do
+  def handle_call({:connected_workers, account_id}, _from, state) do
     workers =
       state.workers
-      |> Enum.filter(fn {{tid, _}, w} -> tid == tenant_id and Process.alive?(w.channel_pid) end)
+      |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and Process.alive?(w.channel_pid) end)
       |> Enum.map(fn {{_tid, worker_id} = key, w} ->
         %{
           worker_id: worker_id,
@@ -342,7 +342,7 @@ defmodule Norns.Workers.WorkerRegistry do
           tools: Enum.map(w.tools, &tool_name/1),
           tool_count: length(w.tools),
           gard: w.gard,
-          realms: w.realms,
+          agents: w.agents,
           draining: w.draining,
           serverless: Map.has_key?(state.serverless, key),
           connected_at: w.connected_at
@@ -352,17 +352,17 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, workers, state}
   end
 
-  def handle_call({:serverless_workers, tenant_id}, _from, state) do
+  def handle_call({:serverless_workers, account_id}, _from, state) do
     workers =
       state.serverless
-      |> Enum.filter(fn {{tid, _}, _} -> tid == tenant_id end)
+      |> Enum.filter(fn {{tid, _}, _} -> tid == account_id end)
       |> Enum.map(fn {key, %{worker: w, last_woken_at: woken}} ->
         %{
           worker_id: w.worker_id,
           capabilities: Enum.map(w.capabilities, &String.to_existing_atom/1),
           tools: ServerlessWorker.tool_names(w),
           tool_count: length(w.tools),
-          realms: ServerlessWorker.realms(w),
+          agents: ServerlessWorker.agents(w),
           awake: connected?(state, key),
           last_woken_at: woken
         }
@@ -371,22 +371,22 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, workers, state}
   end
 
-  def handle_call({:llm_available?, tenant_id}, _from, state) do
+  def handle_call({:llm_available?, account_id}, _from, state) do
     available =
       Enum.any?(state.workers, fn {{tid, _}, w} ->
-        (tid == tenant_id or tid == :default) and :llm in w.capabilities
+        (tid == account_id or tid == :default) and :llm in w.capabilities
       end) or
         Enum.any?(state.serverless, fn {{tid, _}, %{worker: w}} ->
-          tid == tenant_id and "llm" in w.capabilities
+          tid == account_id and "llm" in w.capabilities
         end)
 
     {:reply, available, state}
   end
 
-  def handle_call({:dispatch_llm, tenant_id, task, from_pid, gard, delta, realm}, _from, state) do
+  def handle_call({:dispatch_llm, account_id, task, from_pid, gard, delta, agent}, _from, state) do
     {worker, state} =
-      pick_worker(state, tenant_id, "__llm__", preferred_worker(delta), fn w ->
-        :llm in w.capabilities and w.gard == gard and serves_realm?(w, realm) and dispatchable?(w)
+      pick_worker(state, account_id, "__llm__", preferred_worker(delta), fn w ->
+        :llm in w.capabilities and w.gard == gard and serves_agent?(w, agent) and dispatchable?(w)
       end)
 
     case worker do
@@ -396,7 +396,7 @@ defmodule Norns.Workers.WorkerRegistry do
 
         push_to_worker(w.channel_pid, {:llm_task, payload})
 
-        pending = %{from_pid: from_pid, tenant_id: tenant_id, type: :llm, worker_key: key}
+        pending = %{from_pid: from_pid, account_id: account_id, type: :llm, worker_key: key}
         state = put_in(state.pending[task_id], pending)
 
         {:reply, {:ok, task_id, %{worker: w.channel_pid, caches?: caches_history?(w)}}, state}
@@ -405,30 +405,30 @@ defmodule Norns.Workers.WorkerRegistry do
         # No LLM worker available — queue it, and wake one that could take it
         task_id = generate_task_id()
 
-        TaskQueue.enqueue(tenant_id, %{
+        TaskQueue.enqueue(account_id, %{
           task_id: task_id,
           tool_name: "__llm__",
           input: task,
           from_pid: from_pid,
           gard: gard,
-          realm: realm
+          agent: agent
         })
 
-        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, tenant_id, gard, realm, "__llm__")}
+        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, account_id, gard, agent, "__llm__")}
     end
   end
 
-  def handle_call({:dispatch, tenant_id, tool_name, input, opts}, _from, state) do
+  def handle_call({:dispatch, account_id, tool_name, input, opts}, _from, state) do
     task = %{
       task_id: generate_task_id(),
-      tenant_id: tenant_id,
+      account_id: account_id,
       tool_name: tool_name,
       input: input,
       from_pid: Keyword.get(opts, :from_pid, self()),
-      agent_id: Keyword.get(opts, :agent_id),
+      subagent_id: Keyword.get(opts, :subagent_id),
       run_id: Keyword.get(opts, :run_id),
       gard: Keyword.get(opts, :gard),
-      realm: Keyword.get(opts, :realm),
+      agent: Keyword.get(opts, :agent),
       # The same call re-dispatched after a worker dies carries the same key.
       # A worker that has already done the side effect answers from what it
       # kept instead of doing it again.
@@ -440,20 +440,20 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
-  def handle_cast({:unregister, tenant_id, worker_id, channel_pid}, state) do
-    key = {tenant_id, worker_id}
+  def handle_cast({:unregister, account_id, worker_id, channel_pid}, state) do
+    key = {account_id, worker_id}
 
     case state.workers[key] do
       %{channel_pid: stored_pid, monitor_ref: ref} = worker
       when is_nil(channel_pid) or stored_pid == channel_pid ->
         Process.demonitor(ref, [:flush])
-        Logger.info("Worker #{worker_id} unregistered from tenant #{tenant_id}")
+        Logger.info("Worker #{worker_id} unregistered from tenant #{account_id}")
         mark_gard_disconnected(worker)
 
         state = %{state | workers: Map.delete(state.workers, key)}
-        # Fail this worker's in-flight tasks so agents retry instead of hanging
+        # Fail this worker's in-flight tasks so subagents retry instead of hanging
         # until the task timeout. Precise per-worker reclaim leaves any other
-        # worker on the same tenant untouched.
+        # worker on the same account untouched.
         {:noreply, reclaim_worker_tasks(state, key)}
 
       _stale_or_missing ->
@@ -463,19 +463,19 @@ defmodule Norns.Workers.WorkerRegistry do
     end
   end
 
-  def handle_cast({:unregister_serverless, tenant_id, worker_id}, state) do
-    {:noreply, %{state | serverless: Map.delete(state.serverless, {tenant_id, worker_id})}}
+  def handle_cast({:unregister_serverless, account_id, worker_id}, state) do
+    {:noreply, %{state | serverless: Map.delete(state.serverless, {account_id, worker_id})}}
   end
 
-  def handle_cast({:drain, tenant_id, worker_id}, state) do
-    key = {tenant_id, worker_id}
+  def handle_cast({:drain, account_id, worker_id}, state) do
+    key = {account_id, worker_id}
 
     case state.workers[key] do
       nil ->
         {:noreply, state}
 
       worker ->
-        Logger.info("Worker #{worker_id} draining (tenant #{tenant_id})")
+        Logger.info("Worker #{worker_id} draining (tenant #{account_id})")
         {:noreply, put_in(state.workers[key], %{worker | draining: true})}
     end
   end
@@ -506,9 +506,9 @@ defmodule Norns.Workers.WorkerRegistry do
     end
   end
 
-  def handle_cast({:kick_gard_workers, tenant_id, gard_id}, state) do
+  def handle_cast({:kick_gard_workers, account_id, gard_id}, state) do
     state.workers
-    |> Enum.filter(fn {{tid, _}, w} -> tid == tenant_id and w.gard == gard_id end)
+    |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and w.gard == gard_id end)
     |> Enum.each(fn {_, w} -> send(w.channel_pid, :gard_destroyed) end)
 
     # The channel stops itself, which runs its terminate → unregister → the
@@ -520,12 +520,12 @@ defmodule Norns.Workers.WorkerRegistry do
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     case Enum.find(state.workers, fn {_, w} -> w.monitor_ref == ref end) do
-      {{tenant_id, worker_id} = key, worker} ->
-        Logger.info("Worker #{worker_id} disconnected from tenant #{tenant_id}")
+      {{account_id, worker_id} = key, worker} ->
+        Logger.info("Worker #{worker_id} disconnected from tenant #{account_id}")
         mark_gard_disconnected(worker)
         state = %{state | workers: Map.delete(state.workers, key)}
 
-        # Fail this worker's in-flight tasks — the agent retry policy re-dispatches
+        # Fail this worker's in-flight tasks — the subagent retry policy re-dispatches
         {:noreply, reclaim_worker_tasks(state, key)}
 
       nil ->
@@ -543,32 +543,32 @@ defmodule Norns.Workers.WorkerRegistry do
   # -- Helpers --
 
   # A task found no connected worker and was queued. Wake a sleeping worker
-  # that declared the tool (or `"__llm__"` capability) for this tenant, if
+  # that declared the tool (or `"__llm__"` capability) for this account, if
   # one exists, is not already connected, and was not woken moments ago.
-  defp wake_for(state, tenant_id, gard, realm, tool_name) do
+  defp wake_for(state, account_id, gard, agent, tool_name) do
     state.serverless
     |> Enum.filter(fn {{tid, _}, %{worker: w}} ->
-      tid == tenant_id and gard == nil and serves?(w, tool_name) and
-        serves_realm?(ServerlessWorker.realms(w), realm)
+      tid == account_id and gard == nil and serves?(w, tool_name) and
+        serves_agent?(ServerlessWorker.agents(w), agent)
     end)
     |> Enum.reduce(state, fn {key, _}, acc -> maybe_wake(acc, key) end)
   end
 
-  # Wake `key` if anything in its tenant's queue is for it.
+  # Wake `key` if anything in its account's queue is for it.
   defp wake_if_queued(state, key) do
     case state.serverless[key] do
       nil ->
         state
 
       %{worker: w} ->
-        {tenant_id, _} = key
+        {account_id, _} = key
 
         queued? =
-          tenant_id
+          account_id
           |> TaskQueue.peek()
           |> Enum.any?(fn task ->
             Map.get(task, :gard) == nil and serves?(w, task.tool_name) and
-              serves_realm?(ServerlessWorker.realms(w), Map.get(task, :realm))
+              serves_agent?(ServerlessWorker.agents(w), Map.get(task, :agent))
           end)
 
         if queued?, do: maybe_wake(state, key), else: state
@@ -587,7 +587,7 @@ defmodule Norns.Workers.WorkerRegistry do
         state
 
       true ->
-        Logger.info("Waking serverless worker #{w.worker_id} (tenant #{w.tenant_id})")
+        Logger.info("Waking serverless worker #{w.worker_id} (tenant #{w.account_id})")
         Wake.wake_async(w)
         Process.send_after(self(), {:rewake, key}, wake_cooldown_ms())
 
@@ -608,7 +608,7 @@ defmodule Norns.Workers.WorkerRegistry do
   defp persist_woken_at(%ServerlessWorker{} = w, at) do
     Task.start(fn ->
       try do
-        Norns.Workers.ServerlessWorkers.mark_woken(w.tenant_id, w.worker_id, at)
+        Norns.Workers.ServerlessWorkers.mark_woken(w.account_id, w.worker_id, at)
       rescue
         e -> Logger.warning("failed to record wake of #{w.worker_id}: #{Exception.message(e)}")
       catch
@@ -634,7 +634,7 @@ defmodule Norns.Workers.WorkerRegistry do
   # One function for all three ways a task is placed — first dispatch, flush
   # after a worker connects, and re-dispatch after one dies — so a task keeps
   # its identity across every one of them. The `task_id` is what the waiting
-  # agent process correlates on, and the `idempotency_key` is what lets a
+  # subagent process correlates on, and the `idempotency_key` is what lets a
   # worker recognise a call it already ran.
   #
   # Strict gard equality (nil == nil, "a" == "a"): no-gard runs never grab a
@@ -645,12 +645,12 @@ defmodule Norns.Workers.WorkerRegistry do
   # (`available_tools`). Resolving there rather than here is what keeps a
   # gard's `read_file` from landing on a service worker that happens to
   # serve the same name while the gard's worker is reconnecting — the task
-  # waits for its gard instead. The :default-tenant fallback in pick_worker
+  # waits for its gard instead. The :default-account fallback in pick_worker
   # only ever holds no-gard workers, so it can only fire when gard is nil.
   defp place_tool_task(state, task) do
     {worker, state} =
-      pick_worker(state, task.tenant_id, task.tool_name, nil, fn w ->
-        dispatchable?(w) and w.gard == task.gard and serves_realm?(w, Map.get(task, :realm)) and
+      pick_worker(state, task.account_id, task.tool_name, nil, fn w ->
+        dispatchable?(w) and w.gard == task.gard and serves_agent?(w, Map.get(task, :agent)) and
           Enum.any?(w.tools, &(tool_name(&1) == task.tool_name))
       end)
 
@@ -660,35 +660,35 @@ defmodule Norns.Workers.WorkerRegistry do
 
         put_in(state.pending[task.task_id], %{
           from_pid: task.from_pid,
-          tenant_id: task.tenant_id,
+          account_id: task.account_id,
           type: :tool,
           worker_key: key,
           task: task
         })
 
       nil ->
-        TaskQueue.enqueue(task.tenant_id, task)
-        wake_for(state, task.tenant_id, task.gard, Map.get(task, :realm), task.tool_name)
+        TaskQueue.enqueue(task.account_id, task)
+        wake_for(state, task.account_id, task.gard, Map.get(task, :agent), task.tool_name)
     end
   end
 
-  # Tool definitions the workers in `gard` (nil: no gard) serve for a tenant,
-  # one per name. Only tenant-specific workers, not the default worker. A
+  # Tool definitions the workers in `gard` (nil: no gard) serve for an account,
+  # one per name. Only account-specific workers, not the default worker. A
   # sleeping worker's declared tools are as real as a connected one's — a
   # call to one wakes it — and serverless workers have no gard, so they
   # count on the no-gard side only. Dedup so a worker that is awake right
   # now does not list its tools twice.
-  defp tool_defs_serving(state, tenant_id, gard, realm) do
+  defp tool_defs_serving(state, account_id, gard, agent) do
     connected =
       state.workers
-      |> Enum.filter(fn {{tid, _}, w} -> tid == tenant_id and w.gard == gard and serves_realm?(w, realm) end)
+      |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and w.gard == gard and serves_agent?(w, agent) end)
       |> Enum.flat_map(fn {_, worker} -> worker.tools end)
 
     declared =
       if gard == nil do
         state.serverless
         |> Enum.filter(fn {{tid, _}, %{worker: w}} ->
-          tid == tenant_id and serves_realm?(ServerlessWorker.realms(w), realm)
+          tid == account_id and serves_agent?(ServerlessWorker.agents(w), agent)
         end)
         |> Enum.flat_map(fn {_, %{worker: w}} -> w.tools end)
       else
@@ -713,7 +713,7 @@ defmodule Norns.Workers.WorkerRegistry do
   # A worker died holding tasks. Re-dispatch its tool calls; only give up on
   # one after `@max_tool_attempts` tries.
   #
-  # The alternative — telling the agent the tool failed — sounds safer and is
+  # The alternative — telling the subagent the tool failed — sounds safer and is
   # worse. Core cannot know whether the side effect happened, so the model
   # gets "worker disconnected" and retries, and that retry is a *new* call at
   # a new step with a new idempotency key, which no worker can recognise. The
@@ -760,10 +760,10 @@ defmodule Norns.Workers.WorkerRegistry do
   # Isolated in an unlinked task: the registry holds every worker connection,
   # so a database hiccup must not crash it. The status write is best-effort
   # bookkeeping — a reconnecting worker re-claims the gard regardless.
-  defp mark_gard_disconnected(%{gard: gard, tenant_id: tenant_id}) when not is_nil(gard) do
+  defp mark_gard_disconnected(%{gard: gard, account_id: account_id}) when not is_nil(gard) do
     Task.start(fn ->
       try do
-        Norns.Gards.mark_disconnected(tenant_id, gard)
+        Norns.Gards.mark_disconnected(account_id, gard)
       rescue
         e -> Logger.warning("failed to mark gard #{gard} disconnected: #{Exception.message(e)}")
       catch
@@ -784,7 +784,7 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :agent_id, :run_id, :idempotency_key])
+    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :idempotency_key])
   end
 
   defp llm_task_payload(task) do
@@ -809,19 +809,19 @@ defmodule Norns.Workers.WorkerRegistry do
   # announced it is shutting down. In-flight tasks are unaffected either way.
   defp dispatchable?(worker), do: Process.alive?(worker.channel_pid) and not worker.draining
 
-  # Whether a worker (or a realm scope) serves a run of `realm`. A task with
-  # no realm comes from a caller that predates realms and matches any
-  # worker; every agent run names its realm. The `:default`-tenant pool
-  # registers without a scope and serves every realm.
-  defp serves_realm?(_scope, nil), do: true
-  defp serves_realm?(:all, _realm), do: true
-  defp serves_realm?(ids, realm) when is_list(ids), do: realm in ids
-  defp serves_realm?(%{} = worker, realm), do: serves_realm?(Map.get(worker, :realms, :all), realm)
+  # Whether a worker (or an agent scope) serves a run of `agent`. A task with
+  # no agent comes from a caller that predates agents and matches any
+  # worker; every subagent run names its agent. The `:default`-account pool
+  # registers without a scope and serves every agent.
+  defp serves_agent?(_scope, nil), do: true
+  defp serves_agent?(:all, _agent), do: true
+  defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
+  defp serves_agent?(%{} = worker, agent), do: serves_agent?(Map.get(worker, :agents, :all), agent)
 
   # Pick a worker for one task, rotating through every worker that matches
   # so consecutive tasks for the same tool land on different workers. The
-  # tenant's own workers are preferred; the `:default` pool is only
-  # consulted when the tenant has none that match. Candidates are ordered by
+  # account's own workers are preferred; the `:default` pool is only
+  # consulted when the account has none that match. Candidates are ordered by
   # key so the rotation is stable across calls, and the cursor advances
   # only on a hit so an idle period does not skew the next pick.
   #
@@ -829,9 +829,9 @@ defmodule Norns.Workers.WorkerRegistry do
   # (`preferred`, the channel pid behind a pending delta) stays on that
   # worker when it still matches, so the delta applies instead of a full
   # resend. Such a pick leaves the cursor alone: it is affinity, not a turn.
-  defp pick_worker(state, tenant_id, tool_name, preferred, matcher) do
+  defp pick_worker(state, account_id, tool_name, preferred, matcher) do
     candidates =
-      matching_workers(state, tenant_id, matcher)
+      matching_workers(state, account_id, matcher)
       |> case do
         [] -> matching_workers(state, :default, matcher)
         own -> own
@@ -847,18 +847,18 @@ defmodule Norns.Workers.WorkerRegistry do
         {preferred, state}
 
       true ->
-        cursor = Map.get(state.rotation, {tenant_id, tool_name}, 0)
+        cursor = Map.get(state.rotation, {account_id, tool_name}, 0)
         picked = Enum.at(candidates, rem(cursor, length(candidates)))
-        {picked, put_in(state.rotation[{tenant_id, tool_name}], cursor + 1)}
+        {picked, put_in(state.rotation[{account_id, tool_name}], cursor + 1)}
     end
   end
 
   defp preferred_worker({pid, _delta}) when is_pid(pid), do: pid
   defp preferred_worker(_), do: nil
 
-  defp matching_workers(state, tenant_id, matcher) do
+  defp matching_workers(state, account_id, matcher) do
     state.workers
-    |> Enum.filter(fn {{tid, _}, worker} -> tid == tenant_id and matcher.(worker) end)
+    |> Enum.filter(fn {{tid, _}, worker} -> tid == account_id and matcher.(worker) end)
     |> Enum.sort_by(fn {key, _} -> key end)
   end
 

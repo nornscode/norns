@@ -133,10 +133,10 @@ defmodule Norns.Workers.WorkerRegistryTest do
       assert_receive {:push_tool_task, %{task_id: ^task_id}}, 1_000
 
       # The worker crashes and its container reconnects: a fresh registration
-      # arrives under the same {tenant, worker_id} key. The call it was holding
+      # arrives under the same {account, worker_id} key. The call it was holding
       # goes to the new incarnation *as the same call* — same task id, same
       # idempotency key — so a worker that already ran it can say so. Telling
-      # the agent it failed would instead produce a retry at a new step with a
+      # the subagent it failed would instead produce a retry at a new step with a
       # new key, and the side effect would happen twice.
       :ok = WorkerRegistry.register_worker(1, "recon", self(), tools)
 
@@ -156,7 +156,7 @@ defmodule Norns.Workers.WorkerRegistryTest do
 
       # Each reconnect re-dispatches it once more. A task that keeps killing
       # whatever runs it is more likely to be the cause than the victim, so
-      # after the cap the agent is told and can decide.
+      # after the cap the subagent is told and can decide.
       for _ <- 1..3 do
         :ok = WorkerRegistry.register_worker(1, "poisoned", self(), tools)
       end
@@ -174,13 +174,13 @@ defmodule Norns.Workers.WorkerRegistryTest do
 
       {:ok, task_id} = WorkerRegistry.dispatch_task(1, "tool_a", %{}, from_pid: self())
 
-      # Disconnecting a different worker on the same tenant must not touch this task.
+      # Disconnecting a different worker on the same account must not touch this task.
       WorkerRegistry.unregister_worker(1, "wb")
       refute_receive {:task_result, ^task_id, _}, 300
 
       # Disconnecting the owning worker reclaims it. Nothing else serves
       # tool_a, so it waits in the queue for one that does — still the same
-      # call, not a failure the agent has to interpret.
+      # call, not a failure the subagent has to interpret.
       WorkerRegistry.unregister_worker(1, "wa")
       refute_receive {:task_result, ^task_id, _}, 300
 
@@ -193,7 +193,7 @@ defmodule Norns.Workers.WorkerRegistryTest do
     # Issue #3: a worker that died holding an LLM call left the run flagged
     # `running` forever and the conversation locked behind a 409. Unlike a
     # tool call there is nothing to re-dispatch identically — the call has no
-    # idempotency key and no side effect — so the agent has to be told, and
+    # idempotency key and no side effect — so the subagent has to be told, and
     # told promptly, so its retry policy can run.
     test "a lost LLM call is reported to the agent rather than left in flight" do
       :ok = WorkerRegistry.register_worker(1, "llm-crash", self(), [], capabilities: [:llm])

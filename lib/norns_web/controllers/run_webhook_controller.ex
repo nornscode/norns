@@ -4,20 +4,20 @@ defmodule NornsWeb.RunWebhookController do
   alias Norns.Runs.RunWebhooks
 
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
-    data = tenant.id |> RunWebhooks.list_run_webhooks(NornsWeb.RealmScope.realms(conn)) |> Enum.map(&NornsWeb.JSON.run_webhook/1)
+    account = conn.assigns.current_account
+    data = account.id |> RunWebhooks.list_run_webhooks(NornsWeb.AgentScope.agents(conn)) |> Enum.map(&NornsWeb.JSON.run_webhook/1)
     json(conn, %{data: data})
   end
 
   # The secret appears in this response and nowhere else afterwards.
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    with {:ok, realm_id} <- webhook_realm(conn, params) do
+    with {:ok, agent_id} <- webhook_agent(conn, params) do
       attrs =
         params
-        |> Map.drop(["secret", "realm"])
-        |> Map.merge(%{"tenant_id" => tenant.id, "realm_id" => realm_id})
+        |> Map.drop(["secret", "agent"])
+        |> Map.merge(%{"account_id" => account.id, "agent_id" => agent_id})
 
       case RunWebhooks.create_run_webhook(attrs) do
         {:ok, webhook} ->
@@ -29,7 +29,7 @@ defmodule NornsWeb.RunWebhookController do
           conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
     else
-      {:error, message} -> conn |> put_status(422) |> json(%{error: %{realm: [message]}})
+      {:error, message} -> conn |> put_status(422) |> json(%{error: %{agent: [message]}})
     end
   end
 
@@ -41,7 +41,7 @@ defmodule NornsWeb.RunWebhookController do
 
   def update(conn, %{"id" => id} = params) do
     with {:ok, webhook} <- fetch(conn, id) do
-      attrs = Map.drop(params, ["id", "tenant_id", "secret", "realm_id", "realm"])
+      attrs = Map.drop(params, ["id", "account_id", "secret", "agent_id", "agent"])
 
       case RunWebhooks.update_run_webhook(webhook, attrs) do
         {:ok, webhook} ->
@@ -81,20 +81,20 @@ defmodule NornsWeb.RunWebhookController do
     end
   end
 
-  # A key over all realms may leave the realm out: the webhook then hears
-  # every realm. A narrower key's webhook is always one of its realms.
-  defp webhook_realm(conn, params) do
-    named? = Map.get(params, "realm") not in [nil, ""] or Map.get(params, "realm_id") not in [nil, ""]
+  # A key over all agents may leave the agent out: the webhook then hears
+  # every agent. A narrower key's webhook is always one of its agents.
+  defp webhook_agent(conn, params) do
+    named? = Map.get(params, "agent") not in [nil, ""] or Map.get(params, "agent_id") not in [nil, ""]
 
-    if NornsWeb.RealmScope.realms(conn) == :all and not named? do
+    if NornsWeb.AgentScope.agents(conn) == :all and not named? do
       {:ok, nil}
     else
-      with {:ok, realm} <- NornsWeb.RealmScope.realm_for_create(conn, params), do: {:ok, realm.id}
+      with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params), do: {:ok, agent.id}
     end
   end
 
   defp fetch(conn, id) do
-    case RunWebhooks.get_run_webhook(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
+    case RunWebhooks.get_run_webhook(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn)) do
       nil -> {:error, :not_found}
       webhook -> {:ok, webhook}
     end

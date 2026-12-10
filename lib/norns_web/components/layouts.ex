@@ -7,20 +7,20 @@ defmodule NornsWeb.Layouts do
   # The first section has no heading: its links sit at the top level.
   @core_nav [
     {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
-    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"realms & keys", "/realms"}]}
+    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}]}
   ]
 
   # Collapsed by default and always last (see the app layout).
-  @admin_nav {"admin", [{"costs", "/costs"}]}
+  @admin_nav {"account", [{"keys", "/keys"}, {"costs", "/costs"}]}
 
   @doc """
-  The sidebar's sections for a tenant: core's, then the embedding app's
-  (`extra_nav/1`), then "admin". An app section whose heading matches one of
+  The sidebar's sections for an account: core's, then the embedding app's
+  (`extra_nav/1`), then "account". An app section whose heading matches one of
   core's adds its links to the end of that section instead of starting
   another. A `nil` heading is the untitled top-level section.
   """
-  def nav_sections(tenant) do
-    Enum.reduce(extra_nav(tenant), @core_nav ++ [@admin_nav], fn {heading, links}, sections ->
+  def nav_sections(account) do
+    Enum.reduce(extra_nav(account), @core_nav ++ [@admin_nav], fn {heading, links}, sections ->
       if List.keymember?(sections, heading, 0) do
         Enum.map(sections, fn
           {^heading, existing} -> {heading, existing ++ links}
@@ -37,18 +37,18 @@ defmodule NornsWeb.Layouts do
   `config :norns, :extra_nav`:
 
     * a list of `{label, path}` links, shown under "more";
-    * `{module, function}`, called with the signed-in tenant (or `nil`) and
+    * `{module, function}`, called with the signed-in account (or `nil`) and
       returning `[{heading, [{label, path}]}]`, so an app can show a section
-      to some tenants only (an operator section, say). A heading core
-      already uses (`nil` for the top level, "infrastructure", "admin") adds
+      to some accounts only (an operator section, say). A heading core
+      already uses (`nil` for the top level, "infrastructure", "account") adds
       to that section.
 
   Sections with no links are not shown.
   """
-  def extra_nav(tenant) do
+  def extra_nav(account) do
     sections =
       case Application.get_env(:norns, :extra_nav, []) do
-        {module, function} -> apply(module, function, [tenant])
+        {module, function} -> apply(module, function, [account])
         links when is_list(links) -> [{"more", links}]
       end
 

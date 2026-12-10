@@ -1,24 +1,24 @@
 defmodule NornsWeb.ApiKeyController do
   use NornsWeb, :controller
 
-  alias Norns.Tenants
+  alias Norns.Accounts
 
-  # Only a key over all realms reaches this controller: the Auth plug turns
-  # worker keys away from every REST route, and RequireAllRealms turns away
-  # keys over some realms, so no narrower key can mint a wider one.
+  # Only a key over all agents reaches this controller: the Auth plug turns
+  # worker keys away from every REST route, and RequireAllAgents turns away
+  # keys over some agents, so no narrower key can mint a wider one.
   #
-  # Scopes: %{"kind" => "api", "realms" => "all" | [id or slug, ...]} or
+  # Scopes: %{"kind" => "api", "agents" => "all" | [id or slug, ...]} or
   # %{"kind" => "worker", "gard_id" => id, "capabilities" => [...]}.
 
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
-    json(conn, %{data: Enum.map(Tenants.list_api_keys(tenant.id), &NornsWeb.JSON.api_key/1)})
+    account = conn.assigns.current_account
+    json(conn, %{data: Enum.map(Accounts.list_api_keys(account.id), &NornsWeb.JSON.api_key/1)})
   end
 
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    case Tenants.create_api_key(tenant.id, Map.take(params, ["name", "scope"])) do
+    case Accounts.create_api_key(account.id, Map.take(params, ["name", "scope"])) do
       {:ok, key} ->
         # The token is returned exactly once, here. List never includes it.
         data = key |> NornsWeb.JSON.api_key() |> Map.put(:token, key.token)
@@ -30,9 +30,9 @@ defmodule NornsWeb.ApiKeyController do
   end
 
   def delete(conn, %{"name" => name}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    case Tenants.revoke_api_key(tenant.id, name) do
+    case Accounts.revoke_api_key(account.id, name) do
       :ok -> send_resp(conn, 204, "")
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
     end

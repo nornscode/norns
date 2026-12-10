@@ -1,10 +1,10 @@
 defmodule Norns.Triggers.Trigger do
   @moduledoc """
-  Something that starts a run on an agent without a person sending a message:
+  Something that starts a run on a subagent without a person sending a message:
   a schedule, or an event.
 
-  Triggers are Norns data, not worker config — a composed agent has no repo
-  for a schedule to live in (see `docs/plan-agent-builder.md`). `message` is
+  Triggers are Norns data, not worker config — a composed subagent has no repo
+  for a schedule to live in (see `docs/plan-subagent-builder.md`). `message` is
   the content the run starts with, as if a user had sent it.
 
   ## Kinds
@@ -19,11 +19,11 @@ defmodule Norns.Triggers.Trigger do
       that day, and one repeated fires in each of its two hours.
 
     * `"event"` — fires when something POSTs an event named `event` to
-      `/api/v1/events` (see `Norns.Triggers.fire_event/3`). `event_filter`
+      `/api/v2/events` (see `Norns.Triggers.fire_event/3`). `event_filter`
       narrows it: every key must equal the same top-level key of the event's
       payload (`%{"place" => "gym"}` fires only for the gym). The message
       may name payload values as `{{dot.path}}`; a message that names none
-      has the event and its payload appended, so the agent always sees what
+      has the event and its payload appended, so the subagent always sees what
       happened. `cron` is unused.
 
   `conversation_key` is optional: unset, every firing starts a fresh
@@ -51,8 +51,8 @@ defmodule Norns.Triggers.Trigger do
     field :enabled, :boolean, default: true
     field :last_fired_at, :utc_datetime_usec
 
-    belongs_to :tenant, Norns.Tenants.Tenant
-    belongs_to :agent, Norns.Agents.Agent
+    belongs_to :account, Norns.Accounts.Account
+    belongs_to :subagent, Norns.Subagents.Subagent
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -66,8 +66,8 @@ defmodule Norns.Triggers.Trigger do
   def changeset(trigger, attrs) do
     trigger
     |> cast(attrs, [
-      :tenant_id,
-      :agent_id,
+      :account_id,
+      :subagent_id,
       :name,
       :kind,
       :cron,
@@ -78,12 +78,12 @@ defmodule Norns.Triggers.Trigger do
       :conversation_key,
       :enabled
     ])
-    |> validate_required([:tenant_id, :agent_id, :name, :message])
+    |> validate_required([:account_id, :subagent_id, :name, :message])
     |> validate_inclusion(:kind, @kinds)
     |> validate_kind()
     |> validate_timezone()
-    |> unique_constraint([:tenant_id, :name])
-    |> foreign_key_constraint(:agent_id)
+    |> unique_constraint([:account_id, :name])
+    |> foreign_key_constraint(:subagent_id)
   end
 
   defp validate_kind(changeset) do

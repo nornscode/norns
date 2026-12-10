@@ -4,14 +4,14 @@ defmodule NornsWeb.GardController do
   alias Norns.Gards
 
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
-    gards = Gards.list_gards(tenant.id)
+    account = conn.assigns.current_account
+    gards = Gards.list_gards(account.id)
     json(conn, %{data: Enum.map(gards, &NornsWeb.JSON.gard/1)})
   end
 
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
-    attrs = Map.put(params, "tenant_id", tenant.id)
+    account = conn.assigns.current_account
+    attrs = Map.put(params, "account_id", account.id)
 
     case Gards.create_gard(attrs) do
       {:ok, gard} ->
@@ -26,9 +26,9 @@ defmodule NornsWeb.GardController do
   end
 
   def show(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    with {:ok, gard} <- fetch_gard(tenant.id, id) do
+    with {:ok, gard} <- fetch_gard(account.id, id) do
       data =
         gard
         |> NornsWeb.JSON.gard()
@@ -39,10 +39,10 @@ defmodule NornsWeb.GardController do
   end
 
   def update(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    with {:ok, gard} <- fetch_gard(tenant.id, id) do
-      attrs = Map.drop(params, ["id", "tenant_id", "status", "claim_token"])
+    with {:ok, gard} <- fetch_gard(account.id, id) do
+      attrs = Map.drop(params, ["id", "account_id", "status", "claim_token"])
 
       case Gards.update_gard(gard, attrs) do
         {:ok, gard} ->
@@ -55,11 +55,11 @@ defmodule NornsWeb.GardController do
   end
 
   def delete(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     force = Map.get(params, "force") in [true, "true"]
 
-    with {:ok, gard} <- fetch_gard(tenant.id, id) do
-      case Gards.destroy(tenant.id, gard.id, force: force) do
+    with {:ok, gard} <- fetch_gard(account.id, id) do
+      case Gards.destroy(account.id, gard.id, force: force) do
         :ok ->
           send_resp(conn, 204, "")
 
@@ -75,15 +75,15 @@ defmodule NornsWeb.GardController do
   end
 
   def ports(conn, %{"gard_id" => id}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    with {:ok, gard} <- fetch_gard(tenant.id, id) do
+    with {:ok, gard} <- fetch_gard(account.id, id) do
       json(conn, %{data: Enum.map(Gards.list_ports(gard.id), &NornsWeb.JSON.gard_port/1)})
     end
   end
 
-  defp fetch_gard(tenant_id, id) do
-    case Gards.get_gard(tenant_id, id) do
+  defp fetch_gard(account_id, id) do
+    case Gards.get_gard(account_id, id) do
       nil -> {:error, :not_found}
       gard -> {:ok, gard}
     end

@@ -1,19 +1,19 @@
 defmodule Norns.Tools.Builtins do
-  @moduledoc "Built-in orchestrator-level tools, intercepted by the agent process."
+  @moduledoc "Built-in orchestrator-level tools, intercepted by the subagent process."
 
   alias Norns.Tools.Tool
 
   @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run)
 
   def all do
-    [wait(), ask_human(), launch_agent(), list_agents(), list_runs(), inspect_run()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run()]
   end
 
   @doc "Names of every built-in, in `all/0` order."
   @spec names() :: [String.t()]
   def names, do: @names
 
-  @doc "Whether `name` is a built-in's — one the agent process intercepts rather than dispatches."
+  @doc "Whether `name` is a built-in's — one the subagent process intercepts rather than dispatches."
   @spec builtin?(term()) :: boolean()
   def builtin?(name), do: name in @names
 
@@ -48,7 +48,7 @@ defmodule Norns.Tools.Builtins do
     }
   end
 
-  defp launch_agent do
+  defp launch_subagent do
     %Tool{
       name: "launch_agent",
       description: "Launch another agent as a sub-task and wait for its result. The child agent will run asynchronously and the result will be returned when it completes. You may optionally pass context to give the child agent relevant history and data from the current conversation.",
@@ -79,7 +79,7 @@ defmodule Norns.Tools.Builtins do
     }
   end
 
-  defp list_agents do
+  defp list_subagents do
     %Tool{
       name: "list_agents",
       description: "List all available agents that can be launched as sub-tasks.",

@@ -28,7 +28,7 @@ defmodule Norns.TestWorker do
   @impl true
   def init(opts) do
     tools = Keyword.get(opts, :tools, [])
-    tenant = Keyword.get(opts, :tenant, :default)
+    account = Keyword.get(opts, :account, :default)
     worker_id = Keyword.get(opts, :worker_id, "test-worker")
     capabilities = Keyword.get(opts, :capabilities, [:llm, :tools])
     features = Keyword.get(opts, :features, [])
@@ -37,7 +37,7 @@ defmodule Norns.TestWorker do
     tool_defs = Enum.map(tools, &Tool.to_def/1)
 
     WorkerRegistry.register_worker(
-      tenant,
+      account,
       worker_id,
       self(),
       tool_defs,
@@ -99,7 +99,7 @@ defmodule Norns.TestWorker do
 
   # With `features: [:message_cache]` this worker keeps the history it was
   # last sent for each run, and core may send the change instead of the list
-  # (`messages_delta`; the protocol is `Norns.Agents.HistoryDelta`). A delta
+  # (`messages_delta`; the protocol is `Norns.Subagents.HistoryDelta`). A delta
   # on a base this worker does not hold is answered with `message_cache_miss`
   # and core resends in full. A compaction task's messages are a prefix to
   # summarise, not the history, so they leave the cache alone.

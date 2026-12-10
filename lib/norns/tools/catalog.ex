@@ -1,12 +1,12 @@
 defmodule Norns.Tools.Catalog do
   @moduledoc """
-  What tools an agent in a given tenant can actually call right now.
+  What tools a subagent in a given account can actually call right now.
 
-  The tool list an agent is offered is composed from built-ins, the tools an
-  agent was handed directly, and the tools advertised by connected workers,
+  The tool list a subagent is offered is composed from built-ins, the tools an
+  subagent was handed directly, and the tools advertised by connected workers,
   deduplicated by name. That composition was previously repeated at each call
   site, which meant a page or an API could describe a tool surface that didn't
-  match what agents were really given. It lives here instead.
+  match what subagents were really given. It lives here instead.
 
   Worker tools are only real while their worker is connected. A tool that
   vanishes when a container restarts is not the same kind of thing as a
@@ -14,21 +14,21 @@ defmodule Norns.Tools.Catalog do
   `:worker` as conditional.
   """
 
-  alias Norns.Agents.ToolPolicy
+  alias Norns.Subagents.ToolPolicy
   alias Norns.Tools.Builtins
   alias Norns.Workers.WorkerRegistry
 
   @doc """
-  Tools available to `tenant_id`, deduplicated by name.
+  Tools available to `account_id`, deduplicated by name.
 
-  Precedence: built-ins first, then the agent's own, then worker. An earlier
+  Precedence: built-ins first, then the subagent's own, then worker. An earlier
   entry shadows a later one with the same name, so a worker cannot displace a
   built-in.
 
   Options, all of which narrow the list the way dispatch narrows it:
 
-    * `:extra` — tools handed straight to an agent (its def's own list)
-    * `:policy` — a `Norns.Agents.ToolPolicy`; its allowlist filters
+    * `:extra` — tools handed straight to a subagent (its def's own list)
+    * `:policy` — a `Norns.Subagents.ToolPolicy`; its allowlist filters
       `:extra` and worker tools, and its `builtins` list filters the
       built-ins. A withheld built-in's name stays reserved: a worker tool by
       that name is not offered in its place, since dispatch would intercept
@@ -37,19 +37,19 @@ defmodule Norns.Tools.Catalog do
       gard winning a name collision; each carries the gard dispatch will
       send it to (`Tool.gard`). Without it, no-gard workers' tools only. A
       list offered to a model must only name tools dispatch can reach
-    * `:realm` — only worker tools of workers serving that realm (the
-      agent's). Without it, every realm's
+    * `:agent` — only worker tools of workers serving that agent (the
+      subagent's). Without it, every agent's
 
-  With no options this is the tenant-wide view a tools page wants. With all
-  of them it is exactly what one agent is offered on its next step — and that
-  is the point: an agent used to compose this itself, so the page could
-  describe a tool surface no agent actually had.
+  With no options this is the account-wide view a tools page wants. With all
+  of them it is exactly what one subagent is offered on its next step — and that
+  is the point: a subagent used to compose this itself, so the page could
+  describe a tool surface no subagent actually had.
   """
-  @spec for_tenant(term(), keyword()) :: [Norns.Tools.Tool.t()]
-  def for_tenant(tenant_id, opts \\ []) do
+  @spec for_account(term(), keyword()) :: [Norns.Tools.Tool.t()]
+  def for_account(account_id, opts \\ []) do
     policy = Keyword.get(opts, :policy, %ToolPolicy{})
     extra = ToolPolicy.filter(policy, Keyword.get(opts, :extra, []))
-    worker = ToolPolicy.filter(policy, WorkerRegistry.available_tools(tenant_id, Keyword.take(opts, [:gard, :realm])))
+    worker = ToolPolicy.filter(policy, WorkerRegistry.available_tools(account_id, Keyword.take(opts, [:gard, :agent])))
 
     builtins = ToolPolicy.filter(policy, Builtins.all())
     others = Enum.reject(extra ++ worker, &Builtins.builtin?(&1.name))
@@ -60,22 +60,22 @@ defmodule Norns.Tools.Catalog do
   @doc """
   Context a caller needs to interpret an empty or short tool list.
 
-  `workers_connected: 0` means nothing is serving tools *for this tenant*.
+  `workers_connected: 0` means nothing is serving tools *for this account*.
 
   `llm_available` has wider scope on purpose: LLM dispatch falls back to
-  `:default`-tenant workers, which serve every tenant, while tool dispatch does
+  `:default`-account workers, which serve every account, while tool dispatch does
   not. So `workers_connected: 0` alongside `llm_available: true` is coherent,
-  not a contradiction — a shared LLM worker can run the agent's reasoning while
+  not a contradiction — a shared LLM worker can run the subagent's reasoning while
   it has no tools of its own to call.
   """
   @spec availability(term()) :: map()
-  def availability(tenant_id) do
-    workers = WorkerRegistry.connected_workers(tenant_id)
+  def availability(account_id) do
+    workers = WorkerRegistry.connected_workers(account_id)
 
     %{
       workers_connected: length(workers),
       workers: workers,
-      llm_available: WorkerRegistry.llm_available?(tenant_id)
+      llm_available: WorkerRegistry.llm_available?(account_id)
     }
   end
 

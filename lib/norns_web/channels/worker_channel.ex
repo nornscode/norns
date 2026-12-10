@@ -2,24 +2,24 @@ defmodule NornsWeb.WorkerChannel do
   use NornsWeb, :channel
 
   require Logger
-  alias Norns.{Gards, Realms, Tenants}
+  alias Norns.{Gards, Agents, Accounts}
   alias Norns.Gards.Gard
-  alias Norns.Tenants.ApiKey
+  alias Norns.Accounts.ApiKey
   alias Norns.Workers.{ServerlessWorker, ServerlessWorkers, WorkerRegistry}
 
   @impl true
   def join("worker:lobby", params, socket) do
     with :ok <- validate_registration(params),
          {:ok, capabilities} <- parse_capabilities(Map.get(params, "capabilities")),
-         tenant_id <- socket.assigns.tenant_id,
+         account_id <- socket.assigns.account_id,
          :ok <- check_key_scope(socket.assigns[:api_key], capabilities, params),
-         {:ok, realms} <- worker_realms(tenant_id, Map.get(socket.assigns, :realms, :all), params),
-         {:ok, gard_id} <- claim_gard(tenant_id, params),
-         :ok <- WorkerRegistry.register_worker(tenant_id, params["worker_id"], self(), params["tools"],
+         {:ok, agents} <- worker_agents(account_id, Map.get(socket.assigns, :agents, :all), params),
+         {:ok, gard_id} <- claim_gard(account_id, params),
+         :ok <- WorkerRegistry.register_worker(account_id, params["worker_id"], self(), params["tools"],
            capabilities: capabilities,
            features: parse_features(Map.get(params, "features")),
            gard: gard_id,
-           realms: realms
+           agents: agents
          ) do
       watch_key(socket.assigns[:api_key] || socket.assigns[:watch_key])
 
@@ -27,7 +27,7 @@ defmodule NornsWeb.WorkerChannel do
         socket
         |> assign(:worker_id, params["worker_id"])
         |> assign(:gard, gard_id)
-        |> assign(:realms, realms)
+        |> assign(:agents, agents)
 
       {:ok, socket}
     else
@@ -46,7 +46,7 @@ defmodule NornsWeb.WorkerChannel do
   # supervisor restart (volund, a Fly reconciler) fails every in-flight task
   # and hands new ones to a worker that is about to exit.
   def handle_in("drain", _params, socket) do
-    WorkerRegistry.drain_worker(socket.assigns.tenant_id, socket.assigns.worker_id)
+    WorkerRegistry.drain_worker(socket.assigns.account_id, socket.assigns.worker_id)
     {:reply, :ok, socket}
   end
 
@@ -84,7 +84,7 @@ defmodule NornsWeb.WorkerChannel do
 
   # The gard this worker claimed was destroyed — close the connection. This
   # runs terminate → unregister, which fails our in-flight tasks so waiting
-  # agents get an error instead of a timeout.
+  # subagents get an error instead of a timeout.
   def handle_info(:gard_destroyed, socket) do
     push(socket, "gard_destroyed", %{})
     {:stop, :normal, socket}
@@ -101,7 +101,7 @@ defmodule NornsWeb.WorkerChannel do
   @impl true
   def terminate(_reason, socket) do
     if worker_id = socket.assigns[:worker_id] do
-      WorkerRegistry.unregister_worker(socket.assigns.tenant_id, worker_id, self())
+      WorkerRegistry.unregister_worker(socket.assigns.account_id, worker_id, self())
     end
 
     :ok
@@ -165,7 +165,7 @@ defmodule NornsWeb.WorkerChannel do
 
   defp check_key_scope(%ApiKey{} = key, capabilities, params) do
     cond do
-      not Tenants.api_key_live?(key) ->
+      not Accounts.api_key_live?(key) ->
         {:error, %{reason: "key_revoked", code: "key_scope"}}
 
       not Enum.all?(capabilities, &(&1 in ApiKey.capabilities(key))) ->
@@ -179,70 +179,70 @@ defmodule NornsWeb.WorkerChannel do
     end
   end
 
-  # The realms this connection serves; it is offered to, and takes tasks
-  # from, only runs of those realms.
+  # The agents this connection serves; it is offered to, and takes tasks
+  # from, only runs of those agents.
   #
-  # A gard's worker serves the gard's realms, and the key it joins on must
-  # cover all of them. Any other worker may ask for `realms` ("all", or ids
-  # or slugs) within its key's scope. Left out: the realms its serverless
-  # declaration names, else the key's realms when it covers only some, else
-  # the default realm. So a worker that predates realms serves the default
-  # realm, where every agent that predates them lives, and serving every
-  # realm (a shared sandbox provisioner, a host-tools worker) is opt-in.
-  defp worker_realms(tenant_id, key_realms, %{"gard" => gard}) when not is_nil(gard) do
+  # A gard's worker serves the gard's agents, and the key it joins on must
+  # cover all of them. Any other worker may ask for `agents` ("all", or ids
+  # or slugs) within its key's scope. Left out: the agents its serverless
+  # declaration names, else the key's agents when it covers only some, else
+  # the default agent. So a worker that predates agents serves the default
+  # agent, where every subagent that predates them lives, and serving every
+  # agent (a shared sandbox provisioner, a host-tools worker) is opt-in.
+  defp worker_agents(account_id, key_agents, %{"gard" => gard}) when not is_nil(gard) do
     with {:ok, gard_id} <- normalize_gard_id(gard),
-         %Gard{} = gard <- Gards.get_gard(tenant_id, gard_id) do
-      realms = Gard.realms(gard)
+         %Gard{} = gard <- Gards.get_gard(account_id, gard_id) do
+      agents = Gard.agents(gard)
 
-      if Realms.subset?(realms, key_realms),
-        do: {:ok, realms},
-        else: {:error, %{reason: "gard_not_in_key_realms", code: "realm_scope"}}
+      if Agents.subset?(agents, key_agents),
+        do: {:ok, agents},
+        else: {:error, %{reason: "gard_not_in_key_agents", code: "agent_scope"}}
     else
       _ -> {:error, %{reason: "not_found", code: "gard_claim_failed"}}
     end
   end
 
-  defp worker_realms(tenant_id, key_realms, params) do
-    case Map.get(params, "realms") do
+  defp worker_agents(account_id, key_agents, params) do
+    case Map.get(params, "agents") do
       nil ->
-        {:ok, default_realms(tenant_id, key_realms, params["worker_id"])}
+        {:ok, default_agents(account_id, key_agents, params["worker_id"])}
 
       requested ->
-        case Realms.parse_scope(tenant_id, requested) do
-          {:ok, realms} ->
-            if Realms.subset?(realms, key_realms),
-              do: {:ok, realms},
-              else: {:error, %{reason: "realms_exceed_key_scope", code: "realm_scope"}}
+        case Agents.parse_scope(account_id, requested) do
+          {:ok, agents} ->
+            if Agents.subset?(agents, key_agents),
+              do: {:ok, agents},
+              else: {:error, %{reason: "agents_exceed_key_scope", code: "agent_scope"}}
 
           {:error, _message} ->
-            {:error, %{reason: "invalid_registration", code: "invalid_realms"}}
+            {:error, %{reason: "invalid_registration", code: "invalid_agents"}}
         end
     end
   end
 
-  defp default_realms(tenant_id, key_realms, worker_id) do
+  defp default_agents(account_id, key_agents, worker_id) do
     declared =
-      case ServerlessWorkers.get_by_worker_id(tenant_id, worker_id) do
-        %ServerlessWorker{} = w -> ServerlessWorker.realms(w)
+      case ServerlessWorkers.get_by_worker_id(account_id, worker_id) do
+        %ServerlessWorker{} = w -> ServerlessWorker.agents(w)
         nil -> nil
       end
 
     cond do
-      declared != nil and Realms.subset?(declared, key_realms) -> declared
-      key_realms == :all -> [Realms.default_realm!(tenant_id).id]
-      true -> key_realms
+      declared != nil and Agents.subset?(declared, key_agents) -> declared
+      key_agents == :all -> [Agents.default_agent!(account_id).id]
+      true -> key_agents
     end
   end
 
   defp watch_key(nil), do: :ok
-  defp watch_key(%ApiKey{} = key), do: Phoenix.PubSub.subscribe(Norns.PubSub, Tenants.api_key_topic(key))
+  defp watch_key(%ApiKey{} = key), do: Phoenix.PubSub.subscribe(Norns.PubSub, Accounts.api_key_topic(key))
 
-  defp claim_gard(_tenant_id, %{"gard" => nil}), do: {:ok, nil}
+  defp claim_gard(_account_id, %{"gard" => nil}), do: {:ok, nil}
 
-  defp claim_gard(tenant_id, %{"gard" => gard_id} = params) when not is_nil(gard_id) do
+  defp claim_gard(account_id, %{"gard" => gard_id} = params) when not is_nil(gard_id) do
     case normalize_gard_id(gard_id) do
       {:ok, gard_id} ->
-        case Gards.claim(tenant_id, gard_id, params["claim_token"]) do
+        case Gards.claim(account_id, gard_id, params["claim_token"]) do
           :ok -> {:ok, gard_id}
           {:error, reason} -> {:error, %{reason: to_string(reason), code: "gard_claim_failed"}}
         end
@@ -252,7 +252,7 @@ defmodule NornsWeb.WorkerChannel do
     end
   end
 
-  defp claim_gard(_tenant_id, _params), do: {:ok, nil}
+  defp claim_gard(_account_id, _params), do: {:ok, nil}
 
   defp normalize_gard_id(id) when is_integer(id), do: {:ok, id}
 

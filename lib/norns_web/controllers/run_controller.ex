@@ -2,22 +2,23 @@ defmodule NornsWeb.RunController do
   use NornsWeb, :controller
 
   alias Norns.Runs
-  alias Norns.Agents.Registry
+  alias Norns.Subagents.Registry
 
   @statuses ["pending", "running", "waiting", "completed", "failed"]
 
   def index(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     limit = params["limit"] && String.to_integer(params["limit"]) || 50
 
     with {:ok, status} <- parse_status(params["status"]),
-         {:ok, agent_id} <- parse_agent_id(params["agent_id"]) do
+         {:ok, subagent_id} <- parse_subagent_id(params["subagent_id"]),
+         {:ok, scope} <- NornsWeb.AgentScope.narrowed(conn, params) do
       runs =
-        Runs.list_runs_for_tenant(tenant.id,
+        Runs.list_runs_for_account(account.id,
           limit: limit,
           status: status,
-          agent_id: agent_id,
-          realms: NornsWeb.RealmScope.realms(conn)
+          subagent_id: subagent_id,
+          agents: scope
         )
       json(conn, %{data: Enum.map(runs, &NornsWeb.JSON.run/1)})
     else
@@ -29,12 +30,12 @@ defmodule NornsWeb.RunController do
   defp parse_status(status) when status in @statuses, do: {:ok, status}
   defp parse_status(_), do: {:error, "status must be one of: #{Enum.join(@statuses, ", ")}"}
 
-  defp parse_agent_id(nil), do: {:ok, nil}
+  defp parse_subagent_id(nil), do: {:ok, nil}
 
-  defp parse_agent_id(id) when is_binary(id) do
+  defp parse_subagent_id(id) when is_binary(id) do
     case Integer.parse(id) do
       {parsed, ""} -> {:ok, parsed}
-      _ -> {:error, "agent_id must be an integer"}
+      _ -> {:error, "subagent_id must be an integer"}
     end
   end
 
@@ -45,7 +46,7 @@ defmodule NornsWeb.RunController do
   end
 
   def retry(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
     with {:ok, run} <- fetch_run(conn, id) do
       message = get_in(run.input, ["user_message"])
@@ -58,7 +59,7 @@ defmodule NornsWeb.RunController do
           conn |> put_status(422) |> json(%{error: "run has no user_message to retry"})
 
         true ->
-          case Registry.send_message(tenant.id, run.agent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
+          case Registry.send_message(account.id, run.subagent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
             {:ok, run_id} ->
               conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
 
@@ -73,14 +74,14 @@ defmodule NornsWeb.RunController do
   end
 
   def reply(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     answer = params["answer"]
 
     with {:ok, run} <- fetch_run(conn, id) do
       if is_nil(answer) or not is_binary(answer) do
         conn |> put_status(422) |> json(%{error: "answer is required"})
       else
-        case Registry.reply_to_human(tenant.id, run, answer) do
+        case Registry.reply_to_human(account.id, run, answer) do
           :ok ->
             conn |> put_status(202) |> json(%{status: "accepted", run_id: run.id})
 
@@ -98,7 +99,7 @@ defmodule NornsWeb.RunController do
   end
 
   @doc """
-  Stop a run under way. It fails with error code `cancelled`; the agent's
+  Stop a run under way. It fails with error code `cancelled`; the subagent's
   conversation stays and takes the next message. Idempotent in effect: a
   run that already ended answers 409.
   """
@@ -120,7 +121,7 @@ defmodule NornsWeb.RunController do
   @doc """
   Fork a run from a step: a new run on the parent's history up to that step,
   in a fresh conversation, optionally with a new user message and a
-  system_prompt or model override (which creates a variant agent).
+  system_prompt or model override (which creates a variant subagent).
   """
   def fork(conn, %{"id" => id} = params) do
     with {:ok, run} <- fetch_run(conn, id) do
@@ -132,8 +133,8 @@ defmodule NornsWeb.RunController do
       ]
 
       case Norns.Runs.Fork.fork(run, opts) do
-        {:ok, %{run: forked, agent: agent}} ->
-          conn |> put_status(201) |> json(%{status: "accepted", run_id: forked.id, agent_id: agent.id, data: NornsWeb.JSON.run(forked)})
+        {:ok, %{run: forked, subagent: subagent}} ->
+          conn |> put_status(201) |> json(%{status: "accepted", run_id: forked.id, subagent_id: subagent.id, data: NornsWeb.JSON.run(forked)})
 
         {:error, {:invalid, message}} ->
           conn |> put_status(422) |> json(%{error: message})
@@ -170,7 +171,7 @@ defmodule NornsWeb.RunController do
   end
 
   defp fetch_run(conn, id) do
-    Runs.fetch_run(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn))
+    Runs.fetch_run(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn))
   end
 
   def action(conn, _) do

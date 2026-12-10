@@ -13,7 +13,7 @@ defmodule Norns.Workers.ServerlessWorker do
   Nothing about the task protocol changes — the wake is the only new message,
   and it carries no task. What does change is that a sleeping worker cannot
   be asked what it offers, so its `tools` and `capabilities` are declared
-  here. The registry advertises them to agents while the worker is asleep and
+  here. The registry advertises them to subagents while the worker is asleep and
   uses them to decide which sleeping worker a task should wake.
 
   `secret` is server-generated and shown once, on create; every wake carries
@@ -36,33 +36,33 @@ defmodule Norns.Workers.ServerlessWorker do
     field :tools, {:array, :map}, default: []
     field :capabilities, {:array, :string}, default: ["tools"]
     field :enabled, :boolean, default: true
-    # The realms whose agents are offered its tools and may wake it; NULL is
-    # every realm. `realms` on create/update: "all" or ids/slugs; default:
-    # the default realm.
-    field :realm_ids, {:array, :integer}
+    # The agents whose subagents are offered its tools and may wake it; NULL is
+    # every agent. `agents` on create/update: "all" or ids/slugs; default:
+    # the default agent.
+    field :agent_ids, {:array, :integer}
     # Set by the registry when it wakes the worker, never by the client.
     field :last_woken_at, :utc_datetime_usec
 
-    belongs_to :tenant, Norns.Tenants.Tenant
+    belongs_to :account, Norns.Accounts.Account
 
     timestamps(type: :utc_datetime_usec)
   end
 
   def changeset(worker, attrs) do
     worker
-    |> cast(attrs, [:tenant_id, :worker_id, :wake_url, :tools, :capabilities, :enabled])
-    |> validate_required([:tenant_id, :worker_id, :wake_url])
-    |> Norns.Realms.cast_realms(attrs)
+    |> cast(attrs, [:account_id, :worker_id, :wake_url, :tools, :capabilities, :enabled])
+    |> validate_required([:account_id, :worker_id, :wake_url])
+    |> Norns.Agents.cast_agents(attrs)
     |> validate_url()
     |> validate_tools()
     |> validate_subset(:capabilities, @capabilities)
     |> validate_length(:capabilities, min: 1)
     |> put_secret()
-    |> unique_constraint(:worker_id, name: :serverless_workers_tenant_id_worker_id_index)
+    |> unique_constraint(:worker_id, name: :serverless_workers_account_id_worker_id_index)
   end
 
-  @doc "The realm scope it serves: `:all` or realm ids."
-  def realms(%__MODULE__{realm_ids: ids}), do: Norns.Realms.from_column(ids)
+  @doc "The agent scope it serves: `:all` or agent ids."
+  def agents(%__MODULE__{agent_ids: ids}), do: Norns.Agents.from_column(ids)
 
   @doc "Tool names this worker declares."
   def tool_names(%__MODULE__{tools: tools}), do: Enum.map(tools, & &1["name"])

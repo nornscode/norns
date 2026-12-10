@@ -4,9 +4,9 @@ defmodule NornsWeb.SignOutControllerTest do
   import Phoenix.LiveViewTest
 
   setup %{conn: conn} do
-    tenant = create_tenant()
-    conn = Plug.Test.init_test_session(conn, %{tenant_id: tenant.id})
-    %{conn: conn, tenant: tenant}
+    account = create_account()
+    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    %{conn: conn, account: account}
   end
 
   test "signed-in dashboard shows a sign out button", %{conn: conn} do

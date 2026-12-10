@@ -9,43 +9,43 @@ defmodule NornsWeb.RunLive do
   @story_refresh_ms 250
 
   @impl true
-  # The same page serves /runs/:id and /agents/:agent/runs/:id (the segment
-  # is not `agent_id`, which /runs/:id carries as the runs list's filter). Which one
+  # The same page serves /runs/:id and /subagents/:subagent/runs/:id (the segment
+  # is not `subagent_id`, which /runs/:id carries as the runs list's filter). Which one
   # you came in on decides where the back link goes: the runs list, or the
-  # agent the run belongs to.
+  # subagent the run belongs to.
   def mount(%{"id" => id} = params, session, socket) do
-    case load_tenant(session) do
-      {:ok, tenant} ->
-        run = Runs.get_run!(id) |> Norns.Repo.preload(:agent)
-        agent_id = params["agent"]
+    case load_account(session) do
+      {:ok, account} ->
+        run = Runs.get_run!(id) |> Norns.Repo.preload(:subagent)
+        subagent_id = params["subagent"]
 
         cond do
-          run.tenant_id != tenant.id ->
+          run.account_id != account.id ->
             {:ok, push_navigate(socket, to: "/")}
 
-          agent_id && agent_id != to_string(run.agent_id) ->
-            {:ok, push_navigate(socket, to: "/agents/#{run.agent_id}/runs/#{run.id}")}
+          subagent_id && subagent_id != to_string(run.subagent_id) ->
+            {:ok, push_navigate(socket, to: "/subagents/#{run.subagent_id}/runs/#{run.id}")}
 
           true ->
             events = Runs.list_events(run.id)
 
             if connected?(socket) && run.status == "running" do
-              Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.agent_id}")
+              Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{run.subagent_id}")
             end
 
-            # The story spans the realm's agents; new runs join it as they start.
-            if connected?(socket) && run.realm_id do
-              Phoenix.PubSub.subscribe(Norns.PubSub, Runs.realm_topic(run.realm_id))
+            # The story spans the agent's subagents; new runs join it as they start.
+            if connected?(socket) && run.agent_id do
+              Phoenix.PubSub.subscribe(Norns.PubSub, Runs.agent_topic(run.agent_id))
             end
 
             {:ok,
              socket
              |> assign(
-             tenant: tenant,
-             current_tenant: tenant,
-             agent: run.agent,
-             page_title: "Run ##{run.id} · #{agent_label(run.agent)}",
-             from_agent?: agent_id != nil,
+             account: account,
+             current_account: account,
+             subagent: run.subagent,
+             page_title: "Run ##{run.id} · #{subagent_label(run.subagent)}",
+             from_subagent?: subagent_id != nil,
              runs_path: runs_path(params),
              story_queued: false
            )
@@ -53,7 +53,7 @@ defmodule NornsWeb.RunLive do
         end
 
       :error ->
-        {:ok, push_navigate(assign(socket, current_tenant: nil), to: "/")}
+        {:ok, push_navigate(assign(socket, current_account: nil), to: "/")}
     end
   end
 
@@ -61,10 +61,10 @@ defmodule NornsWeb.RunLive do
   def render(assigns) do
     ~H"""
     <nav id="run-breadcrumbs" class="mb-6 flex items-center gap-2 text-xs text-gray-500">
-      <%= if @from_agent? do %>
+      <%= if @from_subagent? do %>
         <.link navigate="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</.link>
         <span class="text-gray-400 dark:text-gray-700">/</span>
-        <.link id="run-back" navigate={"/agents/#{@run.agent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= agent_label(@agent) %></.link>
+        <.link id="run-back" navigate={"/subagents/#{@run.subagent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= subagent_label(@subagent) %></.link>
       <% else %>
         <.link id="run-back" navigate={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</.link>
       <% end %>
@@ -80,8 +80,8 @@ defmodule NornsWeb.RunLive do
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
-      <%= unless @from_agent? do %>
-        <.link id="run-agent" navigate={"/agents/#{@run.agent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">agent <%= agent_label(@agent) %></.link>
+      <%= unless @from_subagent? do %>
+        <.link id="run-subagent" navigate={"/subagents/#{@run.subagent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">subagent <%= subagent_label(@subagent) %></.link>
       <% end %>
       <%= if @run.status in ["running", "waiting", "pending"] do %>
         <button phx-click="cancel" class="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 border border-red-300 dark:border-red-900 px-2 py-1 rounded">
@@ -136,7 +136,7 @@ defmodule NornsWeb.RunLive do
         <div class="flex items-baseline gap-2 mb-2">
           <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Request</h2>
           <span class="text-xs text-gray-500">
-            <%= length(@story.entries) %> runs across <%= @story.entries |> Enum.map(& &1.run.agent_id) |> Enum.uniq() |> length() %> agents<%= if @story.truncated?, do: " (first #{length(@story.entries)} shown)" %>
+            <%= length(@story.entries) %> runs across <%= @story.entries |> Enum.map(& &1.run.subagent_id) |> Enum.uniq() |> length() %> subagents<%= if @story.truncated?, do: " (first #{length(@story.entries)} shown)" %>
           </span>
         </div>
         <ol class="border-l border-gray-200 dark:border-gray-800 ml-1">
@@ -148,7 +148,7 @@ defmodule NornsWeb.RunLive do
             <% end %>
             <li data-story-run={r.id} class="relative pl-4">
               <span class={["absolute -left-[5px] top-3 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-gray-950", run_status_color(r.status)]}></span>
-              <.link navigate={story_path(@from_agent?, r)}
+              <.link navigate={story_path(@from_subagent?, r)}
                 style={"margin-left: #{min(entry.depth, 6) * 20}px"}
                 class={[
                   "flex items-center gap-3 rounded px-3 py-2 border",
@@ -156,7 +156,7 @@ defmodule NornsWeb.RunLive do
                   r.id != @run.id && "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700"
                 ]}>
                 <%= if entry.depth > 0 do %><span class="text-gray-400 dark:text-gray-600 text-xs">&#8627;</span><% end %>
-                <span class="text-sm text-gray-900 dark:text-white shrink-0"><%= agent_label(r.agent) %></span>
+                <span class="text-sm text-gray-900 dark:text-white shrink-0"><%= subagent_label(r.subagent) %></span>
                 <span class="text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
                 <span class="text-xs text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded px-1.5 shrink-0"><%= origin_label(r) %></span>
                 <span class="text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
@@ -282,11 +282,11 @@ defmodule NornsWeb.RunLive do
 
   def handle_event("retry", _params, socket) do
     run = socket.assigns.run
-    tenant = socket.assigns.tenant
+    account = socket.assigns.account
     message = run.input["user_message"]
 
     if message do
-      case Norns.Agents.Registry.send_message(tenant.id, run.agent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
+      case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
         :ok ->
           {:noreply, socket |> put_flash(:info, "Retrying: #{String.slice(message, 0, 60)}")}
 
@@ -300,7 +300,7 @@ defmodule NornsWeb.RunLive do
 
   @impl true
   def handle_info({event, _payload}, socket)
-      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :agent_resumed] do
+      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :subagent_resumed] do
     run = Runs.get_run!(socket.assigns.run.id)
     events = Runs.list_events(run.id)
     {:noreply, assign_run(socket, run, events)}
@@ -320,7 +320,7 @@ defmodule NornsWeb.RunLive do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
-  # Sub-agents' calls are not on this page, so their share is a query, run
+  # Sub-subagents' calls are not on this page, so their share is a query, run
   # when the page reloads the run rather than on every render.
   defp assign_run(socket, run, events) do
     assign(socket,
@@ -331,9 +331,9 @@ defmodule NornsWeb.RunLive do
     )
   end
 
-  # Within the page's context: under the agent when opened from one.
-  defp story_path(true, run), do: "/agents/#{run.agent_id}/runs/#{run.id}"
-  defp story_path(_from_agent?, run), do: "/runs/#{run.id}"
+  # Within the page's context: under the subagent when opened from one.
+  defp story_path(true, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
+  defp story_path(_from_subagent?, run), do: "/runs/#{run.id}"
 
   # What started the run: a front door for the first run of a request, the
   # run before it for the rest.
@@ -380,17 +380,17 @@ defmodule NornsWeb.RunLive do
 
   # Back to /runs with the filters it was opened from, if any.
   defp runs_path(params) do
-    case params |> Map.take(["agent_id", "status"]) |> Enum.reject(fn {_k, v} -> v in [nil, ""] end) do
+    case for(k <- ["subagent_id", "status"], params[k] not in [nil, ""], do: {k, params[k]}) do
       [] -> "/runs"
       query -> "/runs?" <> URI.encode_query(query)
     end
   end
 
-  defp agent_label(nil), do: "agent"
-  defp agent_label(agent), do: agent.name
+  defp subagent_label(nil), do: "subagent"
+  defp subagent_label(subagent), do: subagent.name
 
-  # A fork belongs to the same agent, so it keeps the page's context.
-  defp run_path(%{assigns: %{from_agent?: true}}, run), do: "/agents/#{run.agent_id}/runs/#{run.id}"
+  # A fork belongs to the same subagent, so it keeps the page's context.
+  defp run_path(%{assigns: %{from_subagent?: true}}, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
   defp run_path(_socket, run), do: "/runs/#{run.id}"
 
   defp run_status_color("completed"), do: "bg-green-400"
@@ -570,11 +570,11 @@ defmodule NornsWeb.RunLive do
     "$#{Decimal.to_string(Decimal.round(usd, 4), :normal)} + unpriced (#{models})"
   end
 
-  defp load_tenant(%{"tenant_id" => tenant_id}) do
-    {:ok, Norns.Tenants.get_tenant!(tenant_id)}
+  defp load_account(%{"account_id" => account_id}) do
+    {:ok, Norns.Accounts.get_account!(account_id)}
   rescue
     _ -> :error
   end
 
-  defp load_tenant(_), do: :error
+  defp load_account(_), do: :error
 end

@@ -25,38 +25,26 @@
 
     <nav id="sidebar-nav" phx-update="ignore" class="flex-1 overflow-y-auto px-3 pb-4 text-sm" aria-label="main">
       <%!-- Core's sections plus the embedding app's (NornsWeb.Layouts.nav_sections/1).
-           The untitled section is top level. "admin" stays collapsed until
-           opened; markActiveNav opens it when the current page is inside, and
-           the open state is remembered. --%>
-      <%= for {heading, links} <- nav_sections(assigns[:current_tenant]) do %>
-        <%= if heading == "admin" do %>
-          <details id="nav-admin" class="group mb-5">
-            <summary class="list-none [&::-webkit-details-marker]:hidden flex items-center gap-1 px-2 mb-1 cursor-pointer select-none text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600 hover:text-gray-600 dark:hover:text-gray-400">
-              <svg class="w-3 h-3 transition-transform group-open:rotate-90" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4l6 6-6 6" /></svg>
-              admin
-            </summary>
-            <.link :for={{label, path} <- links} navigate={path} data-nav-link class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"><%= label %></.link>
-          </details>
-        <% else %>
-          <div class="mb-5">
-            <div :if={heading} class="px-2 mb-1 text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600"><%= heading %></div>
-            <.link :for={{label, path} <- links} navigate={path} data-nav-link class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"><%= label %></.link>
-          </div>
-        <% end %>
+           The untitled section is top level; "account" is always last. --%>
+      <%= for {heading, links} <- nav_sections(assigns[:current_account]) do %>
+        <div class="mb-5">
+          <div :if={heading} class="px-2 mb-1 text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600"><%= heading %></div>
+          <.link :for={{label, path} <- links} navigate={path} data-nav-link class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"><%= label %></.link>
+        </div>
       <% end %>
     </nav>
 
     <div class="px-5 py-4 border-t border-gray-200 dark:border-gray-800 text-xs text-gray-500 space-y-2">
-      <div :if={assigns[:current_tenant] && @current_tenant} class="truncate" title={"tenant: #{@current_tenant.name} (#{@current_tenant.slug})"}>
-        <span class="text-gray-400 dark:text-gray-600">tenant</span>
-        <span class="text-gray-700 dark:text-gray-300"><%= @current_tenant.name %></span>
+      <div :if={assigns[:current_account] && @current_account} class="truncate" title={"account: #{@current_account.name} (#{@current_account.slug})"}>
+        <span class="text-gray-400 dark:text-gray-600">account</span>
+        <span class="text-gray-700 dark:text-gray-300"><%= @current_account.name %></span>
       </div>
       <div class="flex items-center gap-4">
         <button onclick="toggleTheme()" class="hover:text-gray-700 dark:hover:text-gray-300">
           <span class="dark:hidden">dark</span>
           <span class="hidden dark:inline">light</span>
         </button>
-        <form :if={assigns[:current_tenant] && @current_tenant} method="post" action="/sign-out">
+        <form :if={assigns[:current_account] && @current_account} method="post" action="/sign-out">
           <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
           <button type="submit" class="hover:text-gray-700 dark:hover:text-gray-300">sign out</button>
         </form>

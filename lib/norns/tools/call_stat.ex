@@ -21,9 +21,9 @@ defmodule Norns.Tools.CallStat do
     field :result_tokens, :integer, default: 0
     field :context_tokens, :integer
 
-    belongs_to :tenant, Norns.Tenants.Tenant
-    belongs_to :realm, Norns.Realms.Realm
+    belongs_to :account, Norns.Accounts.Account
     belongs_to :agent, Norns.Agents.Agent
+    belongs_to :subagent, Norns.Subagents.Subagent
     belongs_to :run, Norns.Runs.Run
 
     timestamps(type: :utc_datetime_usec, updated_at: false)
@@ -34,9 +34,9 @@ defmodule Norns.Tools.CallStat do
   def changeset(stat, attrs) do
     stat
     |> cast(attrs, [
-      :tenant_id,
-      :realm_id,
+      :account_id,
       :agent_id,
+      :subagent_id,
       :run_id,
       :tool_call_id,
       :name,
@@ -46,7 +46,7 @@ defmodule Norns.Tools.CallStat do
       :result_tokens,
       :context_tokens
     ])
-    |> validate_required([:tenant_id, :name, :status])
+    |> validate_required([:account_id, :name, :status])
     |> validate_inclusion(:status, @statuses)
   end
 end

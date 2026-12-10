@@ -2,22 +2,22 @@ defmodule Norns.Runtime.EventTimelineTest do
   @moduledoc "Gate 5: SDK-originated runs show expected event sequence."
   use Norns.DataCase, async: false
 
-  alias Norns.Agents.Process, as: AgentProcess
+  alias Norns.Subagents.Process, as: SubagentProcess
   alias Norns.TestWorker.LLM
   alias Norns.Runs
 
   describe "event timeline consistency" do
     test "simple run produces expected event sequence", %{} do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
+      account = create_account()
+      subagent = create_subagent(account)
 
       LLM.set_responses([
         %{content: [%{"type" => "text", "text" => "Hello!"}], stop_reason: "end_turn"}
       ])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-      AgentProcess.send_message(pid, "Hi")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      SubagentProcess.send_message(pid, "Hi")
 
       receive do
         {:completed, _} -> :ok
@@ -25,7 +25,7 @@ defmodule Norns.Runtime.EventTimelineTest do
         5000 -> flunk("Did not complete")
       end
 
-      state = AgentProcess.get_state(pid)
+      state = SubagentProcess.get_state(pid)
       events = Runs.list_events(state.run_id)
       types = Enum.map(events, & &1.event_type)
 
@@ -42,8 +42,8 @@ defmodule Norns.Runtime.EventTimelineTest do
     end
 
     test "tool-use run produces expected event sequence", %{} do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
+      account = create_account()
+      subagent = create_subagent(account)
 
       LLM.set_responses([
         %{
@@ -53,9 +53,9 @@ defmodule Norns.Runtime.EventTimelineTest do
         %{content: [%{"type" => "text", "text" => "Done"}], stop_reason: "end_turn"}
       ])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-      AgentProcess.send_message(pid, "Search")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      SubagentProcess.send_message(pid, "Search")
 
       receive do
         {:completed, _} -> :ok
@@ -63,7 +63,7 @@ defmodule Norns.Runtime.EventTimelineTest do
         5000 -> flunk("Did not complete")
       end
 
-      state = AgentProcess.get_state(pid)
+      state = SubagentProcess.get_state(pid)
       events = Runs.list_events(state.run_id)
       types = Enum.map(events, & &1.event_type)
 
@@ -84,15 +84,15 @@ defmodule Norns.Runtime.EventTimelineTest do
     end
 
     test "failed run has failure metadata and inspector-compatible events", %{} do
-      tenant = create_tenant()
-      agent = create_agent(tenant, %{model_config: %{"on_failure" => "stop"}})
+      account = create_account()
+      subagent = create_subagent(account, %{model_config: %{"on_failure" => "stop"}})
 
       # No queued responses forces an error from the fake
       LLM.set_responses([])
 
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-      AgentProcess.send_message(pid, "Fail please")
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      SubagentProcess.send_message(pid, "Fail please")
 
       receive do
         {:error, _} -> :ok
@@ -101,7 +101,7 @@ defmodule Norns.Runtime.EventTimelineTest do
         5000 -> flunk("Did not complete or error")
       end
 
-      state = AgentProcess.get_state(pid)
+      state = SubagentProcess.get_state(pid)
       run = Runs.get_run!(state.run_id)
 
       events = Runs.list_events(run.id)

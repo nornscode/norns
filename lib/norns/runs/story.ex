@@ -38,7 +38,7 @@ defmodule Norns.Runs.Story do
 
   defp root(run, budget) do
     with id when not is_nil(id) <- cause_id(run),
-         %Run{tenant_id: tenant_id} = cause when tenant_id == run.tenant_id <- Repo.get(Run, id) do
+         %Run{account_id: account_id} = cause when account_id == run.account_id <- Repo.get(Run, id) do
       root(cause, budget - 1)
     else
       _ -> run
@@ -47,19 +47,19 @@ defmodule Norns.Runs.Story do
 
   # Breadth first, one query per generation.
   defp descendants(root) do
-    preload = fn runs -> Repo.preload(runs, :agent) end
-    walk([root.id], root.tenant_id, preload.([root]), preload)
+    preload = fn runs -> Repo.preload(runs, :subagent) end
+    walk([root.id], root.account_id, preload.([root]), preload)
   end
 
-  defp walk([], _tenant_id, acc, _preload), do: {acc, false}
+  defp walk([], _account_id, acc, _preload), do: {acc, false}
 
-  defp walk(ids, tenant_id, acc, preload) do
+  defp walk(ids, account_id, acc, preload) do
     room = @max_runs - length(acc)
 
     children =
       Repo.all(
         from r in Run,
-          where: r.tenant_id == ^tenant_id and coalesce(r.origin_run_id, r.parent_run_id) in ^ids,
+          where: r.account_id == ^account_id and coalesce(r.origin_run_id, r.parent_run_id) in ^ids,
           order_by: [asc: r.inserted_at, asc: r.id],
           limit: ^(room + 1)
       )
@@ -67,7 +67,7 @@ defmodule Norns.Runs.Story do
     cond do
       children == [] -> {acc, false}
       length(children) > room -> {acc ++ preload.(Enum.take(children, room)), true}
-      true -> walk(Enum.map(children, & &1.id), tenant_id, acc ++ preload.(children), preload)
+      true -> walk(Enum.map(children, & &1.id), account_id, acc ++ preload.(children), preload)
     end
   end
 

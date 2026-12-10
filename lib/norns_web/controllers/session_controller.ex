@@ -1,36 +1,36 @@
 defmodule NornsWeb.SessionController do
   @moduledoc """
-  Sessions: every conversation across every agent and gard, with its latest
+  Sessions: every conversation across every subagent and gard, with its latest
   run and the live state of its process. The list a client draws in a
   sidebar; `show` adds the messages.
   """
 
   use NornsWeb, :controller
 
-  # A session whose agent is outside the key's realms is not found.
+  # A session whose subagent is outside the key's agents is not found.
   plug :require_session_in_scope when action in [:show, :update, :delete, :restore]
 
-  alias Norns.Agents.Process, as: AgentProcess
-  alias Norns.Agents.Registry
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.Subagents.Registry
   alias Norns.Conversations
 
   def index(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     limit = parse_limit(Map.get(params, "limit"))
     archived = Map.get(params, "archived") in [true, "true"]
-    # Sub-agent conversations are listed unless `subagents=false`; see
+    # Sub-subagent conversations are listed unless `children=false`; see
     # Conversations.list_sessions/2.
-    subagents = Map.get(params, "subagents") not in [false, "false"]
+    children = Map.get(params, "subagents") not in [false, "false"]
 
     sessions =
-      tenant.id
+      account.id
       |> Conversations.list_sessions(
         limit: limit,
         archived: archived,
-        subagents: subagents,
-        realms: NornsWeb.RealmScope.realms(conn)
+        subagents: children,
+        agents: NornsWeb.AgentScope.agents(conn)
       )
-      |> Enum.map(&session_json(&1, tenant.id, false))
+      |> Enum.map(&session_json(&1, account.id, false))
 
     json(conn, %{data: sessions})
   end
@@ -41,10 +41,10 @@ defmodule NornsWeb.SessionController do
   `show` reads it in the meantime.
   """
   def delete(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     force = Map.get(params, "force") in [true, "true"]
 
-    case Conversations.archive(tenant.id, id, force: force) do
+    case Conversations.archive(account.id, id, force: force) do
       :ok ->
         send_resp(conn, 204, "")
 
@@ -60,46 +60,46 @@ defmodule NornsWeb.SessionController do
 
   @doc "Name a session. An empty title clears it."
   def update(conn, %{"id" => id} = params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    case Conversations.rename(tenant.id, id, Map.get(params, "title")) do
-      :ok -> json(conn, %{data: session_json(Conversations.get_session(tenant.id, id), tenant.id, false)})
+    case Conversations.rename(account.id, id, Map.get(params, "title")) do
+      :ok -> json(conn, %{data: session_json(Conversations.get_session(account.id, id), account.id, false)})
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
     end
   end
 
   @doc "Take an archived session back out. See `delete`."
   def restore(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    case Conversations.restore(tenant.id, id) do
-      :ok -> json(conn, %{data: session_json(Conversations.get_session(tenant.id, id), tenant.id, false)})
+    case Conversations.restore(account.id, id) do
+      :ok -> json(conn, %{data: session_json(Conversations.get_session(account.id, id), account.id, false)})
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
     end
   end
 
   def show(conn, %{"id" => id}) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
-    case Conversations.get_session(tenant.id, id) do
+    case Conversations.get_session(account.id, id) do
       nil -> conn |> put_status(404) |> json(%{error: "not found"})
-      session -> json(conn, %{data: session_json(session, tenant.id, true)})
+      session -> json(conn, %{data: session_json(session, account.id, true)})
     end
   rescue
     Ecto.Query.CastError -> conn |> put_status(404) |> json(%{error: "not found"})
   end
 
-  defp session_json(%{conversation: c, run: run}, tenant_id, with_messages?) do
+  defp session_json(%{conversation: c, run: run}, account_id, with_messages?) do
     base = %{
       id: c.id,
       key: c.key,
-      agent_id: c.agent_id,
-      agent_name: c.agent && c.agent.name,
+      subagent_id: c.subagent_id,
+      subagent_name: c.subagent && c.subagent.name,
       gard_id: run && run.gard_id,
       message_count: c.message_count,
       summary: c.summary,
       title: c.title,
-      status: live_status(tenant_id, c),
+      status: live_status(account_id, c),
       run: run && NornsWeb.JSON.run(run),
       # The first user turn, as content: the client renders a title from
       # it. Core forwards it whole rather than truncating what it must not
@@ -122,11 +122,11 @@ defmodule NornsWeb.SessionController do
     end
   end
 
-  defp live_status(tenant_id, conversation) do
-    case Registry.lookup(tenant_id, conversation.agent_id, conversation.key) do
+  defp live_status(account_id, conversation) do
+    case Registry.lookup(account_id, conversation.subagent_id, conversation.key) do
       {:ok, pid} ->
         try do
-          AgentProcess.get_state(pid).status
+          SubagentProcess.get_state(pid).status
         catch
           :exit, _ -> "unknown"
         end
@@ -158,7 +158,7 @@ defmodule NornsWeb.SessionController do
   defp parse_limit(_), do: 100
 
   defp require_session_in_scope(%{params: %{"id" => id}} = conn, _opts) do
-    if Conversations.in_scope?(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
+    if Conversations.in_scope?(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn)) do
       conn
     else
       conn |> put_status(404) |> json(%{error: "not found"}) |> halt()

@@ -26,7 +26,7 @@ defmodule Norns.TestWorker.Format do
   Where it used to — a timer result, a denied tool, a sub-agent's outcome, a
   parent's inherited context — the message carries a `kind` plus envelope
   `data`, and the worker renders it with `render_message/1` before the
-  provider call. Tenant content on such a message (a child's output, the
+  provider call. Account content on such a message (a child's output, the
   inherited data) stays in `content`; only the structure is in `data`.
 
   Workers also compose the system prompt (`compose_system_prompt/1`) and
@@ -48,7 +48,7 @@ defmodule Norns.TestWorker.Format do
 
   @doc """
   The system prompt for a `purpose: "compact"` task: the def's prompt (so the
-  summary is written from the agent's point of view) plus the earlier summary.
+  summary is written from the subagent's point of view) plus the earlier summary.
   """
   @spec compose_compaction_prompt(map()) :: String.t()
   def compose_compaction_prompt(task) do
@@ -102,14 +102,14 @@ defmodule Norns.TestWorker.Format do
   end
 
   defp render_kind("subagent_denied", data, _content) do
-    "Agent '#{data["agent_name"]}' is not in this agent's allowed sub-agents."
+    "Agent '#{data["subagent_name"]}' is not in this agent's allowed sub-agents."
   end
 
   defp render_kind("subagent_list_denied", _data, _content) do
     "Listing agents is not permitted for this agent."
   end
 
-  defp render_kind("subagent_not_found", data, _content), do: "Agent '#{data["agent_name"]}' not found"
+  defp render_kind("subagent_not_found", data, _content), do: "Agent '#{data["subagent_name"]}' not found"
   defp render_kind("subagent_self", _data, _content), do: "Cannot launch self as a sub-agent"
 
   defp render_kind("subagent_missing", data, _content) do
@@ -117,11 +117,11 @@ defmodule Norns.TestWorker.Format do
   end
 
   defp render_kind("subagent_launch_failed", data, _content) do
-    "Failed to launch agent '#{data["agent_name"]}': #{data["reason"]}"
+    "Failed to launch agent '#{data["subagent_name"]}': #{data["reason"]}"
   end
 
   defp render_kind("subagent_busy", data, _content) do
-    "Agent '#{data["agent_name"]}' is still working on an earlier assignment or waiting on the user. Wait for that launch to finish before sending it more work."
+    "Agent '#{data["subagent_name"]}' is still working on an earlier assignment or waiting on the user. Wait for that launch to finish before sending it more work."
   end
 
   # The child's run id rides along with its text so the parent has a handle
