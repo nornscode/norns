@@ -204,6 +204,11 @@ defmodule NornsWeb.WorkerChannel do
 
   defp worker_agents(account_id, key_agents, params) do
     case Map.get(params, "agents") do
+      # Python SDKs before 0.13 sent their subagent definitions under
+      # "agents"; that list is not a scope, and the server never read it.
+      [%{} | _] ->
+        {:ok, default_agents(account_id, key_agents, params["worker_id"])}
+
       nil ->
         {:ok, default_agents(account_id, key_agents, params["worker_id"])}
 

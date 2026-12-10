@@ -308,14 +308,21 @@ defmodule NornsWeb.WorkerChannelTest do
       account_id |> WorkerRegistry.connected_workers() |> Enum.find(&(&1.worker_id == worker_id)) |> Map.get(:agents)
     end
 
-    test "a worker that names no realm serves the default realm", %{socket: socket, account: account} do
+    test "a worker that names no agent serves the default agent", %{socket: socket, account: account} do
       default = Norns.Agents.default_agent!(account.id)
       {:ok, _, _} = join_lobby(socket, "legacy")
       assert agents_of(account.id, "legacy") == [default.id]
       WorkerRegistry.unregister_worker(account.id, "legacy")
     end
 
-    test "a worker may opt into all realms or several by slug", %{socket: socket, account: account} do
+    test "an older SDK's subagent list under agents is not read as a scope", %{socket: socket, account: account} do
+      default = Norns.Agents.default_agent!(account.id)
+      {:ok, _, _} = join_lobby(socket, "old-sdk", %{"agents" => [%{"name" => "bot", "system_prompt" => "p"}]})
+      assert agents_of(account.id, "old-sdk") == [default.id]
+      WorkerRegistry.unregister_worker(account.id, "old-sdk")
+    end
+
+    test "a worker may opt into all agents or several by slug", %{socket: socket, account: account} do
       {:ok, goodhype} = Norns.Agents.create_agent(account.id, %{name: "GoodHype"})
       default = Norns.Agents.default_agent!(account.id)
 
