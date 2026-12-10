@@ -15,6 +15,8 @@ defmodule Norns.Runs.Run do
     # How the run started: %{"kind" => ..., "run_id" | "trigger_id" | "hook_id"
     # | "api_key" | "source" => ...}. Empty for runs from before it was kept.
     field :origin, :map, default: %{}
+    # The realm definition version the agent was on when the run started.
+    field :definition_version, :integer
 
     belongs_to :tenant, Norns.Tenants.Tenant
     belongs_to :agent, Norns.Agents.Agent
@@ -50,9 +52,11 @@ defmodule Norns.Runs.Run do
   defp put_realm_from_agent(changeset) do
     with nil <- get_field(changeset, :realm_id),
          agent_id when not is_nil(agent_id) <- get_field(changeset, :agent_id),
-         realm_id when not is_nil(realm_id) <-
-           Norns.Repo.one(from(a in Norns.Agents.Agent, where: a.id == ^agent_id, select: a.realm_id)) do
-      put_change(changeset, :realm_id, realm_id)
+         {realm_id, version} when not is_nil(realm_id) <-
+           Norns.Repo.one(from(a in Norns.Agents.Agent, where: a.id == ^agent_id, select: {a.realm_id, a.definition_version})) do
+      changeset
+      |> put_change(:realm_id, realm_id)
+      |> put_change(:definition_version, version)
     else
       _ -> changeset
     end
