@@ -1,8 +1,10 @@
 defmodule NornsWeb.AgentLive do
   use NornsWeb, :live_view
 
+  import NornsWeb.AgentGraph
+
   alias Norns.{Agents, Runs}
-  alias Norns.Agents.Registry
+  alias Norns.Agents.{Graph, Registry}
 
   @impl true
   def mount(%{"id" => id}, session, socket) do
@@ -35,7 +37,8 @@ defmodule NornsWeb.AgentLive do
              editing_config: false,
              prompt_expanded: false,
              config: config
-           )}
+           )
+           |> assign_graph()}
         end
 
       :error ->
@@ -54,7 +57,31 @@ defmodule NornsWeb.AgentLive do
       <span class={["w-2.5 h-2.5 rounded-full", status_color(@state)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <span class="text-xs text-gray-500"><%= @agent.model %></span>
+      <.role_badge role={@role} />
+      <%= if @agent.role do %>
+        <span class="text-xs text-gray-400" title="set on the agent, not worked out from the graph">pinned</span>
+      <% end %>
     </div>
+
+    <%= if @parents != [] do %>
+      <p id="launched-by" class="text-xs text-gray-500 -mt-4 mb-6">
+        Launched by
+        <%= for {parent, i} <- Enum.with_index(@parents) do %><%= if i > 0, do: ", " %><.link navigate={"/agents/#{parent.id}"} class="text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400"><%= parent.name %></.link><% end %>
+        · <.link navigate={"/realms/#{@agent.realm_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">realm graph &rarr;</.link>
+      </p>
+    <% end %>
+
+    <%!-- Constellation: what this agent launches, all the way down --%>
+    <%= if @subgraph.edges != [] do %>
+      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-4">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs text-gray-500 font-medium">Agent graph</span>
+          <.link navigate={"/realms/#{@agent.realm_id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">whole realm &rarr;</.link>
+        </div>
+        <.agent_graph graph={@subgraph} focus={@agent.id} id="agent-graph" />
+        <p class="text-[11px] text-gray-500 mt-2">Solid: launched (&times; count). Dashed: on the allowlist, never launched.</p>
+      </div>
+    <% end %>
 
     <%!-- Agent info --%>
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-4">
@@ -124,6 +151,15 @@ defmodule NornsWeb.AgentLive do
                 <option value="on_tool_call" selected={@config["checkpoint_policy"] not in ["every_step", "manual"]}>on_tool_call</option>
                 <option value="every_step" selected={@config["checkpoint_policy"] == "every_step"}>every_step</option>
                 <option value="manual" selected={@config["checkpoint_policy"] == "manual"}>manual</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-gray-500 block mb-1">Role</label>
+              <select name="role"
+                class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-sm text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
+                <option value="" selected={@agent.role == nil}>auto (<%= role_label(@derived_role) %>)</option>
+                <option value="entry_point" selected={@agent.role == "entry_point"}>entry point</option>
+                <option value="subagent" selected={@agent.role == "subagent"}>sub-agent</option>
               </select>
             </div>
             <div>
@@ -251,7 +287,8 @@ defmodule NornsWeb.AgentLive do
     case Agents.update_agent(agent, %{
            model: String.trim(params["model"] || agent.model),
            max_steps: max_steps,
-           model_config: config
+           model_config: config,
+           role: Map.get(params, "role", agent.role)
          }) do
       {:ok, updated_agent} ->
         {:noreply,
@@ -260,6 +297,7 @@ defmodule NornsWeb.AgentLive do
            config: updated_agent.model_config || %{},
            editing_config: false
          )
+         |> assign_graph()
          |> put_flash(:info, "Configuration saved")}
 
       {:error, _changeset} ->
@@ -327,6 +365,19 @@ defmodule NornsWeb.AgentLive do
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  defp assign_graph(socket) do
+    agent = socket.assigns.agent
+    graph = Graph.for_agent(agent)
+    node = Graph.get_node(graph, agent.id)
+
+    assign(socket,
+      role: (node && node.role) || "entry_point",
+      derived_role: Graph.derived_role(graph, agent.id),
+      parents: Graph.parents(graph, agent.id),
+      subgraph: Graph.reachable(graph, agent.id)
+    )
+  end
 
   defp get_process_state(tenant_id, agent_id) do
     case Registry.lookup(tenant_id, agent_id) do

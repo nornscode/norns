@@ -1,11 +1,19 @@
 defmodule NornsWeb.JSON do
   @moduledoc "Serialization helpers for API responses."
 
-  def agent(agent) do
+  @doc """
+  An agent. `role` is its role in its realm's agent graph, `"entry_point"`
+  or `"subagent"`, when the caller worked it out (see `Norns.Agents.Graph`);
+  otherwise only a pinned role is known. `role_pinned` says whether the
+  agent's own `role` setting decided it.
+  """
+  def agent(agent, role \\ nil) do
     %{
       id: agent.id,
       name: agent.name,
       realm_id: agent.realm_id,
+      role: role || agent.role,
+      role_pinned: agent.role != nil,
       purpose: agent.purpose,
       status: agent.status,
       system_prompt: agent.system_prompt,

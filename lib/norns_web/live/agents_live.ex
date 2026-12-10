@@ -1,8 +1,10 @@
 defmodule NornsWeb.AgentsLive do
   use NornsWeb, :live_view
 
+  import NornsWeb.AgentGraph, only: [role_badge: 1]
+
   alias Norns.Agents
-  alias Norns.Agents.Registry
+  alias Norns.Agents.{Graph, Registry}
 
   @impl true
   def mount(_params, session, socket) do
@@ -19,15 +21,18 @@ defmodule NornsWeb.AgentsLive do
         end
 
         {:ok,
-         assign(socket,
+         socket
+         |> assign(
            tenant: tenant,
            current_tenant: tenant,
-           agents: agents,
            agent_states: build_states(agents, tenant),
            realms: Norns.Realms.list_realms(tenant.id),
+           show_subagents: false,
+           realm_filter: nil,
            show_create: false,
            create_error: nil
-         )}
+         )
+         |> assign_agents(agents)}
 
       :error ->
         {:ok,
@@ -35,8 +40,14 @@ defmodule NornsWeb.AgentsLive do
            tenant: nil,
            current_tenant: nil,
            agents: [],
+           all_agents: [],
+           graph: %Graph{},
+           roles: %{},
            agent_states: %{},
            realms: [],
+           show_subagents: false,
+           realm_filter: nil,
+           hidden_subagents: 0,
            show_create: false,
            create_error: nil
          )}
@@ -71,6 +82,34 @@ defmodule NornsWeb.AgentsLive do
             + new agent
           </button>
         </div>
+      </div>
+
+      <%!-- Filters --%>
+      <div id="agent-filters" class="flex flex-wrap items-center gap-4 mb-4 text-xs">
+        <div class="flex items-center rounded border border-gray-300 dark:border-gray-700 overflow-hidden">
+          <.link patch={filter_path(@realm_filter, false)} id="filter-entry-points"
+            class={["px-2 py-1", if(@show_subagents, do: "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300", else: "bg-gray-200 dark:bg-gray-800 text-gray-900 dark:text-white")]}>
+            entry points
+          </.link>
+          <.link patch={filter_path(@realm_filter, true)} id="filter-all"
+            class={["px-2 py-1 border-l border-gray-300 dark:border-gray-700", if(@show_subagents, do: "bg-gray-200 dark:bg-gray-800 text-gray-900 dark:text-white", else: "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300")]}>
+            include sub-agents
+          </.link>
+        </div>
+        <%= if length(@realms) > 1 do %>
+          <div class="flex items-center gap-2">
+            <span class="text-gray-500">realm</span>
+            <.link patch={filter_path(nil, @show_subagents)}
+              class={if(@realm_filter == nil, do: "text-gray-900 dark:text-white", else: "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300")}>all</.link>
+            <%= for realm <- @realms do %>
+              <.link patch={filter_path(realm.slug, @show_subagents)}
+                class={if(@realm_filter == realm.slug, do: "text-purple-700 dark:text-purple-400", else: "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300")}><%= realm.slug %></.link>
+            <% end %>
+          </div>
+        <% end %>
+        <%= if @hidden_subagents > 0 do %>
+          <span class="text-gray-500 dark:text-gray-600"><%= @hidden_subagents %> sub-<%= if @hidden_subagents == 1, do: "agent", else: "agents" %> hidden</span>
+        <% end %>
       </div>
 
       <%!-- Create agent form --%>
@@ -123,8 +162,11 @@ defmodule NornsWeb.AgentsLive do
       <% end %>
 
       <%!-- Agent list --%>
-      <%= if @agents == [] and not @show_create do %>
+      <%= if @all_agents == [] and not @show_create do %>
         <p class="text-gray-500 text-sm">No agents yet. Click "+ new agent" to create one.</p>
+      <% end %>
+      <%= if @all_agents != [] and @agents == [] do %>
+        <p class="text-gray-500 text-sm">No agents match.</p>
       <% else %>
         <div class="space-y-2">
           <%= for agent <- @agents do %>
@@ -138,7 +180,19 @@ defmodule NornsWeb.AgentsLive do
                 </.link>
                 <span class="text-xs text-gray-500 dark:text-gray-600"><%= agent.model %></span>
                 <%= if length(@realms) > 1 do %>
-                  <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5"><%= realm_slug(@realms, agent.realm_id) %></span>
+                  <.link navigate={"/realms/#{agent.realm_id}"} class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5 hover:border-purple-400"><%= realm_slug(@realms, agent.realm_id) %></.link>
+                <% end %>
+                <%= if @roles[agent.id] == "subagent" do %>
+                  <.role_badge role="subagent" />
+                  <% parents = Graph.parents(@graph, agent.id) %>
+                  <%= if parents != [] do %>
+                    <span class="text-xs text-gray-500 dark:text-gray-600 truncate">&larr; <%= Enum.map_join(parents, ", ", & &1.name) %></span>
+                  <% end %>
+                <% else %>
+                  <% reach = Graph.reach_count(@graph, agent.id) %>
+                  <%= if reach > 0 do %>
+                    <span class="text-xs text-gray-500 dark:text-gray-600" title="sub-agents it may launch or has launched, all the way down">+<%= reach %> sub-<%= if reach == 1, do: "agent", else: "agents" %></span>
+                  <% end %>
                 <% end %>
               </div>
               <span class="text-xs text-gray-500">
@@ -150,6 +204,18 @@ defmodule NornsWeb.AgentsLive do
       <% end %>
     <% end %>
     """
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    realm_filter =
+      case params["realm"] do
+        slug when is_binary(slug) and slug != "" -> if(Enum.any?(socket.assigns.realms, &(&1.slug == slug)), do: slug)
+        _ -> nil
+      end
+
+    socket = assign(socket, show_subagents: params["subagents"] in ["1", "true", "show"], realm_filter: realm_filter)
+    {:noreply, apply_filters(socket)}
   end
 
   @impl true
@@ -198,7 +264,32 @@ defmodule NornsWeb.AgentsLive do
 
   defp refresh(socket) do
     agents = Agents.list_agents(socket.assigns.tenant.id)
-    assign(socket, agents: agents, agent_states: build_states(agents, socket.assigns.tenant))
+    socket |> assign(agent_states: build_states(agents, socket.assigns.tenant)) |> assign_agents(agents)
+  end
+
+  # Every live agent, the graph over them, and the filtered list shown.
+  defp assign_agents(socket, agents) do
+    graph = Graph.for_agents(agents)
+    socket |> assign(all_agents: agents, graph: graph, roles: Graph.roles(graph)) |> apply_filters()
+  end
+
+  defp apply_filters(%{assigns: %{all_agents: all, roles: roles, show_subagents: show}} = socket) do
+    in_realm = Enum.filter(all, &in_realm?(socket, &1))
+    entry_points = Enum.reject(in_realm, &(roles[&1.id] == "subagent"))
+
+    if show,
+      do: assign(socket, agents: in_realm, hidden_subagents: 0),
+      else: assign(socket, agents: entry_points, hidden_subagents: length(in_realm) - length(entry_points))
+  end
+
+  defp apply_filters(socket), do: socket
+
+  defp in_realm?(%{assigns: %{realm_filter: nil}}, _agent), do: true
+  defp in_realm?(socket, agent), do: realm_slug(socket.assigns.realms, agent.realm_id) == socket.assigns.realm_filter
+
+  defp filter_path(realm, show_subagents) do
+    query = Enum.reject([realm: realm, subagents: show_subagents && "1"], fn {_k, v} -> v in [nil, false] end)
+    if query == [], do: "/", else: "/?" <> URI.encode_query(query)
   end
 
   defp build_states(agents, tenant) do

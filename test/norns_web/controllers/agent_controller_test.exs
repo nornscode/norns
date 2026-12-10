@@ -27,6 +27,29 @@ defmodule NornsWeb.AgentControllerTest do
     end
   end
 
+  describe "agent roles" do
+    test "carries the derived role, and a pinned one", %{conn: conn, tenant: tenant} do
+      lead = create_agent(tenant, %{name: "lead", model_config: %{"subagents" => %{"mode" => "allowlist", "allowed_agents" => ["scout"]}}})
+      scout = create_agent(tenant, %{name: "scout"})
+
+      roles =
+        conn
+        |> get("/api/v1/agents")
+        |> json_response(200)
+        |> Map.fetch!("data")
+        |> Map.new(&{&1["name"], {&1["role"], &1["role_pinned"]}})
+
+      assert roles == %{"lead" => {"entry_point", false}, "scout" => {"subagent", false}}
+
+      assert %{"data" => %{"role" => "subagent"}} = conn |> get("/api/v1/agents/#{scout.id}") |> json_response(200)
+
+      assert %{"data" => %{"role" => "subagent", "role_pinned" => true}} =
+               conn |> put("/api/v1/agents/#{lead.id}", %{"role" => "subagent"}) |> json_response(200)
+
+      assert %{"error" => %{"role" => _}} = conn |> put("/api/v1/agents/#{lead.id}", %{"role" => "boss"}) |> json_response(422)
+    end
+  end
+
   describe "GET /api/v1/agents" do
     test "lists agents for tenant", %{conn: conn, tenant: tenant} do
       create_agent(tenant)

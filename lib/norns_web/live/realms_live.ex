@@ -104,7 +104,7 @@ defmodule NornsWeb.RealmsLive do
       <div class="space-y-2 mb-3">
         <%= for realm <- @realms do %>
           <div class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-            <span class="text-sm text-gray-900 dark:text-white"><%= realm.name %></span>
+            <.link navigate={"/realms/#{realm.id}"} class="text-sm text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= realm.name %></.link>
             <code class="text-xs text-gray-500"><%= realm.slug %></code>
             <span class="text-xs text-gray-500">#<%= realm.id %></span>
             <span class="text-xs text-gray-500"><%= Map.get(@counts, realm.id, 0) %> agents</span>
