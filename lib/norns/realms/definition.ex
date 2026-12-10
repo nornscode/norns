@@ -30,7 +30,10 @@ defmodule Norns.Realms.Definition do
   alias Norns.Repo
 
   @fields ~w(system_prompt model purpose max_steps model_config tools_config family role)
-  @defaults %{"model" => "claude-sonnet-5", "purpose" => nil, "max_steps" => 50, "model_config" => %{}, "tools_config" => %{}, "family" => nil, "role" => nil}
+  # A field left out takes its default, except purpose and role: those are
+  # also set on the dashboard (a pinned role), and a push that doesn't name
+  # them leaves them as they are.
+  @defaults %{"model" => "claude-sonnet-5", "max_steps" => 50, "model_config" => %{}, "tools_config" => %{}, "family" => nil}
 
   @doc """
   Push `params` as the definition of `realm`. `{:ok, result}` with the
