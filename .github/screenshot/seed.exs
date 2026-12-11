@@ -1,7 +1,7 @@
 # Sample data for the Agents list screenshot.
 alias Norns.{Accounts, Agents, Subagents}
 
-{:ok, account} = Accounts.create_account(%{name: "deeptree"})
+{:ok, account} = Accounts.create_account(%{name: "deeptree", slug: "deeptree"})
 {:ok, _} = Accounts.create_admin_key(account.id, "norns", token: "nrn_screenshot_admin")
 
 sub = fn agent, name, role ->
