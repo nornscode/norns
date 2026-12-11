@@ -16,12 +16,23 @@ defmodule NornsWeb.AgentsLiveTest do
 
     {:ok, view, html} = live(conn, "/")
     assert html =~ "default"
-    assert html =~ "entry: front-door"
+    assert html =~ "front-door"
     assert has_element?(view, ~s(a[href="/agents/default"]))
 
     view |> form("form[phx-submit=create_agent]", %{name: "GoodHype"}) |> render_submit()
     assert Agents.get_agent_by_slug(account.id, "goodhype")
     assert has_element?(view, ~s(a[href="/agents/goodhype"]))
+  end
+
+  test "the list shows a few entry points and folds the rest into +N", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "Busy"})
+    for n <- 1..5, do: create_subagent(account, %{name: "door-#{n}", agent_id: agent.id})
+
+    {:ok, view, _html} = live(conn, "/")
+    row = "#agent-#{agent.id}"
+    assert has_element?(view, row, "door-3")
+    refute has_element?(view, row <> " code", "door-4")
+    assert has_element?(view, row <> ~s( span[title="door-4, door-5"]), "+2 more")
   end
 
   test "the keys page mints a key for some agents, shown once, and revokes it", %{conn: conn, account: account} do

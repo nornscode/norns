@@ -108,22 +108,36 @@ defmodule NornsWeb.AgentsLive do
         </div>
       <% end %>
 
-      <div class="space-y-2 mb-3">
-        <%= for agent <- @agents do %>
-          <div class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-            <.link navigate={"/agents/#{agent.slug}"} class="text-sm text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
-            <code class="text-xs text-gray-500"><%= agent.slug %></code>
-            <span class="text-xs text-gray-500"><%= Map.get(@counts, agent.id, 0) %> <%= if Map.get(@counts, agent.id, 0) == 1, do: "subagent", else: "subagents" %></span>
-            <%= if doors = @doors[agent.id] do %>
-              <span class="text-xs text-gray-500 truncate">entry: <%= Enum.join(doors, ", ") %></span>
-            <% end %>
-            <%= if agent.slug != "default" do %>
-              <button phx-click="delete_agent" phx-value-id={agent.id}
-                data-confirm={"Archive #{agent.name} and its subagents? They leave the lists and stop taking runs. Their runs stay. Pushing its definition again brings it back."}
-                class="ml-auto text-xs text-red-600 hover:text-red-700">archive</button>
-            <% end %>
-          </div>
-        <% end %>
+      <div class="border border-gray-200 dark:border-gray-800 rounded mb-3 overflow-x-auto">
+        <table id="agents" class="w-full text-sm">
+          <thead class="text-xs text-gray-500 text-left bg-gray-50 dark:bg-gray-900">
+            <tr>
+              <th class="px-4 py-2 font-normal">Agent</th>
+              <th class="px-4 py-2 font-normal text-right whitespace-nowrap">Subagents</th>
+              <th class="px-4 py-2 font-normal w-full">Entry points</th>
+              <th class="px-4 py-2"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={agent <- @agents} id={"agent-#{agent.id}"} class="border-t border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900/50">
+              <td class="px-4 py-2 whitespace-nowrap align-top">
+                <.link navigate={"/agents/#{agent.slug}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
+                <code class="ml-2 text-xs text-gray-500"><%= agent.slug %></code>
+              </td>
+              <td class="px-4 py-2 text-right tabular-nums whitespace-nowrap align-top text-gray-700 dark:text-gray-300">
+                <%= Map.get(@counts, agent.id, 0) %>
+              </td>
+              <td class="px-4 py-2 align-top">
+                <.entry_chips doors={@doors[agent.id] || []} />
+              </td>
+              <td class="px-4 py-2 text-right whitespace-nowrap align-top">
+                <button :if={agent.slug != "default"} phx-click="delete_agent" phx-value-id={agent.id}
+                  data-confirm={"Archive #{agent.name} and its subagents? They leave the lists and stop taking runs. Their runs stay. Pushing its definition again brings it back."}
+                  class="text-xs text-gray-400 hover:text-red-600">archive</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       <%= if @archived != [] do %>
@@ -161,6 +175,29 @@ defmodule NornsWeb.AgentsLive do
       </form>
 
     <% end %>
+    """
+  end
+
+  @max_chips 3
+
+  # Entry-point names as chips: the first few, then "+N" with the rest in its title.
+  attr :doors, :list, required: true
+
+  defp entry_chips(%{doors: []} = assigns) do
+    ~H"""
+    <span class="text-xs text-gray-400 dark:text-gray-600">none</span>
+    """
+  end
+
+  defp entry_chips(assigns) do
+    {shown, rest} = Enum.split(assigns.doors, @max_chips)
+    assigns = assign(assigns, shown: shown, rest: rest)
+
+    ~H"""
+    <div class="flex flex-wrap gap-1">
+      <code :for={name <- @shown} class="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 whitespace-nowrap"><%= name %></code>
+      <span :if={@rest != []} title={Enum.join(@rest, ", ")} class="text-xs px-1.5 py-0.5 text-gray-500 whitespace-nowrap cursor-help">+<%= length(@rest) %> more</span>
+    </div>
     """
   end
 
