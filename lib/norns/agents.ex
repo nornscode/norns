@@ -98,7 +98,7 @@ defmodule Norns.Agents do
       nil ->
         {:error, :not_found}
 
-      %Agent{slug: @default_slug} when is_map_key(attrs, "slug") and attrs["slug"] != @default_slug ->
+      %Agent{slug: @default_slug} when is_map_key(attrs, "slug") and map_get(attrs, "slug") != @default_slug ->
         {:error, :default_agent}
 
       agent ->
