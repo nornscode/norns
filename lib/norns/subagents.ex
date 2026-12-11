@@ -113,6 +113,39 @@ defmodule Norns.Subagents do
     end
   end
 
+  @doc """
+  Bring an archived subagent back. Refused with `{:error, :name_taken}`
+  when a live subagent of the account now holds its name, and with
+  `{:error, :agent_archived}` while its agent is archived.
+  """
+  def restore(account_id, subagent_id) do
+    with {:ok, %Subagent{archived_at: %DateTime{}} = subagent} <- fetch_subagent(account_id, subagent_id),
+         false <- agent_archived?(subagent.agent_id) || {:error, :agent_archived},
+         false <- name_live?(account_id, subagent.name) || {:error, :name_taken} do
+      subagent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
+    else
+      {:ok, %Subagent{} = live} -> {:ok, live}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp agent_archived?(agent_id) do
+    Repo.exists?(from r in Norns.Agents.Agent, where: r.id == ^agent_id and not is_nil(r.archived_at))
+  end
+
+  defp name_live?(account_id, name) do
+    Repo.exists?(from a in Subagent, where: a.account_id == ^account_id and a.name == ^name and is_nil(a.archived_at))
+  end
+
+  @doc "The archived subagents of an agent, latest first."
+  def list_archived(account_id, agent_id) do
+    Repo.all(
+      from a in Subagent,
+        where: a.account_id == ^account_id and a.agent_id == ^agent_id and not is_nil(a.archived_at),
+        order_by: [desc: a.archived_at]
+    )
+  end
+
   defp has_active_run?(subagent_id) do
     Repo.exists?(
       from r in Norns.Runs.Run,

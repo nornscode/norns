@@ -84,6 +84,20 @@ defmodule NornsWeb.SubagentController do
     end
   end
 
+  @doc "Bring an archived subagent back."
+  def restore(conn, %{"subagent_id" => id}) do
+    account = conn.assigns.current_account
+
+    with {:ok, subagent} <- fetch_subagent(conn, id) do
+      case Subagents.restore(account.id, subagent.id) do
+        {:ok, subagent} -> json(conn, %{data: subagent_json(subagent)})
+        {:error, :name_taken} -> conn |> put_status(409) |> json(%{error: "a live subagent now has this name"})
+        {:error, :agent_archived} -> conn |> put_status(409) |> json(%{error: "its agent is archived — restore the agent first"})
+        {:error, _} -> conn |> put_status(404) |> json(%{error: "not found"})
+      end
+    end
+  end
+
   def status(conn, %{"subagent_id" => subagent_id}) do
     account = conn.assigns.current_account
 

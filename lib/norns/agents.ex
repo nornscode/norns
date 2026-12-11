@@ -140,10 +140,12 @@ defmodule Norns.Agents do
     if active? and not force do
       {:error, :active_run}
     else
-      Enum.each(subagent_ids, &Norns.Subagents.archive(account_id, &1, force: true))
-
+      # The agent is stamped first, so every subagent archived with it is
+      # stamped at or after it: that is how restore_agent/2 finds them.
       from(r in Agent, where: r.id == ^agent.id and r.account_id == ^account_id)
       |> Repo.update_all(set: [archived_at: DateTime.utc_now()])
+
+      Enum.each(subagent_ids, &Norns.Subagents.archive(account_id, &1, force: true))
 
       :ok
     end
@@ -156,11 +158,43 @@ defmodule Norns.Agents do
     end
   end
 
-  @doc "Bring an archived agent back (its subagents come back with its next definition push)."
+  @doc "Bring an archived agent back, on its own (a definition push revives the subagents it declares)."
   def unarchive_agent(%Agent{archived_at: nil} = agent), do: {:ok, agent}
 
   def unarchive_agent(%Agent{} = agent) do
     agent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
+  end
+
+  @doc """
+  Restore an archived agent and the subagents that were archived with it
+  (those archived since the agent was). A subagent whose name a live one
+  has taken since stays archived; its name is in `skipped`.
+
+  Returns `{:ok, %{agent: agent, restored: names, skipped: names}}`.
+  """
+  def restore_agent(account_id, ref) do
+    case resolve(account_id, ref) do
+      nil ->
+        {:error, :not_found}
+
+      %Agent{archived_at: nil} = agent ->
+        {:ok, %{agent: agent, restored: [], skipped: []}}
+
+      %Agent{archived_at: at} = agent ->
+        {:ok, agent} = unarchive_agent(agent)
+
+        {restored, skipped} =
+          Norns.Subagents.list_archived(account_id, agent.id)
+          |> Enum.filter(&(DateTime.compare(&1.archived_at, at) != :lt))
+          |> Enum.split_with(&match?({:ok, _}, Norns.Subagents.restore(account_id, &1.id)))
+
+        {:ok, %{agent: agent, restored: Enum.map(restored, & &1.name), skipped: Enum.map(skipped, & &1.name)}}
+    end
+  end
+
+  @doc "The account's archived agents, latest first."
+  def list_archived_agents(account_id) do
+    Repo.all(from r in Agent, where: r.account_id == ^account_id and not is_nil(r.archived_at), order_by: [desc: r.archived_at])
   end
 
   @doc "Live (unarchived) subagent count per agent id."

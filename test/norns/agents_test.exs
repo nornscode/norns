@@ -156,4 +156,29 @@ defmodule Norns.AgentsTest do
       end)
     end)
   end
+
+  test "restoring an agent brings back the subagents archived with it", %{account: account, agent: agent} do
+    earlier = create_subagent(account, %{name: "retired-earlier", agent_id: agent.id})
+    :ok = Subagents.archive(account.id, earlier.id)
+    kept = create_subagent(account, %{name: "kept", agent_id: agent.id})
+    clash = create_subagent(account, %{name: "clash", agent_id: agent.id})
+
+    assert {:ok, :archived} = Agents.delete_agent(account.id, agent.id)
+    assert [_] = Agents.list_archived_agents(account.id)
+
+    # While the agent is archived, its subagents can't come back on their own.
+    assert {:error, :agent_archived} = Subagents.restore(account.id, kept.id)
+
+    # Someone else took one of the names in the meantime.
+    create_subagent(account, %{name: "clash"})
+
+    assert {:ok, %{restored: ["kept"], skipped: ["clash"]}} = Agents.restore_agent(account.id, "goodhype")
+    assert Agents.get_agent(account.id, agent.id).archived_at == nil
+    assert Subagents.get_subagent!(kept.id).archived_at == nil
+    assert Subagents.get_subagent!(clash.id).archived_at
+    assert Subagents.get_subagent!(earlier.id).archived_at
+
+    assert {:error, :name_taken} = Subagents.restore(account.id, clash.id)
+    assert {:ok, %{archived_at: nil}} = Subagents.restore(account.id, earlier.id)
+  end
 end

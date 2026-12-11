@@ -8,6 +8,14 @@ defmodule NornsWeb.AgentController do
   # index answers any api key with the agents it can see; create and delete
   # sit behind NornsWeb.Plugs.RequireAllAgents.
 
+  # ?archived=true lists the archived ones instead.
+  def index(conn, %{"archived" => archived}) when archived in ["true", "1"] do
+    account = conn.assigns.current_account
+    scope = NornsWeb.AgentScope.agents(conn)
+    agents = account.id |> Agents.list_archived_agents() |> Enum.filter(&Agents.allowed?(scope, &1.id))
+    json(conn, %{data: Enum.map(agents, &NornsWeb.JSON.agent/1)})
+  end
+
   def index(conn, _params) do
     account = conn.assigns.current_account
     agents = Agents.list_agents(account.id, NornsWeb.AgentScope.agents(conn))
@@ -51,6 +59,17 @@ defmodule NornsWeb.AgentController do
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
       {:error, :default_agent} -> conn |> put_status(409) |> json(%{error: "the default agent cannot be deleted"})
       {:error, :active_run} -> conn |> put_status(409) |> json(%{error: "a subagent has an active run — pass force=true to archive anyway"})
+    end
+  end
+
+  # Restore an archived agent and the subagents archived with it.
+  def restore(conn, %{"agent" => ref}) do
+    case Agents.restore_agent(conn.assigns.current_account.id, ref) do
+      {:ok, %{agent: agent, restored: restored, skipped: skipped}} ->
+        json(conn, %{data: agent |> NornsWeb.JSON.agent() |> Map.merge(%{restored: restored, skipped: skipped})})
+
+      {:error, :not_found} ->
+        conn |> put_status(404) |> json(%{error: "not found"})
     end
   end
 

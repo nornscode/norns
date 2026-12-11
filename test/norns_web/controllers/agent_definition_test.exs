@@ -134,4 +134,19 @@ defmodule NornsWeb.AgentDefinitionTest do
     assert new_id != old.id
     assert Subagents.get_subagent!(old.id).archived_at
   end
+
+  test "archived agents are listed on request and restored over the API", %{conn: conn, account: account} do
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla")]})
+    assert conn |> delete("/api/v2/agents/fulla") |> response(204)
+
+    assert [%{"slug" => "fulla"}] = conn |> get("/api/v2/agents?archived=true") |> json_response(200) |> Map.fetch!("data")
+
+    assert %{"data" => %{"slug" => "fulla", "archived_at" => nil, "restored" => ["fulla"]}} =
+             conn |> post("/api/v2/agents/fulla/restore") |> json_response(200)
+
+    fulla = Subagents.get_subagent_by_name(account.id, "fulla")
+    assert conn |> delete("/api/v2/subagents/#{fulla.id}") |> response(204)
+    assert %{"data" => %{"name" => "fulla"}} = conn |> post("/api/v2/subagents/#{fulla.id}/restore") |> json_response(200)
+    assert Subagents.get_subagent!(fulla.id).archived_at == nil
+  end
 end

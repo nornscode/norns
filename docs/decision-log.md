@@ -30,6 +30,9 @@ lists and counts; runs, costs and definition versions stay. An archived
 subagent's name is free for other agents (so a fork like pls can take over
 Fulla's names), and pushing an archived agent's definition brings it back.
 The dashboard has an Archive button on the agents list and on each subagent.
+Archived ones stay viewable ("show archived" on the agents list, an
+"Archived subagents" list on each agent page) and have a Restore button;
+restoring an agent brings back the subagents archived with it.
 
 ### The pause that didn't take (recorded 2026-11-16)
 

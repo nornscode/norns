@@ -31,7 +31,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil)
        |> load()}
     else
       _ -> {:ok, push_navigate(assign(socket, current_account: nil), to: "/")}
@@ -49,8 +49,8 @@ defmodule NornsWeb.AgentLive do
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
       <%= if @agent.archived_at do %>
-        <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded"
-          title="Pushing its definition again brings it back">archived</span>
+        <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded">archived</span>
+        <button id="restore-agent" phx-click="restore" class="ml-auto text-xs text-blue-600 hover:text-blue-700">Restore</button>
       <% end %>
     </div>
     <p class="text-xs text-gray-500 mb-6">
@@ -59,13 +59,35 @@ defmodule NornsWeb.AgentLive do
       · <.link navigate={"/subagents?agent=#{@agent.slug}&subagents=1"} class="hover:text-gray-700 dark:hover:text-gray-400">list subagents &rarr;</.link>
     </p>
 
-    <%= if @graph.nodes == [] do %>
+    <%= if @notice do %>
+      <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-1.5 rounded mb-4 text-xs"><%= @notice %></div>
+    <% end %>
+
+    <%= if @graph.nodes == [] and @agent.archived_at do %>
+      <p class="text-sm text-gray-500">Archived, with its subagents. Restore it to bring them back.</p>
+    <% end %>
+    <%= if @graph.nodes == [] and !@agent.archived_at do %>
       <p class="text-sm text-gray-500">No subagents yet. Push a definition with <code>PUT /api/v2/agents/{@agent.slug}</code>.</p>
     <% else %>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-3">
         <.subagent_graph graph={@graph} id="agent-graph" activity={@activity} live_edges={@live_edges} />
       </div>
       <.graph_legend />
+    <% end %>
+
+    <%= if @archived != [] do %>
+      <div id="archived-subagents" class="mt-8">
+        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Archived subagents</h2>
+        <div class="space-y-1">
+          <%= for sub <- @archived do %>
+            <.link navigate={"/subagents/#{sub.id}"}
+              class="flex items-center gap-3 border border-dashed border-gray-300 dark:border-gray-700 rounded px-3 py-2 opacity-70 hover:opacity-100">
+              <span class="text-sm text-gray-700 dark:text-gray-300"><%= sub.name %></span>
+              <span class="ml-auto text-xs text-gray-500">archived <.local_time id={"archived-sub-#{sub.id}"} at={sub.archived_at} /></span>
+            </.link>
+          <% end %>
+        </div>
+      </div>
     <% end %>
 
     <div id="agent-live" class="mt-8">
@@ -96,6 +118,20 @@ defmodule NornsWeb.AgentLive do
   end
 
   @impl true
+  def handle_event("restore", _params, socket) do
+    %{account: account, agent: agent} = socket.assigns
+
+    case Agents.restore_agent(account.id, agent.id) do
+      {:ok, %{agent: agent, skipped: skipped}} ->
+        notice = if skipped == [], do: nil, else: "These names are taken by live subagents, so they stay archived: #{Enum.join(skipped, ", ")}"
+        {:noreply, socket |> assign(agent: agent, notice: notice) |> load()}
+
+      {:error, _} ->
+        {:noreply, socket}
+    end
+  end
+
+  @impl true
   def handle_info({:run_activity, _}, %{assigns: %{refresh_queued: true}} = socket), do: {:noreply, socket}
 
   def handle_info({:run_activity, _}, socket) do
@@ -114,6 +150,7 @@ defmodule NornsWeb.AgentLive do
     active = Runs.active_runs(account.id, agent.id)
 
     assign(socket,
+      archived: Norns.Subagents.list_archived(account.id, agent.id),
       graph: graph,
       entry_points: Enum.count(graph.nodes, &(&1.role == "entry_point")),
       subagents: Enum.count(graph.nodes, &(&1.role == "subagent")),

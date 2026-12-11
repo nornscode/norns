@@ -103,4 +103,17 @@ defmodule NornsWeb.SubagentLiveTest do
       refute has_element?(view, "#archive-subagent")
     end
   end
+
+  describe "restore" do
+    test "brings an archived subagent back", %{conn: conn, account: account} do
+      subagent = create_subagent(account)
+      :ok = Norns.Subagents.archive(account.id, subagent.id)
+
+      {:ok, view, _html} = live(conn, "/subagents/#{subagent.id}")
+      view |> element("#restore-subagent") |> render_click()
+
+      assert Norns.Subagents.get_subagent!(subagent.id).archived_at == nil
+      assert has_element?(view, "#archive-subagent")
+    end
+  end
 end

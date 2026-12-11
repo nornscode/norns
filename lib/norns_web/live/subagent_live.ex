@@ -65,6 +65,7 @@ defmodule NornsWeb.SubagentLive do
       <% end %>
       <%= if @subagent.archived_at do %>
         <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded">archived</span>
+        <button id="restore-subagent" phx-click="restore" class="ml-auto text-xs text-blue-600 hover:text-blue-700">Restore</button>
       <% else %>
         <button id="archive-subagent" phx-click="archive"
           data-confirm={"Archive #{@subagent.name}? It leaves the lists and stops taking runs. Its runs stay."}
@@ -75,7 +76,9 @@ defmodule NornsWeb.SubagentLive do
     <%= if @archive_error do %>
       <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mb-4 text-xs">
         <%= @archive_error %>
-        <button phx-click="archive" phx-value-force="true" class="ml-2 underline">Archive anyway</button>
+        <%= if !@subagent.archived_at do %>
+          <button phx-click="archive" phx-value-force="true" class="ml-2 underline">Archive anyway</button>
+        <% end %>
       </div>
     <% end %>
 
@@ -287,6 +290,17 @@ defmodule NornsWeb.SubagentLive do
 
       {:error, :not_found} ->
         {:noreply, assign(socket, subagent: Subagents.get_subagent!(subagent.id))}
+    end
+  end
+
+  def handle_event("restore", _params, socket) do
+    %{account: account, subagent: subagent} = socket.assigns
+
+    case Subagents.restore(account.id, subagent.id) do
+      {:ok, subagent} -> {:noreply, assign(socket, subagent: subagent, archive_error: nil)}
+      {:error, :name_taken} -> {:noreply, assign(socket, archive_error: "A live subagent now has the name #{subagent.name}.")}
+      {:error, :agent_archived} -> {:noreply, assign(socket, archive_error: "Its agent #{socket.assigns.agent_slug} is archived. Restore the agent first.")}
+      {:error, _} -> {:noreply, socket}
     end
   end
 

@@ -105,6 +105,19 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+  /subagents/{subagent_id}/restore:
+    post:
+      operationId: restoreSubagent
+      summary: Restore an archived subagent
+      tags: [Subagents]
+      responses:
+        "200":
+          description: The restored subagent
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Its agent is archived, or a live subagent now has its name
+
   /subagents/{subagent_id}/messages:
     post:
       operationId: sendMessage
@@ -1027,6 +1040,20 @@ paths:
           description: Deleted or archived
         "409":
           description: The default agent, or a subagent has a run under way (pass force=true)
+
+  /agents/{agent}/restore:
+    post:
+      operationId: restoreAgent
+      summary: Restore an archived agent and the subagents archived with it (key over all agents only)
+      description: >-
+        A subagent whose name a live subagent has taken since stays archived
+        and is listed in `skipped`.
+      tags: [Agents]
+      responses:
+        "200":
+          description: The agent, with `restored` and `skipped` subagent names
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /agents/{agent}/definition:
     parameters:
