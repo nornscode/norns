@@ -16,30 +16,30 @@ defmodule Norns.Gards do
 
   # -- CRUD --
 
-  def list_gards(tenant_id) do
-    Repo.all(from g in Gard, where: g.tenant_id == ^tenant_id, order_by: g.id)
+  def list_gards(account_id) do
+    Repo.all(from g in Gard, where: g.account_id == ^account_id, order_by: g.id)
   end
 
-  def get_gard(tenant_id, id) when is_integer(id) do
-    Repo.get_by(Gard, id: id, tenant_id: tenant_id)
+  def get_gard(account_id, id) when is_integer(id) do
+    Repo.get_by(Gard, id: id, account_id: account_id)
   end
 
-  def get_gard(tenant_id, id) when is_binary(id) do
+  def get_gard(account_id, id) when is_binary(id) do
     case Integer.parse(id) do
-      {parsed, ""} -> get_gard(tenant_id, parsed)
+      {parsed, ""} -> get_gard(account_id, parsed)
       _ -> nil
     end
   end
 
-  def get_gard(_tenant_id, _id), do: nil
+  def get_gard(_account_id, _id), do: nil
 
   @doc """
-  A gard a run in `realm_id` may be bound to, or nil: a gard of another
-  realm reads as not found, as its worker would never take that run's tasks.
+  A gard a run in `agent_id` may be bound to, or nil: a gard of another
+  agent reads as not found, as its worker would never take that run's tasks.
   """
-  def get_gard_for_realm(tenant_id, id, realm_id) do
-    case get_gard(tenant_id, id) do
-      %Gard{} = gard -> if Gard.serves_realm?(gard, realm_id), do: gard
+  def get_gard_for_agent(account_id, id, agent_id) do
+    case get_gard(account_id, id) do
+      %Gard{} = gard -> if Gard.serves_agent?(gard, agent_id), do: gard
       nil -> nil
     end
   end
@@ -62,7 +62,7 @@ defmodule Norns.Gards do
   existing disconnect path), and every key scoped to it revoked. Refuses if
   the gard has an active run unless `force: true`.
   """
-  def destroy(tenant_id, gard_id, opts \\ []) do
+  def destroy(account_id, gard_id, opts \\ []) do
     force = Keyword.get(opts, :force, false)
 
     if not force and has_active_run?(gard_id) do
@@ -70,13 +70,13 @@ defmodule Norns.Gards do
     else
       query =
         from g in Gard,
-          where: g.id == ^gard_id and g.tenant_id == ^tenant_id and g.status != "destroyed"
+          where: g.id == ^gard_id and g.account_id == ^account_id and g.status != "destroyed"
 
       case Repo.update_all(query, set: [status: "destroyed", updated_at: DateTime.utc_now()]) do
         {1, _} ->
           Repo.delete_all(from p in GardPort, where: p.gard_id == ^gard_id)
-          Norns.Workers.WorkerRegistry.kick_gard_workers(tenant_id, gard_id)
-          Norns.Tenants.revoke_gard_keys(tenant_id, gard_id)
+          Norns.Workers.WorkerRegistry.kick_gard_workers(account_id, gard_id)
+          Norns.Accounts.revoke_gard_keys(account_id, gard_id)
           :ok
 
         {0, _} ->
@@ -101,24 +101,24 @@ defmodule Norns.Gards do
   connect simultaneously: only one wins, the other gets a classified error.
   Claimable from `pending` (first connect) and `disconnected` (reconnect).
   """
-  def claim(tenant_id, gard_id, claim_token) when is_binary(claim_token) do
+  def claim(account_id, gard_id, claim_token) when is_binary(claim_token) do
     query =
       from g in Gard,
         where:
-          g.id == ^gard_id and g.tenant_id == ^tenant_id and
+          g.id == ^gard_id and g.account_id == ^account_id and
             g.claim_token == ^claim_token and
             g.status in ["pending", "disconnected"]
 
     case Repo.update_all(query, set: [status: "ready", updated_at: DateTime.utc_now()]) do
       {1, _} -> :ok
-      {0, _} -> classify_claim_failure(tenant_id, gard_id, claim_token)
+      {0, _} -> classify_claim_failure(account_id, gard_id, claim_token)
     end
   end
 
-  def claim(_tenant_id, _gard_id, _claim_token), do: {:error, :invalid_claim_token}
+  def claim(_account_id, _gard_id, _claim_token), do: {:error, :invalid_claim_token}
 
-  defp classify_claim_failure(tenant_id, gard_id, claim_token) do
-    case Repo.get_by(Gard, id: gard_id, tenant_id: tenant_id) do
+  defp classify_claim_failure(account_id, gard_id, claim_token) do
+    case Repo.get_by(Gard, id: gard_id, account_id: account_id) do
       nil -> {:error, :not_found}
       %{status: "destroyed"} -> {:error, :gard_destroyed}
       %{status: "ready"} -> {:error, :already_claimed}
@@ -132,10 +132,10 @@ defmodule Norns.Gards do
   paths can fire on the same disconnect; only `ready` transitions, so a
   second call (or a call after destroy) writes nothing.
   """
-  def mark_disconnected(tenant_id, gard_id) do
+  def mark_disconnected(account_id, gard_id) do
     query =
       from g in Gard,
-        where: g.id == ^gard_id and g.tenant_id == ^tenant_id and g.status == "ready"
+        where: g.id == ^gard_id and g.account_id == ^account_id and g.status == "ready"
 
     Repo.update_all(query, set: [status: "disconnected", updated_at: DateTime.utc_now()])
     :ok

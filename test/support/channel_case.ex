@@ -6,7 +6,7 @@ defmodule NornsWeb.ChannelCase do
   using do
     quote do
       import Phoenix.ChannelTest
-      import Norns.DataCase, only: [create_tenant: 0, create_tenant: 1, create_agent: 1, create_agent: 2]
+      import Norns.DataCase, only: [create_account: 0, create_account: 1, create_subagent: 1, create_subagent: 2]
 
       @endpoint NornsWeb.Endpoint
     end

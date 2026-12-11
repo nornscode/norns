@@ -4,13 +4,13 @@ defmodule NornsWeb.CostsLiveTest do
   import Phoenix.LiveViewTest
 
   setup %{conn: conn} do
-    tenant = create_tenant()
-    conn = Plug.Test.init_test_session(conn, %{tenant_id: tenant.id})
+    account = create_account()
+    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
 
-    agent = create_agent(tenant, %{name: "spender"})
+    subagent = create_subagent(account, %{name: "spender"})
 
     {:ok, run} =
-      Norns.Runs.create_run(%{agent_id: agent.id, tenant_id: tenant.id, trigger_type: "message", input: %{}, status: "completed"})
+      Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"})
 
     {:ok, _} =
       Norns.Runs.append_event(run, %{
@@ -19,7 +19,7 @@ defmodule NornsWeb.CostsLiveTest do
         payload: %{"content" => "ok", "step" => 1, "model" => "claude-haiku-4-5", "usage" => %{"input_tokens" => 2_000_000, "output_tokens" => 0}}
       })
 
-    %{conn: conn, agent: agent, run: run}
+    %{conn: conn, subagent: subagent, run: run}
   end
 
   test "asks for a token when not authenticated" do
@@ -27,15 +27,15 @@ defmodule NornsWeb.CostsLiveTest do
     assert html =~ "Not authenticated"
   end
 
-  test "lists agents with their spend", %{conn: conn, agent: agent} do
+  test "lists agents with their spend", %{conn: conn, subagent: subagent} do
     {:ok, view, _html} = live(conn, "/costs")
-    assert has_element?(view, "#agent-cost-#{agent.id}", "spender")
-    assert has_element?(view, "#agent-cost-#{agent.id}", "$2.00")
+    assert has_element?(view, "#subagent-cost-#{subagent.id}", "spender")
+    assert has_element?(view, "#subagent-cost-#{subagent.id}", "$2.00")
     assert has_element?(view, "#costs-trend")
   end
 
-  test "drills into one agent", %{conn: conn, agent: agent, run: run} do
-    {:ok, view, html} = live(conn, "/costs/#{agent.id}?days=7")
+  test "drills into one agent", %{conn: conn, subagent: subagent, run: run} do
+    {:ok, view, html} = live(conn, "/costs/#{subagent.id}?days=7")
     assert html =~ "claude-haiku-4-5"
     assert has_element?(view, "#run-cost-#{run.id}", "$2.00")
     assert has_element?(view, "#agent-trend")

@@ -47,7 +47,7 @@
       });
       liveSocket.connect();
 
-      // Sidebar: highlight the link for the current page ("/" also owns /agents/*).
+      // Sidebar: highlight the link for the current page ("/" also owns /subagents/*).
       function markActiveNav() {
         let path = window.location.pathname;
         let best = null;
@@ -55,18 +55,11 @@
           link.removeAttribute("aria-current");
           let href = link.getAttribute("href");
           let hit = href === "/"
-            ? path === "/" || path.startsWith("/agents/")
+            ? path === "/" || path.startsWith("/agents/") || path.startsWith("/subagents")
             : path === href || path.startsWith(href + "/");
           if (hit && (!best || href.length > best.getAttribute("href").length)) best = link;
         });
         if (best) best.setAttribute("aria-current", "page");
-        let admin = document.getElementById("nav-admin");
-        if (admin) {
-          admin.open = (best && admin.contains(best)) || localStorage.getItem("navAdmin") === "open";
-          // Remember only the user's own clicks (runs before the details toggles).
-          admin.querySelector("summary").onclick = () =>
-            localStorage.setItem("navAdmin", admin.open ? "closed" : "open");
-        }
       }
       markActiveNav();
       window.addEventListener("phx:page-loading-stop", () => { markActiveNav(); toggleNav(false); });

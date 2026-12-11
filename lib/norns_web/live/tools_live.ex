@@ -7,33 +7,33 @@ defmodule NornsWeb.ToolsLive do
   def mount(_params, session, socket) do
     socket = assign(socket, page_title: "Tools")
 
-    case load_tenant(session) do
-      {:ok, tenant} ->
-        # Via the catalog so the page shows the deduplicated list agents are
+    case load_account(session) do
+      {:ok, account} ->
+        # Via the catalog so the page shows the deduplicated list subagents are
         # actually offered, not a union that includes shadowed entries.
         {worker_tools, built_in} =
-          tenant.id
-          |> Catalog.for_tenant()
+          account.id
+          |> Catalog.for_account()
           |> Enum.split_with(&(Catalog.source(&1) == "worker"))
 
         {:ok,
          assign(socket,
-           tenant: tenant,
-           current_tenant: tenant,
+           account: account,
+           current_account: account,
            built_in: built_in,
            worker_tools: worker_tools,
-           health: Norns.Tools.Health.summary(tenant.id)
+           health: Norns.Tools.Health.summary(account.id)
          )}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, built_in: [], worker_tools: [], health: [])}
+        {:ok, assign(socket, account: nil, current_account: nil, built_in: [], worker_tools: [], health: [])}
     end
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <%= if @tenant == nil do %>
+    <%= if @account == nil do %>
       <div class="mt-20 text-center text-gray-500">
         <p class="text-lg mb-2">Not authenticated</p>
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
@@ -131,11 +131,11 @@ defmodule NornsWeb.ToolsLive do
   defp bytes(n) when n < 1_048_576, do: "#{Float.round(n / 1024, 1)} KB"
   defp bytes(n), do: "#{Float.round(n / 1_048_576, 1)} MB"
 
-  defp load_tenant(%{"tenant_id" => tenant_id}) do
-    {:ok, Norns.Tenants.get_tenant!(tenant_id)}
+  defp load_account(%{"account_id" => account_id}) do
+    {:ok, Norns.Accounts.get_account!(account_id)}
   rescue
     _ -> :error
   end
 
-  defp load_tenant(_), do: :error
+  defp load_account(_), do: :error
 end

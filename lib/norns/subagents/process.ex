@@ -1,0 +1,1963 @@
+defmodule Norns.Subagents.Process do
+  @moduledoc """
+  Durable subagent GenServer. Runs an LLM-tool loop, persisting every step
+  as a RunEvent so it can resume after a crash.
+  """
+
+  use GenServer, restart: :temporary
+
+  require Logger
+
+  alias Norns.{Subagents, Conversations, Runs}
+  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
+  alias Norns.Runs.Introspection
+  alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
+  alias Norns.Workers.WorkerRegistry
+  alias Norns.Tools.{Catalog, Idempotency, Tool}
+  @task_timeout_ms 300_000  # 5 minutes
+
+  # -- Public API --
+
+  def start_link(opts) do
+    subagent_id = Keyword.fetch!(opts, :subagent_id)
+    account_id = Keyword.fetch!(opts, :account_id)
+    conversation_key = Keyword.get(opts, :conversation_key, "default")
+    name = {:via, Registry, {Norns.SubagentRegistry, {account_id, subagent_id, conversation_key}}}
+    GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  @doc """
+  Start a run on this subagent.
+
+  Options:
+
+    * `:context` — extra context map merged into the run input
+    * `:parent_run_id` / `:depth` — lineage, set when this run is a sub-agent
+      launched by another run. Absent for user-initiated runs.
+    * `:trigger_type` — what started the run: `"message"` (default) or
+      `"schedule"` (cron trigger) or `"event"` (event trigger).
+    * `:origin` — what started the run, stored on it as `origin` (see
+      `Norns.Runs.Run`); its `"run_id"` also becomes `origin_run_id`.
+    * `:gard_id` — bind this run to a gard: all tool dispatch goes only to
+      workers in that gard. Per-run, not per-process.
+    * `:interject` — when a run is already under way, take the message
+      into it instead of refusing as busy. It is logged at once
+      (`user_message`) and joins the history before the run's next LLM
+      call; if the run ends first, it starts the next run. Ignored for a
+      launch or a scheduled message, and while parked on `ask_human`,
+      where a message is the answer.
+
+  `content` is whatever the caller's client and worker agree it is — a
+  string, an opaque block, or a list of blocks when a turn carries a
+  picture as well as words. The orchestrator routes on the envelope and
+  never reads it (`decision-log.md` § Content is opaque), so it does not
+  get to have an opinion about its shape either.
+  """
+  def send_message(pid, content, opts \\ []) when not is_nil(content) do
+    lineage =
+      opts
+      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin])
+      |> Keyword.put_new(:depth, 0)
+
+    GenServer.call(pid, {:send_message, content, lineage}, 10_000)
+  end
+
+  def get_state(pid) do
+    GenServer.call(pid, :get_state)
+  end
+
+  @doc "Deliver a human's answer to a subagent parked in `:waiting` on `ask_human`."
+  def reply_to_human(pid, answer) when is_binary(answer) or is_map(answer) do
+    GenServer.call(pid, {:reply_to_human, answer}, 10_000)
+  end
+
+  @doc """
+  Stop the run under way, if it is `run_id`. The run fails with the policy
+  code `cancelled`, the usual failure broadcast goes out (dashboard, subagent
+  channel, run webhooks), and the process goes idle for its next message.
+  A task already with a worker finishes there; its result arrives as a stale
+  `task_result` and is dropped. `{:error, :not_running}` when idle or on
+  another run.
+  """
+  def cancel(pid, run_id) do
+    GenServer.call(pid, {:cancel, run_id}, 10_000)
+  end
+
+  # -- Callbacks --
+
+  @impl true
+  def init(opts) do
+    subagent_id = Keyword.fetch!(opts, :subagent_id)
+    account_id = Keyword.fetch!(opts, :account_id)
+    conversation_key = Keyword.get(opts, :conversation_key, "default")
+    resume_run_id = Keyword.get(opts, :resume_run_id)
+
+    subagent = Subagents.get_subagent!(subagent_id)
+
+    explicit_tools = Keyword.get(opts, :tools, [])
+    max_steps_override = Keyword.get(opts, :max_steps)
+
+    subagent_def =
+      Keyword.get_lazy(opts, :subagent_def, fn ->
+        worker_tools = WorkerRegistry.available_tools(account_id, agent: subagent.agent_id)
+        tools = explicit_tools ++ worker_tools
+
+        def_opts = [tools: tools]
+        base_def = SubagentDef.from_subagent(subagent, def_opts)
+
+        if max_steps_override, do: %{base_def | max_steps: max_steps_override}, else: base_def
+      end)
+
+    state = %{
+      subagent_id: subagent_id,
+      account_id: account_id,
+      conversation_key: conversation_key,
+      subagent: subagent,
+      subagent_def: subagent_def,
+      explicit_tools: explicit_tools,
+      max_steps_override: max_steps_override,
+      conversation: nil,
+      messages: [],
+      step: 0,
+      retry_count: 0,
+      run: nil,
+      status: :idle,
+      pending_llm_task: nil,
+      pending_tool_tasks: nil,
+      task_timer: nil,
+      pending_subagents: %{},
+      pending_human: nil,
+      # The step's results already in hand while a `wait` sleeps; the timer
+      # message carries them too, but a cancel needs them from state.
+      pending_wait: nil,
+      gard_id: nil,
+      resume_action: nil,
+      # The LLM worker connection that holds this run's history, and the
+      # list it was last sent, so the next step can send the change only
+      # (HistoryDelta). nil until a caching worker has served the run.
+      llm_cache: nil,
+      test_pid: Keyword.get(opts, :test_pid),
+      input_tokens: 0,
+      output_tokens: 0,
+      # Compaction (context_policy): the running summary of folded history,
+      # the input-token count of the last LLM response, and the compaction
+      # task in flight, if any.
+      summary: nil,
+      last_input_tokens: nil,
+      pending_compaction: nil,
+      # Messages taken in while the run worked (`:interject`), oldest first,
+      # waiting for the next LLM call or the next run.
+      interjections: []
+    }
+
+    state = load_conversation_state(state)
+
+    if resume_run_id do
+      {:ok, state, {:continue, {:resume, resume_run_id}}}
+    else
+      {:ok, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:send_message, content, opts}, _from, %{status: :idle} = state) do
+    state = start_run(state, content, opts)
+    {:reply, {:ok, state.run.id}, state, {:continue, :llm_loop}}
+  end
+
+  # A message arriving while parked on ask_human is the answer. Conversational
+  # clients (a Slack bot, a chat UI) shouldn't have to track subagent state and
+  # switch endpoints mid-conversation — the human just replies.
+  #
+  # Except when it is not from a human. A sub-subagent launch into a conversation
+  # that is parked (a `per_parent` child, see SubagentConversation) would
+  # otherwise land as the answer to the child's question — and a harness that
+  # asks permission through ask_human would read the parent's instructions as
+  # the user saying yes. A launch is refused as busy; the question stays open.
+  #
+  # A trigger (cron or event) is not a human either. Firing into a conversation it shares
+  # with a chat, its message would close whatever question was open there with
+  # the trigger's own text. It is refused the same way and that firing is
+  # skipped, as it is when the conversation is busy working.
+  def handle_call({:send_message, content, opts}, _from, %{status: :waiting, pending_human: pending} = state)
+      when not is_nil(pending) do
+    cond do
+      launch?(opts) ->
+        Logger.warning("Agent #{state.subagent_id} refused a sub-agent launch while waiting on a human")
+        {:reply, {:error, :busy}, state}
+
+      scheduled?(opts) ->
+        Logger.warning("Agent #{state.subagent_id} refused a scheduled message while waiting on a human")
+        {:reply, {:error, :busy}, state}
+
+      true ->
+        deliver_human_answer(state, content, {:ok, state.run.id})
+    end
+  end
+
+  # A person speaking while the run works. Refusing as busy would make the
+  # client hold the message until the run ends, and the person wait on a
+  # slow turn to say something it could have used. Logged now, so a resume
+  # finds it; it joins the history at the next LLM call (`dispatch_llm`),
+  # where the last step's tool results are complete, or starts the next run
+  # if this one ends first (`finish_run`). The reply names the run under way.
+  def handle_call({:send_message, content, opts}, _from, %{run: %{} = run} = state) do
+    if Keyword.get(opts, :interject, false) and not launch?(opts) and not scheduled?(opts) do
+      append(run, Events.user_message(%{"content" => content, "step" => state.step}))
+      broadcast(state, :user_message, %{run_id: run.id, content: content})
+      {:reply, {:ok, run.id}, %{state | interjections: state.interjections ++ [content]}}
+    else
+      Logger.warning("Agent #{state.subagent_id} received message while #{state.status}, ignoring")
+      {:reply, {:error, :busy}, state}
+    end
+  end
+
+  def handle_call({:send_message, _content, _opts}, _from, state) do
+    Logger.warning("Agent #{state.subagent_id} received message while #{state.status}, ignoring")
+    {:reply, {:error, :busy}, state}
+  end
+
+  def handle_call({:reply_to_human, answer}, _from, %{status: :waiting, pending_human: pending} = state)
+      when not is_nil(pending) do
+    deliver_human_answer(state, answer, :ok)
+  end
+
+  def handle_call({:reply_to_human, _answer}, _from, state) do
+    {:reply, {:error, :not_waiting}, state}
+  end
+
+  def handle_call({:cancel, run_id}, _from, %{run: %{id: run_id}, status: status} = state)
+      when status != :idle do
+    # The wait timer and the task timeout share `task_timer`; a stale
+    # `timer_complete` has no clause outside :waiting_timer, so it must go.
+    cancel_timer(state.task_timer)
+
+    # Settle before the pending state is cleared: the results already in hand
+    # live there, and calls that did come back must not be recorded as failed.
+    state = settle_open_tool_calls(state, Norns.Runs.Cancel.error().message)
+
+    state = %{
+      state
+      | pending_llm_task: nil,
+        pending_tool_tasks: nil,
+        task_timer: nil,
+        pending_human: nil,
+        pending_wait: nil,
+        pending_subagents: %{},
+        pending_compaction: nil,
+        # A cancel is the person's word on the run; what they said into it
+        # goes with it rather than starting another.
+        interjections: []
+    }
+
+    # A tool call still queued for a worker that is not here would otherwise
+    # be carried out when the worker arrives, for a result nobody wants.
+    Norns.Workers.TaskQueue.drop(state.account_id, self())
+
+    {:reply, :ok, complete_with_error(state, Norns.Runs.Cancel.error(), "terminal")}
+  end
+
+  def handle_call({:cancel, _run_id}, _from, state) do
+    {:reply, {:error, :not_running}, state}
+  end
+
+  @impl true
+  def handle_call(:get_state, _from, state) do
+    reply = %{
+      subagent_id: state.subagent_id,
+      conversation_id: state.conversation && state.conversation.id,
+      conversation_key: state.conversation_key,
+      run_id: state.run && state.run.id,
+      status: state.status,
+      step: state.step,
+      message_count: length(state.messages),
+    }
+
+    {:reply, reply, state}
+  end
+
+  # Lineage is only ever set by launch_subagent; depth covers a launch whose
+  # parent run id was somehow nil.
+  defp launch?(opts), do: not is_nil(Keyword.get(opts, :parent_run_id)) or Keyword.get(opts, :depth, 0) > 0
+
+  # Only `Norns.Triggers` sends these (a schedule or an event firing); no API
+  # caller can set them. Neither is a person.
+  defp scheduled?(opts), do: Keyword.get(opts, :trigger_type) in ["schedule", "event"]
+
+  # Resolve the parked ask_human call with the human's answer and resume.
+  # Shared by the dedicated reply call and by a plain message arriving while
+  # the subagent is parked.
+  defp deliver_human_answer(%{pending_human: pending} = state, answer, reply_value) do
+    append(state.run, Events.tool_result(%{
+      "tool_call_id" => pending.tool_call_id,
+      "name" => "ask_human",
+      "content" => answer,
+      "is_error" => false,
+      "step" => state.step
+    }))
+
+    broadcast(state, :tool_result, %{
+      tool_call_id: pending.tool_call_id,
+      name: "ask_human",
+      content: answer
+    })
+
+    answer_result = %{
+      role: "tool",
+      tool_call_id: pending.tool_call_id,
+      name: "ask_human",
+      content: answer
+    }
+
+    all_results = pending.pending_results ++ [answer_result]
+    {:ok, run} = Runs.update_run(state.run, %{status: "running"})
+    state = %{state | run: run, pending_human: nil}
+
+    case handle_pause_or_continue(state, [], [], all_results, pending.log_calls?) do
+      {:noreply, new_state} -> {:reply, reply_value, new_state}
+      {:noreply, new_state, continue} -> {:reply, reply_value, new_state, continue}
+    end
+  end
+
+  @impl true
+  def handle_continue(:llm_loop, state) do
+    state = refresh_subagent_def(state)
+    max_steps = state.subagent_def.max_steps
+
+    cond do
+      state.step >= max_steps ->
+        {:noreply, complete_with_error(state, "Max steps (#{max_steps}) exceeded")}
+
+      compaction = compaction_needed(state) ->
+        dispatch_compaction(state, compaction)
+
+      true ->
+        dispatch_llm(state)
+    end
+  end
+
+  def handle_continue({:resume, run_id}, state) do
+    case Replay.rebuild_state(run_id, state) do
+      {:ok, resumed_state} ->
+        broadcast(resumed_state, :agent_resumed, %{run_id: run_id})
+        action = resumed_state.resume_action || :llm_loop
+        resumed_state = %{resumed_state | resume_action: nil}
+
+        case action do
+          _ -> {:noreply, resumed_state, {:continue, action}}
+        end
+
+      {:error, reason} ->
+        Logger.error("Failed to resume run #{run_id}: #{inspect(reason)}")
+        {:stop, {:resume_failed, reason}, state}
+    end
+  end
+
+  def handle_continue({:execute_tools, tool_use_blocks}, state) do
+    dispatch_tool_execution(state, tool_use_blocks, true)
+  end
+
+  def handle_continue({:resume_tools, tool_use_blocks}, state) do
+    dispatch_tool_execution(state, tool_use_blocks, false)
+  end
+
+  # Re-reads the subagent record before every LLM dispatch so REST updates to
+  # model/system_prompt/max_steps/etc. take effect on the next step, without
+  # requiring the process to be restarted.
+  defp refresh_subagent_def(state) do
+    subagent = Subagents.get_subagent!(state.subagent_id)
+    base_def = SubagentDef.from_subagent(subagent, tools: state.explicit_tools)
+
+    subagent_def =
+      if state.max_steps_override, do: %{base_def | max_steps: state.max_steps_override}, else: base_def
+
+    %{state | subagent: subagent, subagent_def: subagent_def}
+  end
+
+  # A worker's tool goes to the worker that advertised it. In a gard-bound
+  # run that is the gard's worker for the gard's tools and a no-gard worker
+  # for the account-wide ones; the offered list carries the answer. Anything
+  # else — a tool the subagent's def handed it directly, or a name no worker is
+  # serving right now (one dropped between offer and dispatch, or before a
+  # resume) — is dispatched on the run's gard, which is the strict choice:
+  # it queues for the gard's worker rather than reaching past it.
+  defp tool_gard(offered, tc, state) do
+    case Enum.find(offered, &(&1.name == tc["name"])) do
+      %Tool{source: {:remote, _}, gard: gard} -> gard
+      _ -> state.gard_id
+    end
+  end
+
+  defp idempotency_keys(state, blocks, offered) do
+    Map.new(blocks, fn tc ->
+      case Enum.find(offered, &(&1.name == tc["name"])) do
+        nil -> {tc["id"], %{}}
+        tool -> {tc["id"], Idempotency.context(state.run, state.step, tc, tool)}
+      end
+    end)
+  end
+
+  # The audit half of idempotency: the side effect did not happen twice, and
+  # the log should say so rather than showing a second result that looks like
+  # a second call. `original_event_sequence` is filled in when core can point
+  # at the earlier result in this run; after a crash it usually cannot, since
+  # the reason the call was re-dispatched is that the result never landed.
+  defp idempotency_key(pending, tc) do
+    pending |> Map.get(:idempotency_keys, %{}) |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
+  end
+
+  defp record_duplicate(state, tc, key) do
+    original = key && Runs.find_duplicate_side_effect(state.run.id, key)
+
+    append(
+      state.run,
+      Events.tool_duplicate(
+        Messages.maybe_put(
+          %{
+            "tool_call_id" => tc["id"],
+            "name" => tc["name"],
+            "idempotency_key" => key,
+            "step" => state.step,
+            "resolution" => "reused_worker_result"
+          },
+          "original_event_sequence",
+          original && original.sequence
+        )
+      )
+    )
+  end
+
+  defp dispatch_tool_execution(state, tool_use_blocks, log_calls?) do
+    # Enforce the tool policy at dispatch, not just at advertisement — the
+    # model can name a tool it was never offered, or the policy can have
+    # changed mid-conversation. This runs before built-ins are intercepted
+    # so a withheld built-in is denied rather than executed.
+    {denied_blocks, tool_use_blocks} =
+      Enum.split_with(tool_use_blocks, fn block ->
+        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"]) != :ok
+      end)
+
+    {wait_blocks, remaining} =
+      Enum.split_with(tool_use_blocks, fn block -> block["name"] == "wait" end)
+
+    {ask_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] == "ask_human" end)
+
+    {list_subagents_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] == "list_agents" end)
+
+    {inspect_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run"] end)
+
+    {launch_subagent_blocks, regular_blocks} =
+      Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
+
+    denied_results = resolve_denied_tools(state, denied_blocks, log_calls?)
+
+    # Resolve list_subagents synchronously — results go into the pool immediately
+    list_subagents_results = resolve_list_subagents(state, list_subagents_blocks, log_calls?)
+
+    # list_runs / inspect_run read the event log, so they resolve here too
+    inspect_results = resolve_inspect_runs(state, inspect_blocks, log_calls?)
+
+    # Resolve launch_subagent — may produce immediate error results or async pending tasks
+    {launch_results, launch_pending, state} =
+      resolve_launch_subagents(state, launch_subagent_blocks, log_calls?)
+
+    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ launch_results
+
+    # Idempotency keys are derived from the run, the step, and the tool call
+    # id — all of which survive in the log — so a call re-dispatched after a
+    # crash carries the same key it carried the first time. That is the whole
+    # mechanism: core does not know whether the side effect happened, and the
+    # key is what lets the worker answer.
+    #
+    # Resolved against the tools actually on offer, not just the def's own:
+    # `side_effect` is a worker's declaration about its tool, and reading it
+    # from the wrong list is how this silently applied to nothing.
+    offered =
+      Catalog.for_account(state.account_id,
+        extra: state.subagent_def.tools,
+        gard: state.gard_id,
+        agent: subagent_agent(state)
+      )
+    keys = idempotency_keys(state, regular_blocks, offered)
+
+    # Log tool_call events for regular (worker-dispatched) blocks
+    if log_calls? do
+      Enum.each(regular_blocks, fn tc ->
+        idempotency = Map.get(keys, tc["id"], %{})
+
+        append(
+          state.run,
+          Events.tool_call(%{
+            "tool_call_id" => tc["id"],
+            "name" => tc["name"],
+            "arguments" => tc["arguments"],
+            "step" => state.step,
+            "side_effect" => Map.get(idempotency, :side_effect?, false),
+            "idempotency_key" => Map.get(idempotency, :idempotency_key)
+          })
+        )
+
+        broadcast(state, :tool_call, %{name: tc["name"], arguments: tc["arguments"]})
+      end)
+    end
+
+    maybe_invoke_test_hook(state, :after_tool_call_persisted, %{blocks: regular_blocks, step: state.step})
+
+    all_async_blocks = regular_blocks
+    has_async = all_async_blocks != [] or launch_pending != []
+
+    if has_async do
+      worker_pending =
+        Enum.map(all_async_blocks, fn tc ->
+          {:ok, task_id} =
+            WorkerRegistry.dispatch_task(state.account_id, tc["name"], tc["arguments"],
+              from_pid: self(),
+              subagent_id: state.subagent_id,
+              run_id: state.run.id,
+              gard: tool_gard(offered, tc, state),
+              agent: subagent_agent(state),
+              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
+            )
+
+          {task_id, {:worker, tc}}
+        end)
+
+      all_pending = worker_pending ++ launch_pending
+
+      timer = Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)
+
+      {:noreply,
+       %{
+         state
+         | status: :awaiting_tools,
+           task_timer: timer,
+           pending_tool_tasks: %{
+             tasks: Map.new(all_pending),
+             results: Map.new(sync_results, fn r -> {r.tool_call_id, r} end),
+             wait_blocks: wait_blocks,
+             ask_blocks: ask_blocks,
+             log_calls?: log_calls?,
+             idempotency_keys: keys,
+             dispatched_at: System.monotonic_time(:millisecond)
+           }
+       }}
+    else
+      handle_pause_or_continue(state, wait_blocks, ask_blocks, sync_results, log_calls?)
+    end
+  end
+
+  # A denied tool call gets an error result back to the LLM (recoverable — it
+  # can pick an allowed tool) and a tool_call_denied audit event, mirroring
+  # the child decision trail.
+  defp resolve_denied_tools(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => block["name"],
+          "arguments" => block["arguments"] || %{},
+          "step" => state.step
+        }))
+      end
+
+      policy = state.subagent_def.tool_policy
+      {:error, reason} = ToolPolicy.authorize(policy, block["name"])
+
+      append(state.run, Events.build("tool_call_denied", %{
+        "requesting_agent_id" => state.subagent_id,
+        "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+        "mode" => to_string(policy.mode),
+        "tool_name" => block["name"],
+        "reason" => reason,
+        "step" => state.step
+      }))
+
+      make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
+    end)
+  end
+
+  defp resolve_list_subagents(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => "list_agents",
+          "arguments" => block["arguments"] || %{},
+          "step" => state.step
+        }))
+      end
+
+      policy = state.subagent_def.subagents
+
+      case SubagentPolicy.authorize_list(policy) do
+        {:error, reason} ->
+          append_subagent_decision(state, "subagent_list_denied", policy, nil, reason)
+
+          make_system_result(state, block, "list_agents", "subagent_list_denied", %{}, "", true)
+
+        :ok ->
+          append_subagent_decision(state, "subagent_list_allowed", policy, nil, nil)
+
+          subagents =
+            state.account_id
+            |> Subagents.list_subagents(agent_scope(state))
+            |> Enum.reject(&(&1.id == state.subagent_id))
+            |> Enum.map(fn a -> %{"name" => a.name, "purpose" => a.purpose || ""} end)
+
+          make_system_result(state, block, "list_agents", "list_agents", %{"agents" => subagents}, "", false)
+      end
+    end)
+  end
+
+  # Reads of the account's runs. Errors (denied, unknown run or subagent) go back
+  # to the model as recoverable tool errors. A policy denial is also audited
+  # as `subagent_inspect_denied`; allowed reads are not, since the tool_call
+  # event already records them.
+  defp resolve_inspect_runs(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      name = block["name"]
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => name,
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      policy = state.subagent_def.subagents
+
+      result =
+        with :ok <- authorize_inspect(state, policy, name) do
+          case name do
+            "list_runs" ->
+              with {:ok, runs} <- Introspection.list_runs(state.account_id, args, agent_scope(state)),
+                   do: {:ok, %{"runs" => runs}}
+
+            "inspect_run" ->
+              Introspection.inspect_run(state.account_id, args["run_id"], agent_scope(state))
+          end
+        end
+
+      case result do
+        {:ok, data} ->
+          # Round-trip so the live result matches what replay reads back from
+          # the log: string keys, timestamps as ISO strings.
+          data = data |> Jason.encode!() |> Jason.decode!()
+          make_system_result(state, block, name, name, data, "", false)
+
+        {:error, reason} ->
+          make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  defp authorize_inspect(state, policy, tool_name) do
+    with {:error, reason} = denied <- SubagentPolicy.authorize_inspect(policy) do
+      append(state.run, Events.build("subagent_inspect_denied", %{
+        "requesting_agent_id" => state.subagent_id,
+        "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+        "mode" => to_string(policy.mode),
+        "tool_name" => tool_name,
+        "reason" => reason,
+        "step" => state.step
+      }))
+
+      denied
+    end
+  end
+
+  # The agent whose workers serve this subagent's runs.
+  defp subagent_agent(%{subagent: %{agent_id: agent_id}}), do: agent_id
+  defp subagent_agent(_state), do: nil
+
+  # What a subagent may see of other subagents and runs: its own agent.
+  defp agent_scope(%{subagent: %{agent_id: agent_id}}) when not is_nil(agent_id), do: [agent_id]
+  defp agent_scope(%{subagent_id: subagent_id}), do: [Subagents.get_subagent!(subagent_id).agent_id]
+
+  # Audit trail for every child permission decision, allowed or denied.
+  defp append_subagent_decision(state, event_type, policy, target_name, reason) do
+    payload = %{
+      "requesting_agent_id" => state.subagent_id,
+      "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+      "mode" => to_string(policy.mode),
+      "step" => state.step
+    }
+
+    payload = if target_name, do: Map.put(payload, "target_agent_name", target_name), else: payload
+    payload = if reason, do: Map.put(payload, "reason", reason), else: payload
+
+    append(state.run, Events.build(event_type, payload))
+  end
+
+  defp resolve_launch_subagents(state, blocks, log_calls?) do
+    Enum.reduce(blocks, {[], [], state}, fn block, acc ->
+      case block["child_run_id"] do
+        nil -> launch_child(block, log_calls?, acc)
+        child_run_id -> reattach_subagent(block, child_run_id, acc)
+      end
+    end)
+  end
+
+  # Replay tagged this call with the run it already started, so the child exists
+  # and may well have finished. Relaunching would pay for its work a second time
+  # and orphan the run the parent's own event log points at.
+  defp reattach_subagent(block, child_run_id, {results, pending, st}) do
+    case Runs.get_run(child_run_id) do
+      nil ->
+        result = make_system_result(st, block, "launch_agent", "subagent_missing", %{"run_id" => child_run_id}, "", true)
+        {results ++ [result], pending, st}
+
+      child_run ->
+        # Subscribe before reading the status: if the child finishes in the gap
+        # the broadcast still reaches us, and if it finished earlier the row
+        # tells us. Both firing is harmless — the second finds no pending entry.
+        Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{child_run.subagent_id}")
+        reattach_to_status(block, Runs.get_run!(child_run_id), {results, pending, st})
+    end
+  end
+
+  defp reattach_to_status(block, %{status: "completed"} = child_run, {results, pending, st}) do
+    {kind, data, content} = subagent_outcome(child_run.id, "completed", child_run.output)
+    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, false)], pending, st}
+  end
+
+  defp reattach_to_status(block, %{status: "failed"} = child_run, {results, pending, st}) do
+    error = get_in(child_run.failure_metadata, ["error"]) || "sub-agent run failed"
+    {kind, data, content} = subagent_outcome(child_run.id, "failed", error)
+    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, true)], pending, st}
+  end
+
+  defp reattach_to_status(block, child_run, {results, pending, st}) do
+    ensure_child_running(child_run)
+    task_id = "subagent_#{block["id"]}"
+
+    st =
+      put_in(st.pending_subagents[child_run.id], %{
+        task_id: task_id,
+        run_id: child_run.id,
+        tool_call_id: block["id"]
+      })
+
+    {results, pending ++ [{task_id, {:subagent, block}}], st}
+  end
+
+  # A partial crash can leave the parent resumed and the child not. Nothing else
+  # will restart it, so the parent would wait out the task timeout for a result
+  # no process is going to produce.
+  defp ensure_child_running(child_run) do
+    conversation_key = (child_run.conversation && child_run.conversation.key) || "default"
+
+    if Norns.Subagents.Registry.alive?(child_run.account_id, child_run.subagent_id, conversation_key) do
+      :ok
+    else
+      Norns.Subagents.Registry.resume_subagent(child_run.id, child_run.subagent_id, child_run.account_id,
+        conversation_key: conversation_key
+      )
+    end
+  end
+
+  defp launch_child(block, log_calls?, {results, pending, st}) do
+    if log_calls? do
+      append(st.run, Events.tool_call(%{
+        "tool_call_id" => block["id"],
+        "name" => "launch_agent",
+        "arguments" => block["arguments"] || %{},
+        "step" => st.step
+      }))
+    end
+
+    subagent_name = get_in(block, ["arguments", "agent_name"]) || ""
+    message = get_in(block, ["arguments", "message"]) || ""
+    context = get_in(block, ["arguments", "context"])
+
+    # Lookup is scoped to this subagent's account and agent, so a target in
+    # another account or agent reads as not found.
+    child_subagent = Subagents.get_subagent_by_name(st.account_id, subagent_name, agent_scope(st))
+    policy = st.subagent_def.subagents
+    authorization = SubagentPolicy.authorize_launch(policy, subagent_name)
+
+    # Absolute depth from the root run, not distance from this subagent.
+    child_depth = (st.run && st.run.depth && st.run.depth + 1) || 1
+    depth_authorization = SubagentPolicy.authorize_depth(policy, child_depth)
+
+    cond do
+      match?({:error, _}, authorization) ->
+        {:error, reason} = authorization
+        append_subagent_decision(st, "subagent_launch_denied", policy, subagent_name, reason)
+
+        data = %{"agent_name" => subagent_name, "reason" => reason}
+        result = make_system_result(st, block, "launch_agent", "subagent_denied", data, "", true)
+        {results ++ [result], pending, st}
+
+      match?({:error, _}, depth_authorization) ->
+        append_subagent_decision(st, "subagent_launch_denied", policy, subagent_name, "max_depth")
+
+        data = %{"agent_name" => subagent_name, "reason" => "max_depth", "max_depth" => policy.max_depth}
+        result = make_system_result(st, block, "launch_agent", "subagent_denied", data, "", true)
+        {results ++ [result], pending, st}
+
+      is_nil(child_subagent) ->
+        data = %{"agent_name" => subagent_name}
+        result = make_system_result(st, block, "launch_agent", "subagent_not_found", data, "", true)
+        {results ++ [result], pending, st}
+
+      child_subagent.id == st.subagent_id ->
+        data = %{"agent_name" => subagent_name}
+        result = make_system_result(st, block, "launch_agent", "subagent_self", data, "", true)
+        {results ++ [result], pending, st}
+
+      true ->
+        append_subagent_decision(st, "subagent_launch_allowed", policy, subagent_name, nil)
+
+        # Subscribe to child subagent events
+        Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{child_subagent.id}")
+
+        # The child decides whether it is launched fresh or into the one
+        # conversation it keeps for this parent conversation.
+        conversation_key =
+          SubagentConversation.key(
+            SubagentDef.from_subagent(child_subagent).subagent_conversation,
+            block["id"],
+            st.run && st.run.conversation_id
+          )
+
+        # A child working on the same task should see the same filesystem —
+        # inherit the parent's gard unless the call names a different one.
+        child_gard = get_in(block, ["arguments", "gard_id"]) || st.gard_id
+
+        spawn_opts = [
+          conversation_key: conversation_key,
+          parent_run_id: st.run && st.run.id,
+          depth: child_depth,
+          gard_id: child_gard,
+          origin: %{"kind" => "launch", "run_id" => st.run && st.run.id}
+        ]
+
+        spawn_opts = if context, do: Keyword.put(spawn_opts, :context, context), else: spawn_opts
+
+        case Norns.Subagents.Registry.send_message(st.account_id, child_subagent.id, message, spawn_opts) do
+          {:ok, child_run_id} ->
+            task_id = "subagent_#{block["id"]}"
+
+            launched_payload = %{
+              "tool_call_id" => block["id"],
+              "child_agent_name" => subagent_name,
+              "child_run_id" => to_string(child_run_id),
+              "step" => st.step
+            }
+
+            launched_payload =
+              if context, do: Map.put(launched_payload, "context", context), else: launched_payload
+
+            append(st.run, Events.subagent_launched(launched_payload))
+
+            broadcast(st, :tool_call, %{name: "launch_agent", arguments: block["arguments"]})
+
+            # Synthetic tool_call block for pending task tracking
+            synthetic_tc = %{
+              "id" => block["id"],
+              "name" => "launch_agent",
+              "arguments" => block["arguments"]
+            }
+
+            st =
+              put_in(st.pending_subagents[child_run_id], %{
+                task_id: task_id,
+                run_id: child_run_id,
+                tool_call_id: block["id"]
+              })
+
+            {results, pending ++ [{task_id, {:subagent, synthetic_tc}}], st}
+
+          # A per_parent child still working on the last assignment, or parked
+          # on a question to the user. Refused rather than queued: the model
+          # can wait for the earlier launch, and a second writer on the same
+          # conversation is what the setting exists to rule out.
+          {:error, :busy} ->
+            data = %{"agent_name" => subagent_name}
+            result = make_system_result(st, block, "launch_agent", "subagent_busy", data, "", true)
+            {results ++ [result], pending, st}
+
+          {:error, reason} ->
+            data = %{"agent_name" => subagent_name, "reason" => inspect(reason)}
+            result = make_system_result(st, block, "launch_agent", "subagent_launch_failed", data, "", true)
+            {results ++ [result], pending, st}
+        end
+    end
+  end
+
+  # A tool result the orchestrator resolves itself. Core writes no prose for
+  # the model: the message carries a `kind` and envelope `data`, and the LLM
+  # worker renders it (Format.render_message/1). Account content on such a
+  # result — a child's output, an error a worker raised — stays in `content`.
+  defp make_system_result(state, block, name, kind, data, content, is_error?) do
+    make_tool_result(state, block, name, content, is_error?, %{"kind" => kind, "data" => data})
+  end
+
+  defp make_tool_result(state, block, name, content, is_error?, extra) do
+    # Resolved in-process: no latency worth measuring, but the result still
+    # costs the context and the log what any other result does.
+    record_tool_health(state, block["id"], name, if(is_error?, do: "error", else: "ok"), content, nil)
+
+    append(state.run, Events.tool_result(Map.merge(%{
+      "tool_call_id" => block["id"],
+      "name" => name,
+      "content" => content,
+      "is_error" => is_error?,
+      "step" => state.step
+    }, extra)))
+
+    broadcast(state, :tool_result, Map.merge(%{tool_call_id: block["id"], name: name, content: content}, atomize(extra)))
+
+    result = %{role: "tool", tool_call_id: block["id"], name: name, content: content}
+    result = Map.merge(result, atomize(extra))
+    if is_error?, do: Map.put(result, :is_error, true), else: result
+  end
+
+  defp atomize(%{"kind" => kind, "data" => data}), do: %{kind: kind, data: data}
+
+  defp atomize(_), do: %{}
+
+  # Tool health (Norns.Tools.Health): one row per tool result.
+  defp record_tool_health(state, tool_call_id, name, status, content, duration_ms) do
+    Norns.Tools.Health.record(%{
+      account_id: state.account_id,
+      agent_id: state.run && Map.get(state.run, :agent_id),
+      subagent_id: state.subagent_id,
+      run_id: state.run && state.run.id,
+      tool_call_id: tool_call_id,
+      name: name,
+      status: status,
+      content: content,
+      duration_ms: duration_ms,
+      context_tokens: state.last_input_tokens
+    })
+  end
+
+  # The worker calls still out when the step's timer fires.
+  defp record_tool_timeouts(%{pending_tool_tasks: %{tasks: tasks} = pending} = state) do
+    duration = elapsed_ms(Map.get(pending, :dispatched_at))
+
+    Enum.each(tasks, fn
+      {_task_id, {:worker, tc}} -> record_tool_health(state, tc["id"], tc["name"], "timeout", nil, duration)
+      _ -> :ok
+    end)
+  end
+
+  defp record_tool_timeouts(_state), do: :ok
+
+  defp elapsed_ms(nil), do: nil
+  defp elapsed_ms(started), do: System.monotonic_time(:millisecond) - started
+
+  defp handle_pause_or_continue(state, wait_blocks, ask_blocks, regular_results, log_calls?) do
+    cond do
+      wait_blocks != [] ->
+        [wait_block | _] = wait_blocks
+        seconds = wait_seconds(get_in(wait_block, ["arguments", "seconds"]))
+        reason = get_in(wait_block, ["arguments", "reason"]) || "Agent requested a delay"
+        # A resumed wait sleeps only for what is left of it (`Replay`).
+        remaining = wait_remaining(seconds, wait_block["wait_started_at"])
+
+        if log_calls? do
+          append(state.run, Events.tool_call(%{
+            "tool_call_id" => wait_block["id"],
+            "name" => "wait",
+            "arguments" => wait_block["arguments"],
+            "step" => state.step
+          }))
+        end
+
+        append(state.run, Events.build("waiting_for_timer", %{
+          "tool_call_id" => wait_block["id"],
+          "seconds" => seconds,
+          "remaining_seconds" => remaining,
+          "reason" => reason,
+          "step" => state.step
+        }))
+
+        broadcast(state, :waiting_timer, %{seconds: remaining, reason: reason})
+
+        timer_ref = Process.send_after(self(), {:timer_complete, wait_block["id"], regular_results, log_calls?}, remaining * 1000)
+
+        # An ask_human in the same turn goes after the wait, not before it: a
+        # model that says "wait until 9, then ask" in one breath means that.
+        {:noreply,
+         %{state
+           | status: :waiting_timer,
+             task_timer: timer_ref,
+             pending_wait: %{pending_results: regular_results, ask_blocks: ask_blocks}}}
+
+      ask_blocks != [] ->
+        [ask_block | _] = ask_blocks
+        question = get_in(ask_block, ["arguments", "question"]) || ""
+
+        if log_calls? do
+          append(state.run, Events.tool_call(%{
+            "tool_call_id" => ask_block["id"],
+            "name" => "ask_human",
+            "arguments" => ask_block["arguments"],
+            "step" => state.step
+          }))
+        end
+
+        append(state.run, Events.build("waiting_for_user", %{
+          "tool_call_id" => ask_block["id"],
+          "question" => question,
+          "step" => state.step
+        }))
+
+        broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question: question})
+
+        # Surface the pause on the run itself so polling clients can tell
+        # "working" from "waiting on you" without scraping the event log.
+        {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
+
+        {:noreply,
+         %{state
+           | run: run,
+             status: :waiting,
+             pending_human: %{
+               tool_call_id: ask_block["id"],
+               question: question,
+               pending_results: regular_results,
+               log_calls?: log_calls?
+             }}}
+
+      true ->
+        messages = state.messages ++ regular_results
+        state = %{state | messages: messages, status: :running}
+        state = maybe_checkpoint(state, :tool_result)
+        {:noreply, state, {:continue, :llm_loop}}
+    end
+  end
+
+  @impl true
+  def handle_info(
+        {:task_result, task_id, result},
+        %{status: :awaiting_llm, pending_llm_task: task_id, pending_compaction: %{} = compaction} = state
+      ) do
+    cancel_timer(state.task_timer)
+    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil}
+
+    case result do
+      {:ok, %{"content" => summary} = resp} when (is_binary(summary) and summary != "") or is_map(summary) ->
+        usage = worker_usage(resp["usage"])
+
+        state = add_usage(state, usage["input_tokens"], usage["output_tokens"])
+        {:noreply, apply_compaction(state, compaction, summary, usage, served_model(resp, state)), {:continue, :llm_loop}}
+
+      other ->
+        # No summary: carry on uncompacted and try again after the next response.
+        Logger.warning("Compaction returned no summary (#{inspect(other, limit: 5)}); continuing uncompacted")
+        {:noreply, %{state | last_input_tokens: nil}, {:continue, :llm_loop}}
+    end
+  end
+
+  def handle_info({:task_result, task_id, result}, %{status: :awaiting_llm, pending_llm_task: task_id} = state) do
+    cancel_timer(state.task_timer)
+    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil}
+
+    case result do
+      {:ok, %{"finish_reason" => finish_reason, "usage" => usage} = resp} ->
+        response = %{
+          content: resp["content"] || "",
+          final_output: resp["final_output"],
+          tool_calls: resp["tool_calls"] || [],
+          finish_reason: finish_reason,
+          usage: worker_usage(usage),
+          model: served_model(resp, state)
+        }
+
+        state =
+          %{state | retry_count: 0, last_input_tokens: response.usage["input_tokens"]}
+          |> add_usage(response.usage["input_tokens"], response.usage["output_tokens"])
+
+        handle_llm_response(state, response)
+
+      # The worker no longer holds the history the delta was built on. Not a
+      # model failure: resend the whole list at the same step, no retry
+      # counted, no event — the request already logged stands.
+      {:error, "message_cache_miss"} ->
+        Logger.info("LLM worker lost the history cache for run #{state.run.id}; resending in full")
+        {:noreply, %{state | llm_cache: nil, step: state.step - 1}, {:continue, :llm_loop}}
+
+      {:error, reason} ->
+        handle_llm_error(%{state | llm_cache: nil}, reason)
+    end
+  end
+
+  # Tool result arriving while awaiting tools
+  def handle_info({:task_result, task_id, result}, %{status: :awaiting_tools, pending_tool_tasks: pending} = state)
+      when not is_nil(pending) do
+    case Map.pop(pending.tasks, task_id) do
+      {nil, _} ->
+        # Unknown task ID — ignore
+        {:noreply, state}
+
+      {{_kind, tc}, remaining_tasks} ->
+        # Build the tool result as a neutral message. A sub-subagent outcome
+        # arrives kinded; a worker result is content, forwarded verbatim.
+        {status, content, extra, duplicate?} =
+          case result do
+            {:ok, {:kind, kind, data, content}} -> {:ok, content, %{"kind" => kind, "data" => data}, false}
+            {:error, {:kind, kind, data, content}} -> {:error, content, %{"kind" => kind, "data" => data}, false}
+            {:ok, content, :duplicate} -> {:ok, content, %{}, true}
+            {:ok, content} -> {:ok, content, %{}, false}
+            {:error, reason} -> {:error, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
+          end
+
+        tool_msg = %{
+          role: "tool",
+          tool_call_id: tc["id"],
+          name: tc["name"],
+          content: content
+        }
+
+        tool_msg = Map.merge(tool_msg, atomize(extra))
+        tool_msg = if status == :error, do: Map.put(tool_msg, :is_error, true), else: tool_msg
+
+        # Before the result, so the lookup for the earlier one cannot find the
+        # result we are about to append and point the event at itself.
+        if duplicate?, do: record_duplicate(state, tc, idempotency_key(pending, tc))
+
+        record_tool_health(
+          state,
+          tc["id"],
+          tc["name"],
+          cond do
+            duplicate? -> "duplicate"
+            status == :error -> "error"
+            true -> "ok"
+          end,
+          content,
+          elapsed_ms(Map.get(pending, :dispatched_at))
+        )
+
+        # Log the result event
+        append(
+          state.run,
+          Events.tool_result(Map.merge(%{
+            "tool_call_id" => tc["id"],
+            "name" => tc["name"],
+            "content" => content,
+            "is_error" => status == :error,
+            "step" => state.step,
+            # The result carries the key its call carried, so the log can be
+            # asked "was this side effect already done in this run?" without
+            # joining back to the call.
+            "idempotency_key" => idempotency_key(pending, tc)
+          }, extra))
+        )
+
+        broadcast(state, :tool_result, Map.merge(%{tool_call_id: tc["id"], name: tc["name"], content: content}, atomize(extra)))
+
+        results = Map.put(pending.results, tc["id"], tool_msg)
+
+        if map_size(remaining_tasks) == 0 do
+          # All tools done
+          cancel_timer(state.task_timer)
+          maybe_invoke_test_hook(state, :after_tool_execution_before_result_persisted, %{results: Map.values(results), step: state.step})
+
+          all_results = Map.values(results)
+
+          state = %{state | pending_tool_tasks: nil, task_timer: nil}
+
+          handle_pause_or_continue(
+            state,
+            pending.wait_blocks || [],
+            pending.ask_blocks || [],
+            all_results,
+            pending.log_calls?
+          )
+        else
+          # Still waiting for more tools
+          updated_pending = %{pending | tasks: remaining_tasks, results: results}
+          {:noreply, %{state | pending_tool_tasks: updated_pending}}
+        end
+
+    end
+  end
+
+  def handle_info({:timer_complete, tool_call_id, pending_results, log_calls?}, %{status: :waiting_timer} = state) do
+    # Timer fired — deliver the wait tool result and continue
+    wait_result = make_system_result(state, %{"id" => tool_call_id}, "wait", "timer_completed", %{}, "", false)
+
+    all_results = pending_results ++ [wait_result]
+    ask_blocks = (state.pending_wait && state.pending_wait[:ask_blocks]) || []
+    state = %{state | task_timer: nil, pending_wait: nil}
+
+    handle_pause_or_continue(state, [], ask_blocks, all_results, log_calls?)
+  end
+
+  def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id, pending_compaction: %{}} = state) do
+    Logger.warning("Compaction task #{task_id} timed out after #{@task_timeout_ms}ms; continuing uncompacted")
+    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil, last_input_tokens: nil}
+    {:noreply, state, {:continue, :llm_loop}}
+  end
+
+  def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id} = state) do
+    Logger.warning("LLM task #{task_id} timed out after #{@task_timeout_ms}ms")
+    handle_llm_error(state, {:timeout, "LLM task timed out — worker may have disconnected"})
+  end
+
+  def handle_info({:task_timeout, _task_id}, %{status: :awaiting_tools} = state) do
+    cond do
+      waiting_only_on_subagents?(state) ->
+        # The timer covers the worker's calls in this step, and those are back.
+        # What is left is a child run: it has its own step budget and its own
+        # timeouts, and it may be parked on a question to a human, so how long
+        # it takes says nothing about a worker having gone.
+        {:noreply, %{state | task_timer: nil}}
+
+      live_child_run?(state) ->
+        # Our own bookkeeping says a worker is overdue; the database says a
+        # child of this run is still going. Failing the parent on the weaker
+        # of the two destroys a live tree, and "worker may have disconnected"
+        # is then simply untrue. Re-arm instead of clearing: once the child
+        # is done, a genuinely hung worker still gets caught on the next tick.
+        Logger.warning(
+          "Tool task timed out after #{@task_timeout_ms}ms, but a child run is still live — not failing the parent"
+        )
+
+        {:noreply, %{state | task_timer: Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)}}
+
+      true ->
+        Logger.warning("Tool task timed out after #{@task_timeout_ms}ms")
+        record_tool_timeouts(state)
+        {:noreply, complete_with_error(state, "Tool task timed out — worker may have disconnected")}
+    end
+  end
+
+  def handle_info({:task_timeout, _task_id}, state) do
+    # Stale timeout — task already completed
+    {:noreply, state}
+  end
+
+  def handle_info({:retry_llm, run_id}, %{status: :running, run: %{id: run_id}} = state) do
+    {:noreply, state, {:continue, :llm_loop}}
+  end
+
+  # The run it was scheduled for was cancelled during the backoff (and maybe
+  # another started since): retrying would resume a finished run.
+  def handle_info({:retry_llm, _run_id}, state) do
+    {:noreply, state}
+  end
+
+  # Child subagent completed — convert to task_result for existing pipeline
+  def handle_info({:completed, %{run_id: child_run_id, output: output}}, %{status: :awaiting_tools} = state) do
+    {:noreply,
+     resolve_subagent(state, child_run_id, fn ->
+       {:ok, {:kind, "subagent_completed", %{"run_id" => child_run_id, "status" => "completed"}, output || ""}}
+     end)}
+  end
+
+  # Child subagent failed — convert to task_result error
+  def handle_info({:error, %{run_id: child_run_id, error: error}}, %{status: :awaiting_tools} = state) do
+    {:noreply,
+     resolve_subagent(state, child_run_id, fn ->
+       {:error, {:kind, "subagent_failed", %{"run_id" => child_run_id, "status" => "failed"}, error || ""}}
+     end)}
+  end
+
+  # Ignore child PubSub events we don't act on. A reattached child is resumed
+  # by its parent, so `:agent_resumed` reaches us too.
+  def handle_info({event, %{subagent_id: _}}, state)
+      when event in [
+             :completed,
+             :error,
+             :agent_started,
+             :agent_resumed,
+             :llm_response,
+             :tool_call,
+             :tool_result,
+             :waiting_timer,
+             :waiting_for_user
+           ] do
+    {:noreply, state}
+  end
+
+  def handle_info({:runtime_hook_reply, _hook, _action}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info({:task_result, _task_id, _result}, state) do
+    # Stale task result — ignore
+    {:noreply, state}
+  end
+
+  # The run ended with words taken in that never reached the model: they
+  # start the next run, on the gard the last one had. The first is its
+  # message and the rest follow it, each a turn of its own as typed.
+  def handle_info(:start_interjected, %{status: :idle, interjections: [first | rest]} = state) do
+    state = start_run(%{state | interjections: []}, first, trigger_type: "message", gard_id: state.gard_id)
+    Enum.each(rest, &append(state.run, Events.user_message(%{"content" => &1, "step" => 0})))
+    {:noreply, %{state | interjections: rest}, {:continue, :llm_loop}}
+  end
+
+  # Another message started a run first. The words are this run's now, so
+  # they go in its log too, where a resume will look for them.
+  def handle_info(:start_interjected, %{run: %{} = run, interjections: [_ | _]} = state) do
+    Enum.each(state.interjections, &append(run, Events.user_message(%{"content" => &1, "step" => state.step})))
+    {:noreply, state}
+  end
+
+  def handle_info(:start_interjected, state), do: {:noreply, state}
+
+  # -- Internal --
+
+  defp dispatch_llm(state) do
+    state = state |> fold_interjections() |> Map.update!(:step, &(&1 + 1))
+
+    # Resolved at dispatch time, through the same catalog the API and the
+    # tools page read, so what a subagent is offered and what we say it is
+    # offered cannot drift apart.
+    all_tools =
+      Catalog.for_account(state.account_id,
+        extra: state.subagent_def.tools,
+        policy: state.subagent_def.tool_policy,
+        gard: state.gard_id,
+        agent: subagent_agent(state)
+      )
+
+    tools = Enum.map(all_tools, &Tool.to_api_format/1)
+
+    messages_for_llm = apply_context_strategy(state)
+
+    # The def's prompt goes out verbatim. The conversation summary and the
+    # date ride in the envelope; the worker composes the prompt the model
+    # sees (Format.compose_system_prompt/1) — core writes no prose.
+    system_prompt = state.subagent_def.system_prompt
+    summary = conversation_summary(state)
+
+    append(
+      state.run,
+      Events.llm_request(
+        %{
+          "step" => state.step,
+          "message_count" => length(messages_for_llm),
+          "system_prompt" => system_prompt,
+          "summary" => summary,
+          "model" => state.subagent_def.model,
+          # Names only. Enough to tell later whether the model called something it
+          # was never offered, or was offered tools and ignored them — neither of
+          # which is recoverable from the log without this. Full schemas would
+          # bloat every row for no analytical gain.
+          "tools" => Enum.map(all_tools, & &1.name)
+        }
+        |> put_opening_history(state, messages_for_llm)
+      )
+    )
+
+    # Dispatch LLM call to worker — non-blocking, neutral format
+    llm_task = %{
+      model: state.subagent_def.model,
+      system_prompt: system_prompt,
+      summary: summary,
+      date: Date.to_iso8601(Date.utc_today()),
+      messages: messages_for_llm,
+      tools: tools,
+      # Workers skip their own tool-result elision when core manages the
+      # context; the policy is envelope, not content.
+      context_policy: envelope_context_policy(state.subagent_def.context_policy),
+      # The cap on this response. nil leaves it to the worker.
+      max_tokens: state.subagent_def.max_tokens,
+      subagent_id: state.subagent_id,
+      run_id: state.run.id,
+      step: state.step
+    }
+
+    {:ok, task_id, dispatched} =
+      WorkerRegistry.dispatch_llm_task(state.account_id, llm_task,
+        from_pid: self(),
+        gard: state.gard_id,
+        agent: subagent_agent(state),
+        delta: history_delta(state, messages_for_llm)
+      )
+
+    timer = Process.send_after(self(), {:task_timeout, task_id}, @task_timeout_ms)
+
+    {:noreply,
+     %{
+       state
+       | status: :awaiting_llm,
+         pending_llm_task: task_id,
+         task_timer: timer,
+         llm_cache: remember_sent(dispatched, messages_for_llm)
+     }}
+  end
+
+  # The history a run started from is what its first request carried; replay
+  # and fork read it back from there (`Replay`). Later requests record the
+  # count only: what they add is already in the log as `llm_response` and
+  # `tool_result`, and copying the whole list on every step grew a run's
+  # storage with the square of its length.
+  defp put_opening_history(payload, %{step: 1}, messages), do: Map.put(payload, "messages", messages)
+  defp put_opening_history(payload, _state, _messages), do: payload
+
+  # The history is the bulk of the task over the wire, and almost all of it
+  # is what the worker saw last step. A worker that keeps it gets the change
+  # instead, as long as the same connection serves the run (`HistoryDelta`).
+  # Another worker, a reconnect, or a cache the worker dropped all fall back
+  # to the full list — the last by the worker saying so.
+  defp history_delta(%{llm_cache: %{worker: worker, messages: previous}}, next) do
+    case HistoryDelta.compute(previous, next) do
+      {:delta, delta} -> {worker, delta}
+      :full -> nil
+    end
+  end
+
+  defp history_delta(_state, _next), do: nil
+
+  defp remember_sent(%{worker: worker, caches?: true}, messages) when is_pid(worker),
+    do: %{worker: worker, messages: messages}
+
+  defp remember_sent(_dispatched, _messages), do: nil
+
+  # -- Compaction --
+  #
+  # A `context_policy` on the def folds the older history into a summary once
+  # an LLM response reports `compact_at` input tokens. The summarisation is an
+  # LLM task like any other (`purpose: "compact"`): the worker writes the
+  # prose and the summary comes back as content, which core stores in
+  # `context_compacted`, in the next checkpoint, and on the conversation,
+  # without reading it.
+
+  defp compaction_needed(%{subagent_def: %{context_policy: %{compact_at: at, keep: keep}}, last_input_tokens: tokens} = state)
+       when is_integer(tokens) and tokens >= at do
+    drop = ContextWindow.pair_boundary(state.messages, max(length(state.messages) - keep, 0))
+    if drop > 0, do: %{drop: drop}, else: nil
+  end
+
+  defp compaction_needed(_state), do: nil
+
+  defp dispatch_compaction(state, %{drop: drop} = compaction) do
+    task = %{
+      purpose: "compact",
+      model: state.subagent_def.model,
+      system_prompt: state.subagent_def.system_prompt,
+      summary: state.summary,
+      date: Date.to_iso8601(Date.utc_today()),
+      messages: Enum.take(state.messages, drop),
+      tools: [],
+      subagent_id: state.subagent_id,
+      run_id: state.run.id,
+      step: state.step
+    }
+
+    # Always the full prefix, never a delta: it is a slice to summarise, not
+    # the history, and the worker leaves its cache alone for it.
+    {:ok, task_id, _dispatched} =
+      WorkerRegistry.dispatch_llm_task(state.account_id, task,
+        from_pid: self(),
+        gard: state.gard_id,
+        agent: subagent_agent(state)
+      )
+
+    timer = Process.send_after(self(), {:task_timeout, task_id}, @task_timeout_ms)
+
+    {:noreply,
+     %{state | status: :awaiting_llm, pending_llm_task: task_id, task_timer: timer, pending_compaction: compaction}}
+  end
+
+  defp apply_compaction(state, %{drop: drop}, summary, usage, model) do
+    kept = Enum.drop(state.messages, drop)
+
+    append(state.run, Events.context_compacted(%{
+      "step" => state.step,
+      "dropped" => drop,
+      "kept" => length(kept),
+      "summary" => summary,
+      "usage" => usage,
+      "model" => model
+    }))
+
+    state = %{state | messages: kept, summary: summary, last_input_tokens: nil}
+
+    # A checkpoint right away, whatever the policy, so the summary is in the
+    # log twice: here and on `context_compacted`. A marker like every other
+    # checkpoint — replay drops the prefix from the event, not from a copy.
+    append(state.run, Events.checkpoint_saved(%{
+      "step" => state.step,
+      "message_count" => length(kept),
+      "summary" => summary
+    }))
+
+    broadcast(state, :context_compacted, %{step: state.step, dropped: drop, kept: length(kept)})
+    persist_conversation_messages(state)
+  end
+
+  defp envelope_context_policy(%{compact_at: at, keep: keep}), do: %{compact_at: at, keep: keep}
+  defp envelope_context_policy(_), do: nil
+
+  # The token counts core keeps from a worker's usage report. Cache reads
+  # and writes are already inside input_tokens; the counts only say how
+  # many, since providers price them differently from plain input.
+  defp worker_usage(usage) do
+    usage = if is_map(usage), do: usage, else: %{}
+
+    base = %{
+      "input_tokens" => usage["input_tokens"] || 0,
+      "output_tokens" => usage["output_tokens"] || 0
+    }
+
+    Enum.reduce(["cache_read_tokens", "cache_write_tokens"], base, fn key, acc ->
+      case usage[key] do
+        n when is_integer(n) -> Map.put(acc, key, n)
+        _ -> acc
+      end
+    end)
+  end
+
+  # The model that served the call, as the worker reports it; the one the
+  # def asked for when it does not. Kept beside usage so a call can be
+  # priced from its own event.
+  defp served_model(%{"model" => model}, _state) when is_binary(model) and model != "", do: model
+  defp served_model(_resp, state), do: state.subagent_def.model
+
+  defp add_usage(state, input_tokens, output_tokens) do
+    state = %{state |
+      input_tokens: state.input_tokens + input_tokens,
+      output_tokens: state.output_tokens + output_tokens
+    }
+
+    {:ok, run} = Runs.update_run(state.run, %{input_tokens: state.input_tokens, output_tokens: state.output_tokens})
+    %{state | run: run}
+  end
+
+  defp handle_llm_response(state, response) do
+    # Build event payload in neutral format
+    event_payload = %{
+      "content" => response.content,
+      "tool_calls" => response.tool_calls,
+      "finish_reason" => response.finish_reason,
+      "usage" => response.usage,
+      "model" => response.model,
+      "step" => state.step
+    }
+
+    append(state.run, Events.llm_response(event_payload))
+
+    # Build assistant message in neutral format
+    assistant_msg =
+      if response.tool_calls != [] do
+        %{role: "assistant", content: response.content, tool_calls: response.tool_calls}
+      else
+        %{role: "assistant", content: response.content}
+      end
+
+    messages = state.messages ++ [assistant_msg]
+    state = %{state | messages: messages}
+    state = maybe_checkpoint(state, :llm_response)
+
+    broadcast(state, :llm_response, %{
+      step: state.step,
+      finish_reason: response.finish_reason,
+      content: response.content,
+      tool_calls: response.tool_calls
+    })
+
+    case response.finish_reason do
+      "stop" ->
+        {:noreply, complete_successfully(state, response)}
+
+      "tool_call" ->
+        {:noreply, state, {:continue, {:execute_tools, response.tool_calls}}}
+
+      "length" ->
+        # The turn hit the output cap. What came back is real, only cut
+        # short, so the run completes rather than throwing it away. The
+        # truncation rides on the llm_response event as finish_reason,
+        # which is how a client knows to say so.
+        Logger.warning(
+          "run #{state.run.id} step #{state.step}: response truncated at the output limit"
+        )
+
+        {:noreply, complete_successfully(state, response)}
+
+      other ->
+        Logger.info("Unknown finish_reason #{inspect(other)}, treating as stop")
+        {:noreply, complete_successfully(state, response)}
+    end
+  end
+
+  defp handle_llm_error(state, reason) do
+    error = Errors.classify(reason)
+    decision = ErrorPolicy.decision(error, state.retry_count)
+
+    if state.subagent_def.on_failure == :retry_last_step and decision.action == :retry do
+      retry_count = state.retry_count + 1
+
+      Logger.warning(
+        "LLM call failed (attempt #{retry_count}), retrying in #{decision.delay_ms}ms: #{inspect(reason)}"
+      )
+
+      append(
+        state.run,
+        Events.retry(%{
+          "error" => error.message,
+          "attempt" => retry_count,
+          "delay_ms" => decision.delay_ms,
+          "step" => state.step,
+          "error_class" => Atom.to_string(error.class),
+          "error_code" => Atom.to_string(error.code),
+          "retry_decision" => decision.retry_decision
+        })
+      )
+
+      state = %{state | step: state.step - 1, retry_count: retry_count}
+      Process.send_after(self(), {:retry_llm, state.run.id}, decision.delay_ms)
+      {:noreply, state}
+    else
+      Logger.error("LLM call failed: #{inspect(reason)}")
+      {:noreply, complete_with_error(state, error, decision.retry_decision)}
+    end
+  end
+
+  # The worker decides what the run's output is (`final_output`, see
+  # Format.final_output/2) because deciding needs to read text. Core stores
+  # what it was told; an older worker that reports no final_output gets the
+  # last turn's content as-is.
+  defp complete_successfully(state, response) do
+    output = response.final_output || response.content || ""
+
+    append(state.run, Events.run_completed(%{"output" => output}))
+
+    {:ok, run} =
+      Runs.update_run(state.run, %{status: "completed", output: Content.to_column(output), failure_metadata: %{}})
+
+    state = %{state | run: run}
+    state = persist_conversation_messages(state)
+
+    broadcast(state, :completed, %{output: output})
+    finish_run(state)
+  end
+
+  defp complete_with_error(state, reason) when is_binary(reason) do
+    error = Errors.classify({:internal, reason})
+    complete_with_error(state, error, "terminal")
+  end
+
+  defp complete_with_error(state, %Errors.Error{} = error, retry_decision) do
+    state = settle_open_tool_calls(state, error.message)
+
+    payload =
+      Errors.to_metadata(error)
+      |> Map.put("retry_decision", retry_decision)
+
+    append(state.run, Events.run_failed(payload))
+
+    {:ok, run} =
+      Runs.update_run(state.run, %{
+        status: "failed",
+        failure_metadata: Map.put(payload, "schema_version", Norns.Runtime.EventValidator.schema_version())
+      })
+
+    state = %{state | run: run}
+    state = persist_conversation_messages(state)
+
+    broadcast(state, :error, %{error: error.message})
+    finish_run(state)
+  end
+
+  defp finish_run(state) do
+    # What was said into the run and never reached the model is the next
+    # run's message. Sent to ourselves because the many ways a run ends
+    # return state, not a continue; a message that slips in first starts its
+    # own run, and these join it instead (`:start_interjected`).
+    if state.interjections != [], do: send(self(), :start_interjected)
+    %{state | status: :idle, retry_count: 0, llm_cache: nil}
+  end
+
+  # Before an LLM call the history ends on a user message or on a complete
+  # set of tool results, so a person's words can follow either. Replay folds
+  # at the same point: the next `llm_request` after a `user_message`.
+  defp fold_interjections(%{interjections: []} = state), do: state
+
+  defp fold_interjections(state) do
+    said = Enum.map(state.interjections, &%{role: "user", content: &1})
+    %{state | messages: state.messages ++ said, interjections: []}
+  end
+
+  defp start_run(state, content, opts) do
+    context = Keyword.get(opts, :context)
+    gard_id = Keyword.get(opts, :gard_id)
+    state = load_conversation_state(state)
+    messages = messages_for_new_run(state, content, context)
+
+    input = %{"user_message" => content}
+    input = if context, do: Map.put(input, "context", context), else: input
+
+    {:ok, run} =
+      Runs.create_run(%{
+        subagent_id: state.subagent_id,
+        account_id: state.account_id,
+        conversation_id: state.conversation && state.conversation.id,
+        trigger_type: Keyword.get(opts, :trigger_type, "message"),
+        input: input,
+        status: "pending",
+        parent_run_id: Keyword.get(opts, :parent_run_id),
+        depth: Keyword.get(opts, :depth, 0),
+        gard_id: gard_id,
+        origin: Keyword.get(opts, :origin, %{}),
+        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"])
+      })
+
+    append(run, Events.run_started())
+    {:ok, run} = Runs.update_run(run, %{status: "running"})
+
+    state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil}
+
+    broadcast(state, :agent_started, %{run_id: run.id})
+    state
+  end
+
+  # A run that fails mid-step (cancelled, a tool task timed out) would persist
+  # the assistant's tool calls with nothing after them, and the provider
+  # refuses that history on the conversation's next turn: every tool_use
+  # needs its tool_result. Settle them before the failure is written: the
+  # results already in hand, and an error result for each call still open.
+  defp settle_open_tool_calls(state, reason) do
+    case open_tool_calls(state.messages) do
+      [] ->
+        state
+
+      open ->
+        in_hand = results_in_hand(state)
+
+        results =
+          Enum.map(open, fn tc ->
+            Map.get(in_hand, tc["id"]) ||
+              make_tool_result(state, tc, tc["name"], reason, true, %{"kind" => "unanswered", "data" => %{}})
+          end)
+
+        %{state | messages: state.messages ++ results}
+    end
+  end
+
+  # `send_after` takes at most 2^32 - 1 ms; past that it raises.
+  @max_wait_seconds div(4_294_967_295, 1000)
+
+  # The model's argument, not ours: `send_after` and the event's integer
+  # field take only a whole count in 0..@max_wait_seconds, and anything else
+  # crashed the process. Coerce what reads as a number, clamp it into range,
+  # and treat the rest as no wait at all.
+  defp wait_seconds(seconds) when is_integer(seconds), do: seconds |> max(0) |> min(@max_wait_seconds)
+  defp wait_seconds(seconds) when is_float(seconds), do: wait_seconds(ceil(seconds))
+
+  defp wait_seconds(seconds) when is_binary(seconds) do
+    case Integer.parse(String.trim(seconds)) do
+      {n, _rest} -> wait_seconds(n)
+      :error -> 0
+    end
+  end
+
+  defp wait_seconds(_seconds), do: 0
+
+  defp wait_remaining(seconds, nil), do: seconds
+
+  defp wait_remaining(seconds, %DateTime{} = started_at) do
+    elapsed = DateTime.diff(DateTime.utc_now(), started_at, :second)
+    max(seconds - elapsed, 0)
+  end
+
+  # The last assistant turn's tool calls that no tool message after it answers.
+  defp open_tool_calls(messages) do
+    {after_assistant, from_assistant} =
+      messages |> Enum.reverse() |> Enum.split_while(&(&1.role != "assistant"))
+
+    case from_assistant do
+      [%{tool_calls: calls} | _] when is_list(calls) and calls != [] ->
+        answered = for %{role: "tool"} = m <- after_assistant, into: MapSet.new(), do: m[:tool_call_id]
+        Enum.reject(calls, &MapSet.member?(answered, &1["id"]))
+
+      _ ->
+        []
+    end
+  end
+
+  defp results_in_hand(%{status: :awaiting_tools, pending_tool_tasks: %{results: results}}) when is_map(results),
+    do: results
+
+  defp results_in_hand(%{status: :waiting, pending_human: %{pending_results: results}}) when is_list(results),
+    do: Map.new(results, &{&1.tool_call_id, &1})
+
+  defp results_in_hand(%{status: :waiting_timer, pending_wait: %{pending_results: results}}) when is_list(results),
+    do: Map.new(results, &{&1.tool_call_id, &1})
+
+  defp results_in_hand(_state), do: %{}
+
+  defp maybe_checkpoint(state, context) do
+    should_checkpoint =
+      case state.subagent_def.checkpoint_policy do
+        :every_step -> true
+        :on_tool_call -> context == :tool_result
+        :manual -> false
+      end
+
+    if should_checkpoint do
+      maybe_invoke_test_hook(state, :before_checkpoint_write, %{context: context, step: state.step})
+
+      # A marker, not a snapshot. The history at this point is the opening
+      # history plus the events before it, which is how replay rebuilds it
+      # (`Replay`); a copy of the whole list here grew a run's storage with
+      # the square of its length and saved no read, since replay loads every
+      # event of the run regardless. The summary rides along so a resume
+      # after compaction finds it even if `context_compacted` is the event
+      # that did not land.
+      append(
+        state.run,
+        Events.checkpoint_saved(
+          %{"step" => state.step, "message_count" => length(state.messages)}
+          |> Messages.maybe_put("summary", state.summary)
+        )
+      )
+    end
+
+    state
+  end
+
+  defp conversation_summary(%{summary: summary}) when summary not in [nil, ""], do: summary
+  defp conversation_summary(_state), do: nil
+
+  defp load_conversation_state(state) do
+    if state.conversation do
+      state
+    else
+      {:ok, conversation} =
+        Conversations.find_or_create_conversation(
+          state.subagent_id,
+          state.account_id,
+          state.conversation_key
+        )
+
+      %{state | conversation: conversation, messages: Messages.normalize(conversation.messages), summary: conversation.summary}
+    end
+  end
+
+  defp messages_for_new_run(%{messages: messages}, content, context) do
+    context_messages = Messages.from_context(context)
+    messages ++ context_messages ++ [%{role: "user", content: content}]
+  end
+
+  defp persist_conversation_messages(%{conversation: conversation} = state)
+       when not is_nil(conversation) do
+    messages = stamp_run_id(state.messages, state.run && state.run.id)
+
+    {:ok, conversation} =
+      Conversations.update_conversation(conversation, %{
+        messages: messages,
+        summary: Content.to_column(state.summary)
+      })
+
+    # Kept in state too: a conversation-mode process stays alive between
+    # runs, and an unstamped list here would be restamped by the next run.
+    %{state | conversation: conversation, messages: messages}
+  end
+
+  defp persist_conversation_messages(state), do: state
+
+  # Which run each turn belongs to. Envelope, not content — we neither read
+  # nor write what the message says — and it is what lets a client that was
+  # not watching draw the same run boundaries as one that was. Turns carried
+  # over from earlier runs keep the id they were stamped with.
+  defp stamp_run_id(messages, nil), do: messages
+
+  defp stamp_run_id(messages, run_id) do
+    Enum.map(messages, fn
+      %{run_id: existing} = message when not is_nil(existing) -> message
+      message -> Map.put(message, :run_id, run_id)
+    end)
+  end
+
+  defp apply_context_strategy(%{subagent_def: %{context_strategy: :sliding_window}} = state),
+    do: ContextWindow.apply(state.messages, state.subagent_def.context_window)
+
+  defp apply_context_strategy(%{messages: messages}), do: messages
+
+  # `run_id` identifies *which* run of this subagent emitted the event. A parent
+  # awaiting two concurrent launches of the same child subagent can only tell the
+  # results apart by run, and the topic is per-subagent.
+  defp broadcast(state, event, payload) do
+    payload =
+      payload
+      |> Map.put(:subagent_id, state.subagent_id)
+      |> Map.put(:run_id, state.run && state.run.id)
+
+    Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{state.subagent_id}", {event, payload})
+    Norns.Runs.broadcast_activity(state.run, event)
+
+    # Run webhooks hear the same moments the channel does, from the same
+    # call, so there is no second account of what a run is doing.
+    Norns.Runs.RunWebhooks.notify(state.account_id, state.run, event, payload)
+  end
+
+  # Each task says what it is, set where it was dispatched. This used to be a
+  # join between `tasks` (keyed by task id) and `pending_subagents` (keyed by
+  # child run id) agreeing on a string each derived separately — and when they
+  # disagreed it failed closed, killing a live run with "worker may have
+  # disconnected" and leaving nothing in the log to say which side was wrong.
+  defp waiting_only_on_subagents?(%{pending_tool_tasks: %{tasks: tasks}}) when map_size(tasks) > 0 do
+    Enum.all?(Map.values(tasks), &match?({:subagent, _}, &1))
+  end
+
+  defp waiting_only_on_subagents?(_state), do: false
+
+  # Asked of the log, not of this process's memory, so it still answers when
+  # the two have drifted apart.
+  defp live_child_run?(%{run: %{id: run_id}}) when is_integer(run_id), do: Runs.live_children?(run_id)
+  defp live_child_run?(_state), do: false
+
+  # Keyed by child *run* id, not child subagent id: one parent step can launch the
+  # same subagent twice, and after a crash an abandoned child can still be alive
+  # and broadcasting on the same topic.
+  #
+  # Resolving twice is expected rather than exceptional — a reattached child
+  # may be read as terminal from the database and then also broadcast its
+  # completion. The first resolution removes the pending entry, so the second
+  # finds nothing and is dropped.
+  defp resolve_subagent(state, child_run_id, build_result) do
+    case Map.pop(state.pending_subagents, child_run_id) do
+      {nil, _pending} ->
+        state
+
+      {%{task_id: task_id}, remaining} ->
+        send(self(), {:task_result, task_id, build_result.()})
+        %{state | pending_subagents: remaining}
+    end
+  end
+
+  # The launch_subagent result carries the child's run id in the envelope, not
+  # just its text. Without it a parent can see *what* a sub-subagent said but has
+  # no handle to inspect *how* it got there — which is the point of the log.
+  defp subagent_outcome(run_id, "completed", output) do
+    {"subagent_completed", %{"run_id" => run_id, "status" => "completed"}, output || ""}
+  end
+
+  defp subagent_outcome(run_id, "failed", error) do
+    {"subagent_failed", %{"run_id" => run_id, "status" => "failed"}, error || ""}
+  end
+
+  defp append(run, {:ok, event}), do: Runs.append_event(run, event)
+  defp append(_run, {:error, reason}), do: {:error, reason}
+
+  defp cancel_timer(nil), do: :ok
+  defp cancel_timer(ref), do: Process.cancel_timer(ref)
+
+  defp maybe_invoke_test_hook(%{test_pid: nil}, _hook, _payload), do: :ok
+
+  defp maybe_invoke_test_hook(%{test_pid: test_pid}, hook, payload) do
+    send(test_pid, {:runtime_hook, hook, payload})
+
+    receive do
+      {:runtime_hook_reply, ^hook, :crash} -> exit({:test_crash, hook})
+    after
+      100 -> :ok
+    end
+  end
+end

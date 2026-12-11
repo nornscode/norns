@@ -2,39 +2,38 @@ defmodule NornsWeb.JSON do
   @moduledoc "Serialization helpers for API responses."
 
   @doc """
-  An agent. `role` is its role in its realm's agent graph, `"entry_point"`
-  or `"subagent"`, when the caller worked it out (see `Norns.Agents.Graph`);
+  A subagent. `role` is its role in its agent's subagent graph, `"entry_point"`
+  or `"subagent"`, when the caller worked it out (see `Norns.Subagents.Graph`);
   otherwise only a pinned role is known. `role_pinned` says whether the
-  agent's own `role` setting decided it.
+  subagent's own `role` setting decided it.
   """
-  def agent(agent, role \\ nil) do
+  def subagent(subagent, role \\ nil) do
     %{
-      id: agent.id,
-      name: agent.name,
-      realm_id: agent.realm_id,
-      role: role || agent.role,
-      role_pinned: agent.role != nil,
-      family: agent.family,
-      definition_version: agent.definition_version,
-      purpose: agent.purpose,
-      status: agent.status,
-      system_prompt: agent.system_prompt,
-      model: agent.model,
-      context_strategy: Map.get(agent.model_config || %{}, "context_strategy", "sliding_window"),
-      context_window: Map.get(agent.model_config || %{}, "context_window", 20),
-      context_policy: Map.get(agent.model_config || %{}, "context_policy"),
-      max_steps: agent.max_steps,
-      archived_at: agent.archived_at,
-      inserted_at: agent.inserted_at,
-      updated_at: agent.updated_at
+      id: subagent.id,
+      name: subagent.name,
+      agent_id: subagent.agent_id,
+      role: role || subagent.role,
+      role_pinned: subagent.role != nil,
+      family: subagent.family,
+      definition_version: subagent.definition_version,
+      purpose: subagent.purpose,
+      system_prompt: subagent.system_prompt,
+      model: subagent.model,
+      context_strategy: Map.get(subagent.model_config || %{}, "context_strategy", "sliding_window"),
+      context_window: Map.get(subagent.model_config || %{}, "context_window", 20),
+      context_policy: Map.get(subagent.model_config || %{}, "context_policy"),
+      max_steps: subagent.max_steps,
+      archived_at: subagent.archived_at,
+      inserted_at: subagent.inserted_at,
+      updated_at: subagent.updated_at
     }
   end
 
   def run(run) do
     %{
       id: run.id,
+      subagent_id: run.subagent_id,
       agent_id: run.agent_id,
-      realm_id: run.realm_id,
       conversation_id: run.conversation_id,
       parent_run_id: run.parent_run_id,
       origin_run_id: run.origin_run_id,
@@ -68,7 +67,7 @@ defmodule NornsWeb.JSON do
       name: gard.name,
       status: gard.status,
       template: gard.template,
-      realms: realms_json(gard.realm_ids),
+      agents: agents_json(gard.agent_ids),
       metadata: gard.metadata || %{},
       inserted_at: gard.inserted_at,
       updated_at: gard.updated_at
@@ -84,7 +83,7 @@ defmodule NornsWeb.JSON do
       tools: worker.tools,
       capabilities: worker.capabilities,
       enabled: worker.enabled,
-      realms: realms_json(worker.realm_ids),
+      agents: agents_json(worker.agent_ids),
       awake: Keyword.get(opts, :awake, false),
       last_woken_at: Keyword.get(opts, :last_woken_at),
       inserted_at: worker.inserted_at,
@@ -94,15 +93,15 @@ defmodule NornsWeb.JSON do
     if Keyword.get(opts, :secret, false), do: Map.put(base, :secret, worker.secret), else: base
   end
 
-  # A `realm_ids` column as the API shows it: "all" or the ids.
-  defp realms_json(nil), do: "all"
-  defp realms_json(ids), do: ids
+  # A `agent_ids` column as the API shows it: "all" or the ids.
+  defp agents_json(nil), do: "all"
+  defp agents_json(ids), do: ids
 
   def run_webhook(webhook, opts \\ []) do
     base = %{
       id: webhook.id,
       url: webhook.url,
-      realm_id: webhook.realm_id,
+      agent_id: webhook.agent_id,
       events: webhook.events,
       enabled: webhook.enabled,
       inserted_at: webhook.inserted_at,
@@ -113,12 +112,12 @@ defmodule NornsWeb.JSON do
   end
 
   # Never the token: create adds it to this map itself, once.
-  def realm(realm) do
+  def agent(agent) do
     %{
-      id: realm.id,
-      name: realm.name,
-      slug: realm.slug,
-      inserted_at: realm.inserted_at
+      id: agent.id,
+      name: agent.name,
+      slug: agent.slug,
+      inserted_at: agent.inserted_at
     }
   end
 
@@ -143,10 +142,10 @@ defmodule NornsWeb.JSON do
   def hook(hook) do
     %{
       id: hook.id,
-      agent_id: hook.agent_id,
+      subagent_id: hook.subagent_id,
       name: hook.name,
       token: hook.token,
-      path: "/api/v1/hooks/#{hook.token}",
+      path: "/api/v2/hooks/#{hook.token}",
       message_path: hook.message_path,
       conversation_key_path: hook.conversation_key_path,
       signature_type: hook.signature_type,
@@ -159,7 +158,7 @@ defmodule NornsWeb.JSON do
   def trigger(trigger) do
     %{
       id: trigger.id,
-      agent_id: trigger.agent_id,
+      subagent_id: trigger.subagent_id,
       name: trigger.name,
       kind: trigger.kind,
       cron: trigger.cron,
@@ -179,7 +178,7 @@ defmodule NornsWeb.JSON do
     %{
       name: tool.name,
       description: tool.description,
-      # Included here, unlike in the event log: an agent author needs the
+      # Included here, unlike in the event log: a subagent author needs the
       # shape of a call, and this is fetched once rather than per step.
       input_schema: tool.input_schema,
       source: Norns.Tools.Catalog.source(tool),
@@ -201,7 +200,7 @@ defmodule NornsWeb.JSON do
   def conversation(conversation) do
     %{
       id: conversation.id,
-      agent_id: conversation.agent_id,
+      subagent_id: conversation.subagent_id,
       key: conversation.key,
       summary: conversation.summary,
       message_count: conversation.message_count,

@@ -1,57 +1,57 @@
 defmodule Norns.Costs do
   @moduledoc """
-  What a tenant's agents cost over a window of days, for the costs page.
+  What an account's subagents cost over a window of days, for the costs page.
 
   Reads the token counts on `llm_response` and `context_compacted` events,
   summed in the database per run, model and UTC day, and prices them with
   `Norns.Runs.Cost` (prices live in code and config, never in the log).
 
-  Each agent gets two numbers:
+  Each subagent gets two numbers:
 
-    * `own` — the calls made in that agent's own runs.
+    * `own` — the calls made in that subagent's own runs.
     * `rollup` — `own` plus every call in a sub-agent run it launched
-      (through `parent_run_id`, any depth). An agent that appears more than
+      (through `parent_run_id`, any depth). A subagent that appears more than
       once up a chain is credited once.
 
-  Summing `own` over agents gives the tenant total; summing `rollup` does not.
+  Summing `own` over subagents gives the account total; summing `rollup` does not.
   """
 
   import Ecto.Query
 
   alias Norns.Repo
-  alias Norns.Agents.Agent
+  alias Norns.Subagents.Subagent
   alias Norns.Runs.{Cost, Run, RunEvent}
 
   @llm_events ["llm_response", "context_compacted"]
   @max_depth 32
 
   @doc """
-  The tenant's cost overview: the total, a daily trend, and one row per agent
+  The account's cost overview: the total, a daily trend, and one row per subagent
   that made or rolled up any call in the window.
 
-  Options: `:days` (default 30), `:realm_id` (only runs in that realm).
+  Options: `:days` (default 30), `:agent_id` (only runs in that agent).
   """
-  def overview(tenant_id, opts \\ []) do
-    %{rows: rows, chains: chains, dates: dates} = load(tenant_id, opts)
+  def overview(account_id, opts \\ []) do
+    %{rows: rows, chains: chains, dates: dates} = load(account_id, opts)
 
     credited =
       Enum.reduce(rows, %{}, fn row, acc ->
-        agents = chains |> Map.get(row.run_id, [{row.run_id, row.agent_id}]) |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+        subagents = chains |> Map.get(row.run_id, [{row.run_id, row.subagent_id}]) |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
 
-        Enum.reduce(agents, acc, fn agent_id, acc ->
-          kind = if agent_id == row.agent_id, do: :own, else: :sub
-          acc |> Map.put_new(agent_id, %{own: [], sub: []}) |> Map.update!(agent_id, &Map.update!(&1, kind, fn rs -> [row | rs] end))
+        Enum.reduce(subagents, acc, fn subagent_id, acc ->
+          kind = if subagent_id == row.subagent_id, do: :own, else: :sub
+          acc |> Map.put_new(subagent_id, %{own: [], sub: []}) |> Map.update!(subagent_id, &Map.update!(&1, kind, fn rs -> [row | rs] end))
         end)
       end)
 
-    names = agent_names(tenant_id, Map.keys(credited))
+    names = subagent_names(account_id, Map.keys(credited))
 
-    agents =
+    subagents =
       credited
-      |> Enum.map(fn {agent_id, %{own: own, sub: sub}} ->
+      |> Enum.map(fn {subagent_id, %{own: own, sub: sub}} ->
         %{
-          agent_id: agent_id,
-          name: Map.get(names, agent_id, "agent #{agent_id}"),
+          subagent_id: subagent_id,
+          name: Map.get(names, subagent_id, "agent #{subagent_id}"),
           own: price(own),
           rollup: price(own ++ sub),
           tokens: tokens(own)
@@ -63,33 +63,33 @@ defmodule Norns.Costs do
       total: price(rows),
       tokens: tokens(rows),
       days: daily(rows, dates),
-      agents: agents
+      subagents: subagents
     }
   end
 
   @doc """
-  One agent's costs: own and rolled-up totals, a daily trend split into own
+  One subagent's costs: own and rolled-up totals, a daily trend split into own
   and sub-agent spend, a per-model token breakdown (cached vs uncached,
   input vs output, context size), the sub-agents it pays for, and its most
   expensive runs (with their sub-agents).
   """
-  def agent_detail(tenant_id, agent_id, opts \\ []) do
-    %{rows: rows, chains: chains, dates: dates} = load(tenant_id, opts)
+  def subagent_detail(account_id, subagent_id, opts \\ []) do
+    %{rows: rows, chains: chains, dates: dates} = load(account_id, opts)
 
     tagged =
       Enum.flat_map(rows, fn row ->
-        case chains |> Map.get(row.run_id, [{row.run_id, row.agent_id}]) |> top_run(agent_id) do
+        case chains |> Map.get(row.run_id, [{row.run_id, row.subagent_id}]) |> top_run(subagent_id) do
           nil -> []
           top -> [Map.put(row, :top_run_id, top)]
         end
       end)
 
-    {own, sub} = Enum.split_with(tagged, &(&1.agent_id == agent_id))
-    names = agent_names(tenant_id, [agent_id | Enum.map(sub, & &1.agent_id)])
+    {own, sub} = Enum.split_with(tagged, &(&1.subagent_id == subagent_id))
+    names = subagent_names(account_id, [subagent_id | Enum.map(sub, & &1.subagent_id)])
 
     %{
-      agent_id: agent_id,
-      name: Map.get(names, agent_id),
+      subagent_id: subagent_id,
+      name: Map.get(names, subagent_id),
       own: price(own),
       rollup: price(tagged),
       tokens: tokens(own),
@@ -97,8 +97,8 @@ defmodule Norns.Costs do
       models: models(own),
       subagents:
         sub
-        |> Enum.group_by(& &1.agent_id)
-        |> Enum.map(fn {id, rs} -> %{agent_id: id, name: Map.get(names, id, "agent #{id}"), cost: price(rs), tokens: tokens(rs)} end)
+        |> Enum.group_by(& &1.subagent_id)
+        |> Enum.map(fn {id, rs} -> %{subagent_id: id, name: Map.get(names, id, "agent #{id}"), cost: price(rs), tokens: tokens(rs)} end)
         |> Enum.sort_by(&Decimal.to_float(&1.cost.usd), :desc),
       top_runs:
         tagged
@@ -111,27 +111,27 @@ defmodule Norns.Costs do
 
   # -- loading ---------------------------------------------------------------
 
-  defp load(tenant_id, opts) do
+  defp load(account_id, opts) do
     days = Keyword.get(opts, :days, 30)
     today = Date.utc_today()
     first = Date.add(today, -(days - 1))
     since = DateTime.new!(first, ~T[00:00:00], "Etc/UTC")
 
-    rows = usage_rows(tenant_id, since, Keyword.get(opts, :realm_id))
+    rows = usage_rows(account_id, since, Keyword.get(opts, :agent_id))
 
-    %{rows: rows, chains: chains(tenant_id, rows), dates: Date.range(first, today)}
+    %{rows: rows, chains: chains(account_id, rows), dates: Date.range(first, today)}
   end
 
-  defp usage_rows(tenant_id, since, realm_id) do
+  defp usage_rows(account_id, since, agent_id) do
     RunEvent
     |> join(:inner, [e], r in Run, on: r.id == e.run_id)
-    |> where([e, r], e.tenant_id == ^tenant_id and r.tenant_id == ^tenant_id)
+    |> where([e, r], e.account_id == ^account_id and r.account_id == ^account_id)
     |> where([e], e.event_type in @llm_events and e.inserted_at >= ^since)
-    |> then(fn q -> if realm_id, do: where(q, [_e, r], r.realm_id == ^realm_id), else: q end)
-    |> group_by([e, r], [r.id, r.agent_id, r.parent_run_id, fragment("?->>'model'", e.payload), fragment("?::date", e.inserted_at)])
+    |> then(fn q -> if agent_id, do: where(q, [_e, r], r.agent_id == ^agent_id), else: q end)
+    |> group_by([e, r], [r.id, r.subagent_id, r.parent_run_id, fragment("?->>'model'", e.payload), fragment("?::date", e.inserted_at)])
     |> select([e, r], %{
       run_id: r.id,
-      agent_id: r.agent_id,
+      subagent_id: r.subagent_id,
       parent_run_id: r.parent_run_id,
       model: fragment("?->>'model'", e.payload),
       day: fragment("?::date", e.inserted_at),
@@ -145,21 +145,21 @@ defmodule Norns.Costs do
     |> Repo.all()
   end
 
-  # For each run with usage, its chain of `{run_id, agent_id}` from itself up
+  # For each run with usage, its chain of `{run_id, subagent_id}` from itself up
   # to the root run. Parents are fetched a level at a time; a parent outside
   # the window still counts.
-  defp chains(tenant_id, rows) do
-    known = Map.new(rows, &{&1.run_id, {&1.agent_id, &1.parent_run_id}})
-    known = fetch_parents(tenant_id, known, 0)
+  defp chains(account_id, rows) do
+    known = Map.new(rows, &{&1.run_id, {&1.subagent_id, &1.parent_run_id}})
+    known = fetch_parents(account_id, known, 0)
 
     known
     |> Map.keys()
     |> Map.new(fn run_id -> {run_id, walk(known, run_id, [], 0)} end)
   end
 
-  defp fetch_parents(_tenant_id, known, depth) when depth >= @max_depth, do: known
+  defp fetch_parents(_account_id, known, depth) when depth >= @max_depth, do: known
 
-  defp fetch_parents(tenant_id, known, depth) do
+  defp fetch_parents(account_id, known, depth) do
     missing =
       known
       |> Map.values()
@@ -171,13 +171,13 @@ defmodule Norns.Costs do
       known
     else
       found =
-        from(r in Run, where: r.id in ^missing and r.tenant_id == ^tenant_id, select: {r.id, {r.agent_id, r.parent_run_id}})
+        from(r in Run, where: r.id in ^missing and r.account_id == ^account_id, select: {r.id, {r.subagent_id, r.parent_run_id}})
         |> Repo.all()
         |> Map.new()
 
-      # A parent in another tenant (never expected) ends the chain.
+      # A parent in another account (never expected) ends the chain.
       found = Enum.reduce(missing, found, fn id, acc -> Map.put_new(acc, id, {nil, nil}) end)
-      fetch_parents(tenant_id, Map.merge(known, found), depth + 1)
+      fetch_parents(account_id, Map.merge(known, found), depth + 1)
     end
   end
 
@@ -187,15 +187,15 @@ defmodule Norns.Costs do
   defp walk(known, run_id, acc, depth) do
     case Map.get(known, run_id) do
       {nil, _} -> Enum.reverse(acc)
-      {agent_id, parent} -> walk(known, parent, [{run_id, agent_id} | acc], depth + 1)
+      {subagent_id, parent} -> walk(known, parent, [{run_id, subagent_id} | acc], depth + 1)
       nil -> Enum.reverse(acc)
     end
   end
 
-  # The topmost run of `agent_id` in a chain, or nil when the agent is not in it.
-  defp top_run(chain, agent_id) do
+  # The topmost run of `subagent_id` in a chain, or nil when the subagent is not in it.
+  defp top_run(chain, subagent_id) do
     chain
-    |> Enum.filter(fn {_run, agent} -> agent == agent_id end)
+    |> Enum.filter(fn {_run, subagent} -> subagent == subagent_id end)
     |> List.last()
     |> case do
       nil -> nil
@@ -203,10 +203,10 @@ defmodule Norns.Costs do
     end
   end
 
-  defp agent_names(tenant_id, ids) do
+  defp subagent_names(account_id, ids) do
     ids = ids |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
-    from(a in Agent, where: a.id in ^ids and a.tenant_id == ^tenant_id, select: {a.id, a.name})
+    from(a in Subagent, where: a.id in ^ids and a.account_id == ^account_id, select: {a.id, a.name})
     |> Repo.all()
     |> Map.new()
   end

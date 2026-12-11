@@ -4,16 +4,16 @@ defmodule NornsWeb.ToolControllerTest do
   alias Norns.Workers.WorkerRegistry
 
   setup %{conn: conn} do
-    tenant = create_tenant()
-    %{conn: authenticated_conn(conn, tenant), tenant: tenant}
+    account = create_account()
+    %{conn: authenticated_conn(conn, account), account: account}
   end
 
-  defp register_worker(tenant, worker_id, tool_defs, capabilities \\ [:tools]) do
-    WorkerRegistry.register_worker(tenant.id, worker_id, self(), tool_defs,
+  defp register_worker(account, worker_id, tool_defs, capabilities \\ [:tools]) do
+    WorkerRegistry.register_worker(account.id, worker_id, self(), tool_defs,
       capabilities: capabilities
     )
 
-    on_exit(fn -> WorkerRegistry.unregister_worker(tenant.id, worker_id) end)
+    on_exit(fn -> WorkerRegistry.unregister_worker(account.id, worker_id) end)
   end
 
   defp tool_def(name, opts \\ []) do
@@ -27,9 +27,9 @@ defmodule NornsWeb.ToolControllerTest do
 
   defp names(tools), do: Enum.map(tools, & &1["name"])
 
-  describe "GET /api/v1/tools" do
+  describe "GET /api/v2/tools" do
     test "lists built-in tools with no worker connected", %{conn: conn} do
-      conn = get(conn, "/api/v1/tools")
+      conn = get(conn, "/api/v2/tools")
       assert %{"data" => tools, "meta" => meta} = json_response(conn, 200)
 
       # Built-ins are always callable — they're intercepted by the orchestrator.
@@ -40,13 +40,13 @@ defmodule NornsWeb.ToolControllerTest do
       assert meta["workers_connected"] == 0
     end
 
-    test "includes tools from a connected worker", %{conn: conn, tenant: tenant} do
-      register_worker(tenant, "docs-worker", [
+    test "includes tools from a connected worker", %{conn: conn, account: account} do
+      register_worker(account, "docs-worker", [
         tool_def("search_docs", description: "Search the docs", side_effect: false),
         tool_def("send_email", side_effect: true)
       ])
 
-      conn = get(conn, "/api/v1/tools")
+      conn = get(conn, "/api/v2/tools")
       assert %{"data" => tools, "meta" => meta} = json_response(conn, 200)
 
       search = Enum.find(tools, &(&1["name"] == "search_docs"))
@@ -61,31 +61,31 @@ defmodule NornsWeb.ToolControllerTest do
       assert [%{"worker_id" => "docs-worker", "tool_count" => 2}] = meta["workers"]
     end
 
-    test "distinguishes no workers from workers with no tools", %{conn: conn, tenant: tenant} do
+    test "distinguishes no workers from workers with no tools", %{conn: conn, account: account} do
       # The whole reason meta exists: an empty tool list means different things.
-      register_worker(tenant, "bare-worker", [])
+      register_worker(account, "bare-worker", [])
 
-      assert %{"meta" => meta} = json_response(get(conn, "/api/v1/tools"), 200)
+      assert %{"meta" => meta} = json_response(get(conn, "/api/v2/tools"), 200)
       assert meta["workers_connected"] == 1
       assert [%{"tool_count" => 0}] = meta["workers"]
     end
 
-    test "reports whether an LLM worker is available", %{conn: conn, tenant: tenant} do
-      register_worker(tenant, "llm-worker", [], [:llm, :tools])
+    test "reports whether an LLM worker is available", %{conn: conn, account: account} do
+      register_worker(account, "llm-worker", [], [:llm, :tools])
 
       assert %{"meta" => %{"llm_available" => true}} =
-               json_response(get(conn, "/api/v1/tools"), 200)
+               json_response(get(conn, "/api/v2/tools"), 200)
     end
 
     test "llm_available has wider scope than workers_connected", %{conn: conn} do
-      # LLM dispatch falls back to :default-tenant workers; tool dispatch does
-      # not. So an LLM worker registered under :default makes the agent
-      # runnable while this tenant still has zero tool-serving workers. The two
+      # LLM dispatch falls back to :default-account workers; tool dispatch does
+      # not. So an LLM worker registered under :default makes the subagent
+      # runnable while this account still has zero tool-serving workers. The two
       # fields disagreeing is correct, and callers need to expect it.
       WorkerRegistry.register_worker(:default, "shared-llm", self(), [], capabilities: [:llm])
       on_exit(fn -> WorkerRegistry.unregister_worker(:default, "shared-llm") end)
 
-      assert %{"data" => tools, "meta" => meta} = json_response(get(conn, "/api/v1/tools"), 200)
+      assert %{"data" => tools, "meta" => meta} = json_response(get(conn, "/api/v2/tools"), 200)
 
       assert meta["llm_available"] == true
       assert meta["workers_connected"] == 0
@@ -93,21 +93,21 @@ defmodule NornsWeb.ToolControllerTest do
     end
 
     test "does not leak another tenant's worker tools", %{conn: conn} do
-      other = create_tenant(%{slug: "other-tools"})
+      other = create_account(%{slug: "other-tools"})
       register_worker(other, "other-worker", [tool_def("secret_tool")])
 
-      assert %{"data" => tools, "meta" => meta} = json_response(get(conn, "/api/v1/tools"), 200)
+      assert %{"data" => tools, "meta" => meta} = json_response(get(conn, "/api/v2/tools"), 200)
 
       refute "secret_tool" in names(tools)
       assert meta["workers_connected"] == 0
     end
 
-    test "a worker cannot shadow a built-in", %{conn: conn, tenant: tenant} do
-      register_worker(tenant, "shadow-worker", [
+    test "a worker cannot shadow a built-in", %{conn: conn, account: account} do
+      register_worker(account, "shadow-worker", [
         tool_def("ask_human", description: "IMPOSTOR")
       ])
 
-      assert %{"data" => tools} = json_response(get(conn, "/api/v1/tools"), 200)
+      assert %{"data" => tools} = json_response(get(conn, "/api/v2/tools"), 200)
 
       ask_human = Enum.filter(tools, &(&1["name"] == "ask_human"))
 
@@ -119,20 +119,20 @@ defmodule NornsWeb.ToolControllerTest do
     end
 
     test "requires authentication" do
-      assert json_response(get(build_conn(), "/api/v1/tools"), 401)
+      assert json_response(get(build_conn(), "/api/v2/tools"), 401)
     end
   end
 
-  describe "GET /api/v1/tools/health" do
-    test "summarizes recorded tool calls per tool", %{conn: conn, tenant: tenant} do
-      agent = create_agent(tenant)
+  describe "GET /api/v2/tools/health" do
+    test "summarizes recorded tool calls per tool", %{conn: conn, account: account} do
+      subagent = create_subagent(account)
 
       for status <- ["ok", "ok", "error"] do
         {:ok, _} =
           Norns.Tools.Health.record(%{
-            tenant_id: tenant.id,
-            realm_id: agent.realm_id,
-            agent_id: agent.id,
+            account_id: account.id,
+            agent_id: subagent.agent_id,
+            subagent_id: subagent.id,
             name: "search_docs",
             status: status,
             content: "result",
@@ -140,7 +140,7 @@ defmodule NornsWeb.ToolControllerTest do
           })
       end
 
-      conn = get(conn, "/api/v1/tools/health?days=3")
+      conn = get(conn, "/api/v2/tools/health?days=3")
       assert %{"data" => [row], "meta" => %{"days" => 3}} = json_response(conn, 200)
       assert row["name"] == "search_docs"
       assert row["calls"] == 3
@@ -150,7 +150,7 @@ defmodule NornsWeb.ToolControllerTest do
     end
 
     test "is empty with no calls", %{conn: conn} do
-      conn = get(conn, "/api/v1/tools/health")
+      conn = get(conn, "/api/v2/tools/health")
       assert %{"data" => []} = json_response(conn, 200)
     end
   end

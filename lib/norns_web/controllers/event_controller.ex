@@ -1,6 +1,6 @@
 defmodule NornsWeb.EventController do
   @moduledoc """
-  `POST /api/v1/events`: deliver an event to the tenant's event triggers.
+  `POST /api/v2/events`: deliver an event to the account's event triggers.
 
   Body: `{"event": "<name>", "payload": {...}}`. `payload` is optional and
   must be a JSON object. Answers 202 with which triggers started a run and
@@ -14,12 +14,12 @@ defmodule NornsWeb.EventController do
   alias Norns.Triggers
 
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
     name = Map.get(params, "event")
     payload = Map.get(params, "payload", %{})
 
     if is_map(payload) do
-      case Triggers.fire_event(tenant.id, name, payload, NornsWeb.RealmScope.realms(conn)) do
+      case Triggers.fire_event(account.id, name, payload, NornsWeb.AgentScope.agents(conn)) do
         {:ok, %{fired: fired, skipped: skipped}} ->
           conn
           |> put_status(202)

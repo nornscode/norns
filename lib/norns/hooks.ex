@@ -2,7 +2,7 @@ defmodule Norns.Hooks do
   @moduledoc """
   Inbound webhooks: token-addressed ingress that starts runs.
 
-  Management is tenant-scoped CRUD; ingest (`handle_delivery/4`) is the
+  Management is account-scoped CRUD; ingest (`handle_delivery/4`) is the
   public path — look up by token, verify the provider signature against the
   raw body, extract the message and conversation key, start a run with
   `trigger_type: "webhook"`.
@@ -12,33 +12,33 @@ defmodule Norns.Hooks do
 
   alias Norns.Repo
   alias Norns.Hooks.{Hook, Signature}
-  alias Norns.Agents.Registry
+  alias Norns.Subagents.Registry
 
-  # -- CRUD (tenant-scoped) --
+  # -- CRUD (account-scoped) --
 
-  def list_hooks(tenant_id, realms \\ :all) do
-    from(h in Hook, where: h.tenant_id == ^tenant_id, order_by: h.id)
-    |> Norns.Realms.scope_by_agent(realms)
+  def list_hooks(account_id, agents \\ :all) do
+    from(h in Hook, where: h.account_id == ^account_id, order_by: h.id)
+    |> Norns.Agents.scope_by_subagent(agents)
     |> Repo.all()
   end
 
-  def get_hook(tenant_id, id, realms \\ :all) do
-    from(h in Hook, where: h.tenant_id == ^tenant_id and h.id == ^id)
-    |> Norns.Realms.scope_by_agent(realms)
+  def get_hook(account_id, id, agents \\ :all) do
+    from(h in Hook, where: h.account_id == ^account_id and h.id == ^id)
+    |> Norns.Agents.scope_by_subagent(agents)
     |> Repo.one()
   end
 
   def create_hook(attrs) do
     %Hook{}
     |> Hook.changeset(attrs)
-    |> Norns.Agents.validate_agent_in_tenant()
+    |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.insert()
   end
 
   def update_hook(%Hook{} = hook, attrs) do
     hook
     |> Hook.changeset(attrs)
-    |> Norns.Agents.validate_agent_in_tenant()
+    |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.update()
   end
 
@@ -85,7 +85,7 @@ defmodule Norns.Hooks do
           opts
       end
 
-    Registry.send_message(hook.tenant_id, hook.agent_id, message, opts)
+    Registry.send_message(hook.account_id, hook.subagent_id, message, opts)
   end
 
   defp extract_message(hook, payload) do

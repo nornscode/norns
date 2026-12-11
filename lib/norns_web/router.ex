@@ -20,17 +20,18 @@ defmodule NornsWeb.Router do
     pipe_through :browser
 
     live "/", AgentsLive
-    live "/agents/:id", AgentLive
-    live "/agents/:agent/runs/:id", RunLive
+    live "/agents/:agent", AgentLive
+    live "/subagents", SubagentsLive
+    live "/subagents/:id", SubagentLive
+    live "/subagents/:subagent/runs/:id", RunLive
     live "/runs", RunsLive
     live "/runs/:id", RunLive
     live "/tools", ToolsLive
     live "/workers", WorkersLive
     live "/gards", GardsLive
-    live "/realms", RealmsLive
-    live "/realms/:id", RealmLive
+    live "/keys", KeysLive
     live "/costs", CostsLive
-    live "/costs/:agent_id", CostsLive
+    live "/costs/:subagent_id", CostsLive
     post "/sign-out", SignOutController, :create
   end
 
@@ -38,7 +39,7 @@ defmodule NornsWeb.Router do
     plug :accepts, ["json"]
   end
 
-  scope "/api/v1", NornsWeb do
+  scope "/api/v2", NornsWeb do
     pipe_through :api_public
 
     # Webhook ingress — the token in the path is the credential; provider
@@ -46,13 +47,24 @@ defmodule NornsWeb.Router do
     post "/hooks/:token", HookIngestController, :create
   end
 
-  scope "/api/v1", NornsWeb do
+  scope "/api/v2", NornsWeb do
     pipe_through :api
 
-    resources "/agents", AgentController, only: [:create, :index, :show, :update, :delete] do
-      post "/messages", AgentController, :send_message
-      get "/status", AgentController, :status
-      get "/runs", AgentController, :runs
+    # The agents this key can see. Creating and deleting them is admin.
+    get "/agents", AgentController, :index
+    get "/agents/:agent", AgentController, :show
+
+    # An agent declared whole: its subagents and channels in one body. Each
+    # change is a numbered version. Putting a slug that doesn't exist creates
+    # the agent, for a key over every agent.
+    put "/agents/:agent", AgentController, :put_definition
+    get "/agents/:agent/definition", AgentController, :show_definition
+    get "/agents/:agent/versions", AgentController, :versions
+
+    resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
+      post "/messages", SubagentController, :send_message
+      get "/status", SubagentController, :status
+      get "/runs", SubagentController, :runs
       get "/conversations", ConversationController, :index
       get "/conversations/:key", ConversationController, :show
       delete "/conversations/:key", ConversationController, :delete
@@ -60,16 +72,6 @@ defmodule NornsWeb.Router do
 
     get "/tools", ToolController, :index
     get "/tools/health", ToolController, :health
-
-    # The realms this key can see. Creating and deleting them is admin.
-    get "/realms", RealmController, :index
-
-    # A realm's agents declared in one definition, pushed whole; each change
-    # is a numbered version. Pushing to a slug that doesn't exist creates the
-    # realm, for a key over every realm.
-    put "/realms/:realm/definition", RealmController, :put_definition
-    get "/realms/:realm/definition", RealmController, :show_definition
-    get "/realms/:realm/versions", RealmController, :versions
 
     # Outbound: run state changes POSTed to a URL. Distinct from /hooks,
     # which is inbound.
@@ -81,7 +83,7 @@ defmodule NornsWeb.Router do
       post "/fire", TriggerController, :fire
     end
 
-    # Inbound events: a name and a payload, fanned out to the tenant's event
+    # Inbound events: a name and a payload, fanned out to the account's event
     # triggers. Authenticated like the rest; a public, per-token door for
     # third-party services is /hooks.
     post "/events", EventController, :create
@@ -106,19 +108,19 @@ defmodule NornsWeb.Router do
   end
 
   pipeline :api_admin do
-    plug NornsWeb.Plugs.RequireAllRealms
+    plug NornsWeb.Plugs.RequireAllAgents
   end
 
-  # Tenant-wide administration: a key over every realm only.
-  scope "/api/v1", NornsWeb do
+  # Account-wide administration: a key over every agent only.
+  scope "/api/v2", NornsWeb do
     pipe_through [:api, :api_admin]
 
-    post "/realms", RealmController, :create
-    delete "/realms/:id", RealmController, :delete
+    post "/agents", AgentController, :create
+    delete "/agents/:agent", AgentController, :delete
 
-    # Every key of the tenant: api keys (all realms or some) and worker keys
+    # Every key of the account: api keys (all agents or some) and worker keys
     # (one gard). Listed and revoked by name.
-    resources "/api_keys", ApiKeyController, only: [:create, :index, :delete], param: "name"
+    resources "/keys", ApiKeyController, only: [:create, :index, :delete], param: "name"
 
     get "/workers", WorkerController, :index
 

@@ -25,16 +25,16 @@ docker compose run --rm -e MIX_ENV=test -e POSTGRES_HOST=db app mix test
 
 ```
 lib/norns/
-  tenants/          — Tenant + ApiKey schemas; context (multi-tenancy, api/worker keys)
-  realms/           — Realm schema; Realms context (isolation between tenant and agents)
-  agents/           — Agent, AgentDef, Process (state machine), Replay (rebuild from the log), Messages, Registry
+  accounts/         — Account + ApiKey schemas; context (multi-tenancy, api/worker keys)
+  agents/           — Agent schema; Agents context (isolation between account and subagents)
+  subagents/        — Subagent, SubagentDef, Process (state machine), Replay (rebuild from the log), Messages, Registry
   conversations/    — Conversation schema + context (persistent chat history)
   runs/             — Run + RunEvent schemas, Runs context (event log)
   runtime/          — Event contracts, error taxonomy, retry policy
   gards/            — Gard + GardPort schemas; Gards context (worker affinity)
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
   triggers/         — Trigger schema + context (cron schedules in a time zone, and event subscriptions, that start runs)
-  workers/          — WorkerRegistry, TaskQueue, ResumeAgents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
+  workers/          — WorkerRegistry, TaskQueue, ResumeSubagents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
   tools/            — Tool struct (no handler), Builtins, Catalog, Idempotency
 
 lib/norns_web/
@@ -42,34 +42,34 @@ lib/norns_web/
   router.ex         — API routes (authed + public hook ingest) + LiveView routes
   plugs/            — Auth (API bearer token), SessionAuth (browser cookies)
   cache_body_reader.ex — caches raw request body for hook signature verification
-  controllers/      — Agent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker
-  channels/         — AgentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
-  live/             — AgentsLive, AgentLive, RunLive, ToolsLive, GardsLive, RealmsLive, CostsLive
+  controllers/      — Subagent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker
+  channels/         — SubagentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
+  live/             — SubagentsLive, SubagentLive, RunLive, ToolsLive, GardsLive, AgentsLive, CostsLive
   components/       — Layouts (root + app)
   json.ex           — Serialization helpers
 ```
 
 ## Debugging with nornsctl
 
-`nornsctl` is a CLI tool for inspecting the runtime. Use it to check agent state, inspect runs, and view event logs when debugging issues.
+`nornsctl` is a CLI tool for inspecting the runtime. Use it to check subagent state, inspect runs, and view event logs when debugging issues.
 
 ```bash
-nornsctl agents list                          # List all agents
-nornsctl agents show <id>                     # Agent details
-nornsctl agents status <id>                   # Live process state (idle, running, awaiting_llm, etc.)
-nornsctl runs list [--agent <id>] [--limit N] # List runs
+nornsctl subagents list                          # List all subagents
+nornsctl subagents show <id>                     # Subagent details
+nornsctl subagents status <id>                   # Live process state (idle, running, awaiting_llm, etc.)
+nornsctl runs list [--subagent <id>] [--limit N] # List runs
 nornsctl runs show <id>                       # Run details + failure inspector
 nornsctl runs events <id> [--json]            # Full event log for a run
 nornsctl runs retry <id>                      # Retry a failed run
-nornsctl triggers list [--agent <id>]         # List cron triggers
+nornsctl triggers list [--subagent <id>]         # List cron triggers
 nornsctl triggers fire <id>                   # Fire a trigger now, outside its schedule
 nornsctl workers list                         # Connected and asleep workers: capabilities, tools, gard, status
 nornsctl gards list                           # List gards (worker execution contexts)
 nornsctl gards create [--name N]              # Create a gard, prints its claim token once
 nornsctl hooks list                           # List inbound webhooks
-nornsctl hooks create --agent <id> --name ... # Create a webhook, prints its delivery URL
-nornsctl conversations list <agent_id>        # List conversations
-nornsctl conversations show <agent_id> <key>  # Conversation details
+nornsctl hooks create --subagent <id> --name ... # Create a webhook, prints its delivery URL
+nornsctl conversations list <subagent_id>        # List conversations
+nornsctl conversations show <subagent_id> <key>  # Conversation details
 ```
 
 Configuration is via environment (already set up in `.envrc`):
@@ -84,13 +84,13 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - Six built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `list_runs`, `inspect_run`) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
-- Every table has `tenant_id` — multi-tenancy enforced at the data model level
-- Agents and runs also have `realm_id`; controllers narrow every read and write to the key's realm scope (`NornsWeb.RealmScope`)
+- Every table has `account_id` — multi-tenancy enforced at the data model level
+- Subagents and runs also have `agent_id`; controllers narrow every read and write to the key's agent scope (`NornsWeb.AgentScope`)
 - Provider-neutral LLM format on the wire — workers translate to their LLM provider
 
 ## Architecture
 
-- **Agent process** is a pure state machine (GenServer): dispatches tasks, receives results, persists events
+- **Subagent process** is a pure state machine (GenServer): dispatches tasks, receives results, persists events
 - **States:** `:idle`, `:awaiting_llm`, `:awaiting_tools`, `:waiting` (human input)
 - **Workers** connect via `/worker` WebSocket, register capabilities `[:llm, :tools]`, receive task pushes
 - **Conversations:** persistent chat history, keyed by external ID (auto-generated if not provided)

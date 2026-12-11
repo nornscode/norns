@@ -34,9 +34,9 @@ defmodule Norns.TestWorker.ToolsTest do
     end
 
     test "adds idempotency context for side-effecting tools" do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
-      {:ok, run} = Norns.Runs.create_run(%{tenant_id: tenant.id, agent_id: agent.id, trigger_type: "message", status: "running"})
+      account = create_account()
+      subagent = create_subagent(account)
+      {:ok, run} = Norns.Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "message", status: "running"})
 
       tool = %Tool{
         name: "side_effect",
@@ -87,9 +87,9 @@ defmodule Norns.TestWorker.ToolsTest do
     end
 
     test "reuses persisted result for duplicate side-effect key" do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
-      {:ok, run} = Norns.Runs.create_run(%{tenant_id: tenant.id, agent_id: agent.id, trigger_type: "message", status: "running"})
+      account = create_account()
+      subagent = create_subagent(account)
+      {:ok, run} = Norns.Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "message", status: "running"})
 
       Norns.Runs.append_event(run, %{
         event_type: "tool_result",

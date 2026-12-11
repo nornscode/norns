@@ -4,22 +4,22 @@ defmodule NornsWeb.TriggerController do
   alias Norns.Triggers
 
   def index(conn, params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
     triggers =
-      case Map.get(params, "agent_id") do
-        nil -> Triggers.list_triggers(tenant.id, nil, NornsWeb.RealmScope.realms(conn))
-        agent_id -> Triggers.list_triggers(tenant.id, agent_id, NornsWeb.RealmScope.realms(conn))
+      case Map.get(params, "subagent_id") do
+        nil -> Triggers.list_triggers(account.id, nil, NornsWeb.AgentScope.agents(conn))
+        subagent_id -> Triggers.list_triggers(account.id, subagent_id, NornsWeb.AgentScope.agents(conn))
       end
 
     json(conn, %{data: Enum.map(triggers, &NornsWeb.JSON.trigger/1)})
   end
 
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
-    attrs = Map.put(params, "tenant_id", tenant.id)
+    account = conn.assigns.current_account
+    attrs = Map.put(params, "account_id", account.id)
 
-    if NornsWeb.RealmScope.agent_allowed?(conn, params["agent_id"]) do
+    if NornsWeb.AgentScope.subagent_allowed?(conn, params["subagent_id"]) do
       case Triggers.create_trigger(attrs) do
         {:ok, trigger} ->
           conn |> put_status(201) |> json(%{data: NornsWeb.JSON.trigger(trigger)})
@@ -28,7 +28,7 @@ defmodule NornsWeb.TriggerController do
           conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
     else
-      conn |> put_status(422) |> json(%{error: %{agent_id: ["does not exist"]}})
+      conn |> put_status(422) |> json(%{error: %{subagent_id: ["does not exist"]}})
     end
   end
 
@@ -40,7 +40,7 @@ defmodule NornsWeb.TriggerController do
 
   def update(conn, %{"id" => id} = params) do
     with {:ok, trigger} <- fetch_trigger(conn, id) do
-      attrs = Map.drop(params, ["id", "tenant_id", "agent_id", "last_fired_at"])
+      attrs = Map.drop(params, ["id", "account_id", "subagent_id", "last_fired_at"])
 
       case Triggers.update_trigger(trigger, attrs) do
         {:ok, trigger} ->
@@ -72,7 +72,7 @@ defmodule NornsWeb.TriggerController do
   end
 
   defp fetch_trigger(conn, id) do
-    case Triggers.get_trigger(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
+    case Triggers.get_trigger(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn)) do
       nil -> {:error, :not_found}
       trigger -> {:ok, trigger}
     end

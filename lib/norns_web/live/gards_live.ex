@@ -8,12 +8,12 @@ defmodule NornsWeb.GardsLive do
   def mount(_params, session, socket) do
     socket = assign(socket, page_title: "Gards")
 
-    case load_tenant(session) do
-      {:ok, tenant} ->
-        {:ok, assign(socket, tenant: tenant, current_tenant: tenant) |> load_gards()}
+    case load_account(session) do
+      {:ok, account} ->
+        {:ok, assign(socket, account: account, current_account: account) |> load_gards()}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil, gards: [], realm_names: %{})}
+        {:ok, assign(socket, account: nil, current_account: nil, gards: [], agent_names: %{})}
     end
   end
 
@@ -22,15 +22,15 @@ defmodule NornsWeb.GardsLive do
     {:noreply, load_gards(socket)}
   end
 
-  defp load_gards(%{assigns: %{tenant: tenant}} = socket) do
+  defp load_gards(%{assigns: %{account: account}} = socket) do
     workers_by_gard =
-      tenant.id
+      account.id
       |> WorkerRegistry.connected_workers()
       |> Enum.filter(& &1.gard)
       |> Map.new(fn w -> {w.gard, w} end)
 
     gards =
-      tenant.id
+      account.id
       |> Gards.list_gards()
       |> Enum.map(fn gard ->
         %{
@@ -40,15 +40,15 @@ defmodule NornsWeb.GardsLive do
         }
       end)
 
-    realm_names = tenant.id |> Norns.Realms.list_realms() |> Map.new(&{&1.id, &1.slug})
+    agent_names = account.id |> Norns.Agents.list_agents() |> Map.new(&{&1.id, &1.slug})
 
-    assign(socket, gards: gards, realm_names: realm_names)
+    assign(socket, gards: gards, agent_names: agent_names)
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <%= if @tenant == nil do %>
+    <%= if @account == nil do %>
       <div class="mt-20 text-center text-gray-500">
         <p class="text-lg mb-2">Not authenticated</p>
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
@@ -76,7 +76,7 @@ defmodule NornsWeb.GardsLive do
                 <%= if gard.template do %>
                   <span class="text-xs text-gray-500">template: <%= gard.template %></span>
                 <% end %>
-                <NornsWeb.RealmBadges.realm_badges realms={Norns.Gards.Gard.realms(gard)} names={@realm_names} />
+                <NornsWeb.AgentBadges.agent_badges agents={Norns.Gards.Gard.agents(gard)} names={@agent_names} />
                 <%= if worker do %>
                   <span class="text-xs text-blue-700 dark:text-blue-600 ml-auto">
                     worker: <%= worker.worker_id %> (<%= worker.tool_count %> tools)
@@ -113,11 +113,11 @@ defmodule NornsWeb.GardsLive do
   defp status_class("disconnected"), do: "text-red-600"
   defp status_class(_), do: "text-gray-500"
 
-  defp load_tenant(%{"tenant_id" => tenant_id}) do
-    {:ok, Norns.Tenants.get_tenant!(tenant_id)}
+  defp load_account(%{"account_id" => account_id}) do
+    {:ok, Norns.Accounts.get_account!(account_id)}
   rescue
     _ -> :error
   end
 
-  defp load_tenant(_), do: :error
+  defp load_account(_), do: :error
 end

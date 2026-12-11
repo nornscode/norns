@@ -5,13 +5,13 @@ defmodule Norns.RunsTest do
   alias Norns.Runtime.Events
 
   test "create_run/1 and append_event/2 with sequencing" do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
+    account = create_account()
+    subagent = create_subagent(account)
 
     {:ok, run} =
       Runs.create_run(%{
-        tenant_id: tenant.id,
-        agent_id: agent.id,
+        account_id: account.id,
+        subagent_id: subagent.id,
         trigger_type: "external",
         status: "pending"
       })
@@ -44,11 +44,11 @@ defmodule Norns.RunsTest do
   end
 
   test "update_run/2 transitions status" do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
+    account = create_account()
+    subagent = create_subagent(account)
 
     {:ok, run} =
-      Runs.create_run(%{tenant_id: tenant.id, agent_id: agent.id, trigger_type: "external"})
+      Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "external"})
 
     {:ok, run} = Runs.update_run(run, %{status: "running"})
     assert run.status == "running"
@@ -59,13 +59,13 @@ defmodule Norns.RunsTest do
   end
 
   test "rejects invalid typed payloads" do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
+    account = create_account()
+    subagent = create_subagent(account)
 
     {:ok, run} =
       Runs.create_run(%{
-        tenant_id: tenant.id,
-        agent_id: agent.id,
+        account_id: account.id,
+        subagent_id: subagent.id,
         trigger_type: "external",
         status: "pending"
       })
@@ -78,13 +78,13 @@ defmodule Norns.RunsTest do
   end
 
   test "builds failure inspector from run metadata and events" do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
+    account = create_account()
+    subagent = create_subagent(account)
 
     {:ok, run} =
       Runs.create_run(%{
-        tenant_id: tenant.id,
-        agent_id: agent.id,
+        account_id: account.id,
+        subagent_id: subagent.id,
         trigger_type: "external",
         status: "failed",
         failure_metadata: %{
@@ -123,13 +123,13 @@ defmodule Norns.RunsTest do
 
   describe "lineage" do
     setup do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
+      account = create_account()
+      subagent = create_subagent(account)
 
-      parent = run!(tenant, agent, %{status: "running"})
-      first = run!(tenant, agent, %{status: "completed", parent_run_id: parent.id, depth: 1})
-      second = run!(tenant, agent, %{status: "waiting", parent_run_id: parent.id, depth: 1})
-      _unrelated = run!(tenant, agent, %{status: "running"})
+      parent = run!(account, subagent, %{status: "running"})
+      first = run!(account, subagent, %{status: "completed", parent_run_id: parent.id, depth: 1})
+      second = run!(account, subagent, %{status: "waiting", parent_run_id: parent.id, depth: 1})
+      _unrelated = run!(account, subagent, %{status: "running"})
 
       %{parent: parent, first: first, second: second}
     end
@@ -155,11 +155,11 @@ defmodule Norns.RunsTest do
     end
   end
 
-  defp run!(tenant, agent, attrs) do
+  defp run!(account, subagent, attrs) do
     {:ok, run} =
       Runs.create_run(
         Map.merge(
-          %{tenant_id: tenant.id, agent_id: agent.id, trigger_type: "message"},
+          %{account_id: account.id, subagent_id: subagent.id, trigger_type: "message"},
           attrs
         )
       )

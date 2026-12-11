@@ -16,8 +16,8 @@ defmodule Norns.Conversations.Conversation do
     # Set when the session is put away: out of the list, history intact.
     field :archived_at, :utc_datetime_usec
 
-    belongs_to :agent, Norns.Agents.Agent
-    belongs_to :tenant, Norns.Tenants.Tenant
+    belongs_to :subagent, Norns.Subagents.Subagent
+    belongs_to :account, Norns.Accounts.Account
     has_many :runs, Norns.Runs.Run
 
     timestamps(type: :utc_datetime_usec)
@@ -26,8 +26,8 @@ defmodule Norns.Conversations.Conversation do
   def changeset(conversation, attrs) do
     conversation
     |> cast(attrs, [
-      :agent_id,
-      :tenant_id,
+      :subagent_id,
+      :account_id,
       :key,
       :messages,
       :summary,
@@ -36,9 +36,9 @@ defmodule Norns.Conversations.Conversation do
       :token_estimate,
       :archived_at
     ])
-    |> validate_required([:agent_id, :tenant_id, :key])
-    |> foreign_key_constraint(:agent_id)
-    |> foreign_key_constraint(:tenant_id)
-    |> unique_constraint([:agent_id, :key])
+    |> validate_required([:subagent_id, :account_id, :key])
+    |> foreign_key_constraint(:subagent_id)
+    |> foreign_key_constraint(:account_id)
+    |> unique_constraint([:subagent_id, :key])
   end
 end

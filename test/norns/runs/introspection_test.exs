@@ -5,26 +5,26 @@ defmodule Norns.Runs.IntrospectionTest do
   alias Norns.Runs.Introspection
 
   setup do
-    tenant = create_tenant()
-    agent = create_agent(tenant, %{name: "watched-agent"})
-    %{tenant: tenant, agent: agent}
+    account = create_account()
+    subagent = create_subagent(account, %{name: "watched-agent"})
+    %{account: account, subagent: subagent}
   end
 
-  defp run(tenant, agent, attrs) do
+  defp run(account, subagent, attrs) do
     {:ok, run} =
       Runs.create_run(
-        Map.merge(%{tenant_id: tenant.id, agent_id: agent.id, trigger_type: "message", status: "running"}, attrs)
+        Map.merge(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "message", status: "running"}, attrs)
       )
 
     run
   end
 
   describe "list_runs/2" do
-    test "lists the tenant's runs with agent, task and outcome", %{tenant: tenant, agent: agent} do
-      run(tenant, agent, %{status: "completed", input: %{"user_message" => "sum the numbers"}, output: "42"})
-      run(tenant, agent, %{status: "failed", failure_metadata: %{"error" => "worker gone"}})
+    test "lists the tenant's runs with agent, task and outcome", %{account: account, subagent: subagent} do
+      run(account, subagent, %{status: "completed", input: %{"user_message" => "sum the numbers"}, output: "42"})
+      run(account, subagent, %{status: "failed", failure_metadata: %{"error" => "worker gone"}})
 
-      {:ok, runs} = Introspection.list_runs(tenant.id, %{})
+      {:ok, runs} = Introspection.list_runs(account.id, %{})
 
       assert length(runs) == 2
       completed = Enum.find(runs, &(&1["status"] == "completed"))
@@ -36,19 +36,19 @@ defmodule Norns.Runs.IntrospectionTest do
       assert failed["output"] == "error: worker gone"
     end
 
-    test "filters by agent name and status", %{tenant: tenant, agent: agent} do
-      other = create_agent(tenant, %{name: "other-agent"})
-      run(tenant, agent, %{status: "completed"})
-      run(tenant, other, %{status: "completed"})
-      run(tenant, other, %{status: "running"})
+    test "filters by agent name and status", %{account: account, subagent: subagent} do
+      other = create_subagent(account, %{name: "other-agent"})
+      run(account, subagent, %{status: "completed"})
+      run(account, other, %{status: "completed"})
+      run(account, other, %{status: "running"})
 
-      {:ok, runs} = Introspection.list_runs(tenant.id, %{"agent_name" => "other-agent", "status" => "completed"})
+      {:ok, runs} = Introspection.list_runs(account.id, %{"agent_name" => "other-agent", "status" => "completed"})
 
       assert [%{"agent" => "other-agent", "status" => "completed"}] = runs
     end
 
-    test "shows the question a waiting run is parked on", %{tenant: tenant, agent: agent} do
-      waiting = run(tenant, agent, %{status: "waiting"})
+    test "shows the question a waiting run is parked on", %{account: account, subagent: subagent} do
+      waiting = run(account, subagent, %{status: "waiting"})
 
       {:ok, _} =
         Runs.append_event(waiting, %{
@@ -56,36 +56,36 @@ defmodule Norns.Runs.IntrospectionTest do
           payload: %{"question" => "ship it?", "tool_call_id" => "c1", "step" => 1}
         })
 
-      {:ok, [entry]} = Introspection.list_runs(tenant.id, %{"status" => "waiting"})
+      {:ok, [entry]} = Introspection.list_runs(account.id, %{"status" => "waiting"})
       assert entry["pending_question"] == "ship it?"
     end
 
-    test "does not see other tenants", %{tenant: tenant} do
-      other_tenant = create_tenant()
-      run(other_tenant, create_agent(other_tenant), %{})
+    test "does not see other tenants", %{account: account} do
+      other_account = create_account()
+      run(other_account, create_subagent(other_account), %{})
 
-      assert {:ok, []} = Introspection.list_runs(tenant.id, %{})
+      assert {:ok, []} = Introspection.list_runs(account.id, %{})
     end
 
-    test "truncates long tasks", %{tenant: tenant, agent: agent} do
-      run(tenant, agent, %{input: %{"user_message" => String.duplicate("a", 500)}})
+    test "truncates long tasks", %{account: account, subagent: subagent} do
+      run(account, subagent, %{input: %{"user_message" => String.duplicate("a", 500)}})
 
-      {:ok, [entry]} = Introspection.list_runs(tenant.id, %{})
+      {:ok, [entry]} = Introspection.list_runs(account.id, %{})
       assert entry["task"] =~ "(truncated)"
       assert String.length(entry["task"]) < 250
     end
 
-    test "rejects an unknown agent or status", %{tenant: tenant} do
-      assert {:error, "unknown_agent"} = Introspection.list_runs(tenant.id, %{"agent_name" => "nobody"})
-      assert {:error, "invalid_status"} = Introspection.list_runs(tenant.id, %{"status" => "exploded"})
+    test "rejects an unknown agent or status", %{account: account} do
+      assert {:error, "unknown_agent"} = Introspection.list_runs(account.id, %{"agent_name" => "nobody"})
+      assert {:error, "invalid_status"} = Introspection.list_runs(account.id, %{"status" => "exploded"})
     end
   end
 
   describe "inspect_run/2" do
-    test "returns the trace summary with task and outcome", %{tenant: tenant, agent: agent} do
-      r = run(tenant, agent, %{status: "completed", input: %{"user_message" => "do the thing"}, output: "done"})
+    test "returns the trace summary with task and outcome", %{account: account, subagent: subagent} do
+      r = run(account, subagent, %{status: "completed", input: %{"user_message" => "do the thing"}, output: "done"})
 
-      {:ok, summary} = Introspection.inspect_run(tenant.id, r.id)
+      {:ok, summary} = Introspection.inspect_run(account.id, r.id)
 
       assert summary.run_id == r.id
       assert summary.verdict == "completed"
@@ -94,19 +94,19 @@ defmodule Norns.Runs.IntrospectionTest do
       assert summary.pending_question == nil
     end
 
-    test "accepts a string id", %{tenant: tenant, agent: agent} do
-      r = run(tenant, agent, %{})
-      assert {:ok, %{run_id: id}} = Introspection.inspect_run(tenant.id, to_string(r.id))
+    test "accepts a string id", %{account: account, subagent: subagent} do
+      r = run(account, subagent, %{})
+      assert {:ok, %{run_id: id}} = Introspection.inspect_run(account.id, to_string(r.id))
       assert id == r.id
     end
 
-    test "reports another tenant's run as not found", %{tenant: tenant} do
-      other_tenant = create_tenant()
-      foreign = run(other_tenant, create_agent(other_tenant), %{})
+    test "reports another tenant's run as not found", %{account: account} do
+      other_account = create_account()
+      foreign = run(other_account, create_subagent(other_account), %{})
 
-      assert {:error, "run_not_found"} = Introspection.inspect_run(tenant.id, foreign.id)
-      assert {:error, "run_not_found"} = Introspection.inspect_run(tenant.id, -1)
-      assert {:error, "run_not_found"} = Introspection.inspect_run(tenant.id, "abc")
+      assert {:error, "run_not_found"} = Introspection.inspect_run(account.id, foreign.id)
+      assert {:error, "run_not_found"} = Introspection.inspect_run(account.id, -1)
+      assert {:error, "run_not_found"} = Introspection.inspect_run(account.id, "abc")
     end
   end
 end

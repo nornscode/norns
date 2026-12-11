@@ -1,15 +1,15 @@
 defmodule Norns.Triggers do
   @moduledoc """
-  Triggers: schedules and event subscriptions that start runs on agents.
+  Triggers: schedules and event subscriptions that start runs on subagents.
 
   Norns is the system of record for schedules. A minutely Oban job
   (`Norns.Workers.TriggerScheduler`) calls `fire_due/1`; each due schedule
   (its cron read in its own time zone) is claimed by an atomic
   `last_fired_at` update so it fires at most once per matching minute, then
-  a run starts on the mapped agent with `trigger_type: "schedule"`.
+  a run starts on the mapped subagent with `trigger_type: "schedule"`.
 
-  Events come from outside: `POST /api/v1/events` calls `fire_event/3`, and
-  every enabled event trigger in the tenant subscribed to that name (and
+  Events come from outside: `POST /api/v2/events` calls `fire_event/3`, and
+  every enabled event trigger in the account subscribed to that name (and
   whose filter the payload matches) starts a run with
   `trigger_type: "event"`. Norns does not know what an event means; a phone
   crossing into a new time zone, a deploy finishing and a door opening are
@@ -22,35 +22,35 @@ defmodule Norns.Triggers do
 
   alias Norns.Repo
   alias Norns.Triggers.{Trigger, Zones}
-  alias Norns.Agents.Registry
+  alias Norns.Subagents.Registry
 
   @placeholder ~r/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/
 
-  @doc "The tenant's triggers, optionally of one agent, within a realm scope (`Norns.Realms`)."
-  def list_triggers(tenant_id, agent_id \\ nil, realms \\ :all) do
-    from(t in Trigger, where: t.tenant_id == ^tenant_id, order_by: t.id)
-    |> then(fn q -> if agent_id, do: where(q, [t], t.agent_id == ^agent_id), else: q end)
-    |> Norns.Realms.scope_by_agent(realms)
+  @doc "The account's triggers, optionally of one subagent, within an agent scope (`Norns.Agents`)."
+  def list_triggers(account_id, subagent_id \\ nil, agents \\ :all) do
+    from(t in Trigger, where: t.account_id == ^account_id, order_by: t.id)
+    |> then(fn q -> if subagent_id, do: where(q, [t], t.subagent_id == ^subagent_id), else: q end)
+    |> Norns.Agents.scope_by_subagent(agents)
     |> Repo.all()
   end
 
-  def get_trigger(tenant_id, id, realms \\ :all) do
-    from(t in Trigger, where: t.tenant_id == ^tenant_id and t.id == ^id)
-    |> Norns.Realms.scope_by_agent(realms)
+  def get_trigger(account_id, id, agents \\ :all) do
+    from(t in Trigger, where: t.account_id == ^account_id and t.id == ^id)
+    |> Norns.Agents.scope_by_subagent(agents)
     |> Repo.one()
   end
 
   def create_trigger(attrs) do
     %Trigger{}
     |> Trigger.changeset(attrs)
-    |> Norns.Agents.validate_agent_in_tenant()
+    |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.insert()
   end
 
   def update_trigger(%Trigger{} = trigger, attrs) do
     trigger
     |> Trigger.changeset(attrs)
-    |> Norns.Agents.validate_agent_in_tenant()
+    |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.update()
   end
 
@@ -95,8 +95,8 @@ defmodule Norns.Triggers do
   def fire(%Trigger{} = trigger), do: start_run(trigger, trigger.message)
 
   @doc """
-  Deliver the event `name` with `payload` (a string-keyed map) to `tenant_id`
-  (only to the triggers of agents in `realms`, a realm scope):
+  Deliver the event `name` with `payload` (a string-keyed map) to `account_id`
+  (only to the triggers of subagents in `agents`, an agent scope):
   every enabled event trigger subscribed to `name` whose `event_filter`
   matches the payload starts a run with the trigger's message, rendered
   against the payload.
@@ -107,16 +107,16 @@ defmodule Norns.Triggers do
   is: an event is not a person, and must not land as the answer to an open
   question. No subscriber is not an error.
   """
-  def fire_event(tenant_id, name, payload, realms \\ :all)
+  def fire_event(account_id, name, payload, agents \\ :all)
 
-  def fire_event(tenant_id, name, payload, realms) when is_map(payload) do
+  def fire_event(account_id, name, payload, agents) when is_map(payload) do
     if Trigger.valid_event_name?(name) do
       triggers =
         from(t in Trigger,
-          where: t.tenant_id == ^tenant_id and t.kind == "event" and t.event == ^name and t.enabled == true,
+          where: t.account_id == ^account_id and t.kind == "event" and t.event == ^name and t.enabled == true,
           order_by: t.id
         )
-        |> Norns.Realms.scope_by_agent(realms)
+        |> Norns.Agents.scope_by_subagent(agents)
         |> Repo.all()
 
       result =
@@ -140,12 +140,12 @@ defmodule Norns.Triggers do
     end
   end
 
-  def fire_event(_tenant_id, _name, _payload, _realms), do: {:error, :invalid_event}
+  def fire_event(_account_id, _name, _payload, _agents), do: {:error, :invalid_event}
 
   @doc """
   The message an event trigger starts its run with: `{{dot.path}}` replaced
   by that payload value (empty when absent; maps and lists as JSON). A
-  message that names no path gets the event appended instead, so the agent
+  message that names no path gets the event appended instead, so the subagent
   is never told something happened without being told what.
   """
   def render_message(%Trigger{message: message}, name, payload) do
@@ -166,7 +166,7 @@ defmodule Norns.Triggers do
         do: Keyword.put(opts, :conversation_key, trigger.conversation_key),
         else: opts
 
-    Registry.send_message(trigger.tenant_id, trigger.agent_id, message, opts)
+    Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
   end
 
   defp filter_matches?(filter, payload) when is_map(filter) do

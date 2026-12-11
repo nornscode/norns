@@ -90,11 +90,11 @@ defmodule Norns.Runs.CostTest do
 
   describe "Runs.cost/1" do
     test "prices a run's LLM calls from its events, compaction included" do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
+      account = create_account()
+      subagent = create_subagent(account)
 
       {:ok, run} =
-        Runs.create_run(%{agent_id: agent.id, tenant_id: tenant.id, trigger_type: "message", input: %{}, status: "completed"})
+        Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"})
 
       usage = %{"input_tokens" => 10_000, "output_tokens" => 1_000, "cache_read_tokens" => 8_000}
 
@@ -117,12 +117,12 @@ defmodule Norns.Runs.CostTest do
   end
   describe "Runs.cost/2 with subagents: true" do
     test "adds every sub-agent run below this one, and nothing beside it" do
-      tenant = create_tenant()
-      agent = create_agent(tenant)
+      account = create_account()
+      subagent = create_subagent(account)
 
       run = fn attrs ->
         {:ok, run} =
-          Runs.create_run(Map.merge(%{agent_id: agent.id, tenant_id: tenant.id, trigger_type: "message", input: %{}, status: "completed"}, attrs))
+          Runs.create_run(Map.merge(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"}, attrs))
 
         # Haiku, 1k in / 100 out: $0.0015 a call.
         payload = %{"content" => "x", "step" => 1, "model" => "claude-haiku-4-5", "usage" => %{"input_tokens" => 1_000, "output_tokens" => 100}}

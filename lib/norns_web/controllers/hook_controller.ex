@@ -4,15 +4,15 @@ defmodule NornsWeb.HookController do
   alias Norns.Hooks
 
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
-    json(conn, %{data: Enum.map(Hooks.list_hooks(tenant.id, NornsWeb.RealmScope.realms(conn)), &NornsWeb.JSON.hook/1)})
+    account = conn.assigns.current_account
+    json(conn, %{data: Enum.map(Hooks.list_hooks(account.id, NornsWeb.AgentScope.agents(conn)), &NornsWeb.JSON.hook/1)})
   end
 
   def create(conn, params) do
-    tenant = conn.assigns.current_tenant
-    attrs = params |> Map.drop(["token"]) |> Map.put("tenant_id", tenant.id)
+    account = conn.assigns.current_account
+    attrs = params |> Map.drop(["token"]) |> Map.put("account_id", account.id)
 
-    if NornsWeb.RealmScope.agent_allowed?(conn, params["agent_id"]) do
+    if NornsWeb.AgentScope.subagent_allowed?(conn, params["subagent_id"]) do
       case Hooks.create_hook(attrs) do
         {:ok, hook} ->
           conn |> put_status(201) |> json(%{data: NornsWeb.JSON.hook(hook)})
@@ -21,7 +21,7 @@ defmodule NornsWeb.HookController do
           conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
     else
-      conn |> put_status(422) |> json(%{error: %{agent_id: ["does not exist"]}})
+      conn |> put_status(422) |> json(%{error: %{subagent_id: ["does not exist"]}})
     end
   end
 
@@ -33,7 +33,7 @@ defmodule NornsWeb.HookController do
 
   def update(conn, %{"id" => id} = params) do
     with {:ok, hook} <- fetch_hook(conn, id) do
-      attrs = Map.drop(params, ["id", "tenant_id", "agent_id", "token"])
+      attrs = Map.drop(params, ["id", "account_id", "subagent_id", "token"])
 
       case Hooks.update_hook(hook, attrs) do
         {:ok, hook} ->
@@ -53,7 +53,7 @@ defmodule NornsWeb.HookController do
   end
 
   defp fetch_hook(conn, id) do
-    case Hooks.get_hook(conn.assigns.current_tenant.id, id, NornsWeb.RealmScope.realms(conn)) do
+    case Hooks.get_hook(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn)) do
       nil -> {:error, :not_found}
       hook -> {:ok, hook}
     end

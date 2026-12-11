@@ -4,37 +4,37 @@ defmodule NornsWeb.ToolController do
   alias Norns.Tools.Catalog
 
   @doc """
-  Tools an agent in this tenant can currently call.
+  Tools a subagent in this account can currently call.
 
-  Answers the question you have to settle before writing an agent definition:
+  Answers the question you have to settle before writing a subagent definition:
   will the tools I name actually be there? Worker tools exist only while their
   worker is connected, so `meta` reports how many are connected and whether an
   LLM worker is available — an empty list means something different in each
   case.
   """
   def index(conn, _params) do
-    tenant = conn.assigns.current_tenant
+    account = conn.assigns.current_account
 
     json(conn, %{
-      data: tenant.id |> Catalog.for_tenant() |> Enum.map(&NornsWeb.JSON.tool/1),
-      meta: Catalog.availability(tenant.id)
+      data: account.id |> Catalog.for_account() |> Enum.map(&NornsWeb.JSON.tool/1),
+      meta: Catalog.availability(account.id)
     })
   end
 
   @doc """
   Per-tool health over a window: calls, failures, latency, result size, and
-  the estimated tokens results add to context. Narrowed to the key's realms.
+  the estimated tokens results add to context. Narrowed to the key's agents.
 
-  Params: `days` (default 7, at most 90), `agent_id`.
+  Params: `days` (default 7, at most 90), `subagent_id`.
   """
   def health(conn, params) do
     days = params |> Map.get("days", "7") |> parse_days()
 
     rows =
-      Norns.Tools.Health.summary(conn.assigns.current_tenant.id,
-        realms: NornsWeb.RealmScope.realms(conn),
+      Norns.Tools.Health.summary(conn.assigns.current_account.id,
+        agents: NornsWeb.AgentScope.agents(conn),
         since: DateTime.add(DateTime.utc_now(), -days, :day),
-        agent_id: parse_id(params["agent_id"])
+        subagent_id: parse_id(params["subagent_id"])
       )
 
     json(conn, %{data: rows, meta: %{days: days}})

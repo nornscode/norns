@@ -1,8 +1,26 @@
 # Decision Log
 
-Last updated: 2026-12-08
+Last updated: 2026-12-10
 
 ## Product Decisions
+
+### Account, Agent, Subagent (decided 2026-12-10)
+
+The nouns change, tables included: a tenant is an **Account**, a realm is
+an **Agent**, and what was an agent is a **Subagent**. People, and Claude
+building agents over MCP, think of the product (Fulla, GoodHype) as "the
+agent"; a realm was already that unit (front doors, keys, costs,
+isolation), so it takes the name, and the units inside it become
+subagents, entry points marked.
+
+`/api/v2` replaced `/api/v1` in one deploy, with no overlap: every caller
+(SDKs, nornsctl, the apps) moved the same day. `PUT /api/v2/agents/:agent`
+is the one-call definition push; subagents stay flat at `/subagents/:id`
+so callers moved by renaming paths. The migration also dropped the
+tenants' legacy `api_keys` map, the unused `memories` table and
+`agents.status`. Built-in tool names (`launch_agent`, `list_agents`), event
+types and the `model_config` `subagents` policy key did not change: they
+are what models and stored runs already say.
 
 ### The pause that didn't take (recorded 2026-11-16)
 
@@ -175,7 +193,7 @@ tenant-wide: realms are about who sees what, gards about where tools run.
 Every tenant has a `default` realm holding everything that existed before.
 The tenant's map keys moved into `api_keys` so they can be revoked, and a
 `/realms` dashboard screen creates realms and mints/revokes keys. See
-`docs/realms.md`.
+`docs/agents.md`.
 
 ### Durable agent process
 - Agents run as GenServers under DynamicSupervisor.

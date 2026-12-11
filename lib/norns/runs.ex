@@ -14,13 +14,13 @@ defmodule Norns.Runs do
   def get_run!(id), do: Repo.get!(Run, id) |> Repo.preload(:conversation)
 
   @doc """
-  A run of `tenant_id` that the realm scope `realms` may see. Anything else,
-  another tenant's run included, is `{:error, :not_found}`.
+  A run of `account_id` that the agent scope `agents` may see. Anything else,
+  another account's run included, is `{:error, :not_found}`.
   """
-  def fetch_run(tenant_id, id, realms \\ :all) do
+  def fetch_run(account_id, id, agents \\ :all) do
     with {:ok, id} <- cast_id(id),
-         %Run{tenant_id: ^tenant_id} = run <- get_run(id),
-         true <- Norns.Realms.allowed?(realms, run.realm_id) do
+         %Run{account_id: ^account_id} = run <- get_run(id),
+         true <- Norns.Agents.allowed?(agents, run.agent_id) do
       {:ok, run}
     else
       _ -> {:error, :not_found}
@@ -39,27 +39,27 @@ defmodule Norns.Runs do
   defp cast_id(_), do: :error
 
   @doc """
-  Tell a realm's pages that one of its runs moved: started, stepped, waited,
-  finished. Pages subscribed to `realm_topic/1` reload what they show rather
-  than read the payload, so it carries only which run and agent.
+  Tell an agent's pages that one of its runs moved: started, stepped, waited,
+  finished. Pages subscribed to `agent_topic/1` reload what they show rather
+  than read the payload, so it carries only which run and subagent.
   """
-  def broadcast_activity(%Run{realm_id: realm_id} = run, event) when not is_nil(realm_id) do
-    Phoenix.PubSub.broadcast(Norns.PubSub, realm_topic(realm_id), {:run_activity, %{event: event, run_id: run.id, agent_id: run.agent_id}})
+  def broadcast_activity(%Run{agent_id: agent_id} = run, event) when not is_nil(agent_id) do
+    Phoenix.PubSub.broadcast(Norns.PubSub, agent_topic(agent_id), {:run_activity, %{event: event, run_id: run.id, subagent_id: run.subagent_id}})
   end
 
   def broadcast_activity(_run, _event), do: :ok
 
-  def realm_topic(realm_id), do: "realm:#{realm_id}:runs"
+  def agent_topic(agent_id), do: "realm:#{agent_id}:runs"
 
   @doc """
-  A realm's running and waiting runs, oldest first, with their agents.
+  An agent's running and waiting runs, oldest first, with their subagents.
   """
-  def active_runs(tenant_id, realm_id) do
+  def active_runs(account_id, agent_id) do
     Repo.all(
       from r in Run,
-        where: r.tenant_id == ^tenant_id and r.realm_id == ^realm_id and r.status in ["running", "waiting"],
+        where: r.account_id == ^account_id and r.agent_id == ^agent_id and r.status in ["running", "waiting"],
         order_by: [asc: r.id],
-        preload: [:agent]
+        preload: [:subagent]
     )
   end
 
@@ -84,29 +84,29 @@ defmodule Norns.Runs do
     )
   end
 
-  def list_runs(agent_id) do
+  def list_runs(subagent_id) do
     Run
-    |> where([r], r.agent_id == ^agent_id)
+    |> where([r], r.subagent_id == ^subagent_id)
     |> order_by([r], desc: r.inserted_at)
     |> Repo.all()
   end
 
   @doc """
-  The tenant's runs, newest first.
+  The account's runs, newest first.
 
-  Options: `:limit` (default 50), `:status`, `:agent_id` and `:realms` (a
-  realm scope, default `:all`), which narrow the query itself, and
+  Options: `:limit` (default 50), `:status`, `:subagent_id` and `:agents` (a
+  agent scope, default `:all`), which narrow the query itself, and
   `:preload`. A client looking for the runs parked on `ask_human`
   asks for `status: "waiting"` rather than scanning the newest N by count.
   """
-  def list_runs_for_tenant(tenant_id, opts \\ []) do
+  def list_runs_for_account(account_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
 
     Run
-    |> where([r], r.tenant_id == ^tenant_id)
-    |> Norns.Realms.scope_query(Keyword.get(opts, :realms, :all))
+    |> where([r], r.account_id == ^account_id)
+    |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
     |> maybe_filter(:status, Keyword.get(opts, :status))
-    |> maybe_filter(:agent_id, Keyword.get(opts, :agent_id))
+    |> maybe_filter(:subagent_id, Keyword.get(opts, :subagent_id))
     |> order_by([r], desc: r.inserted_at)
     |> limit(^limit)
     |> preload(^Keyword.get(opts, :preload, []))
@@ -136,7 +136,7 @@ defmodule Norns.Runs do
         params =
           normalized
           |> Map.put(:run_id, run.id)
-          |> Map.put(:tenant_id, run.tenant_id)
+          |> Map.put(:account_id, run.account_id)
           |> Map.put(:sequence, sequence)
 
         case %RunEvent{} |> RunEvent.changeset(params) |> Repo.insert() do
@@ -185,16 +185,16 @@ defmodule Norns.Runs do
   @doc """
   The story of a request: `run_id` and every run it caused, through
   `origin_run_id` (launches and runs a tool started), all the way down,
-  oldest first. Within the tenant; `[]` when the run isn't one of its.
+  oldest first. Within the account; `[]` when the run isn't one of its.
   """
-  def list_origin_tree(tenant_id, run_id) do
-    root = from(r in Run, where: r.id == ^run_id and r.tenant_id == ^tenant_id, select: %{id: r.id})
+  def list_origin_tree(account_id, run_id) do
+    root = from(r in Run, where: r.id == ^run_id and r.account_id == ^account_id, select: %{id: r.id})
 
     descendants =
       from(r in Run,
         join: t in "origin_tree",
         on: r.origin_run_id == t.id,
-        where: r.tenant_id == ^tenant_id,
+        where: r.account_id == ^account_id,
         select: %{id: r.id}
       )
 
@@ -207,15 +207,15 @@ defmodule Norns.Runs do
     Repo.all(from r in Run, where: r.id in subquery(ids), order_by: [asc: r.inserted_at, asc: r.id])
   end
 
-  # The run and its descendants through parent_run_id, within its tenant.
-  defp run_tree(%Run{id: run_id, tenant_id: tenant_id}) do
+  # The run and its descendants through parent_run_id, within its account.
+  defp run_tree(%Run{id: run_id, account_id: account_id}) do
     root = from(r in Run, where: r.id == ^run_id, select: %{id: r.id})
 
     descendants =
       from(r in Run,
         join: t in "run_tree",
         on: r.parent_run_id == t.id,
-        where: r.tenant_id == ^tenant_id,
+        where: r.account_id == ^account_id,
         select: %{id: r.id}
       )
 

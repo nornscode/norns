@@ -5,11 +5,11 @@ defmodule NornsWeb.LayoutsTest do
 
   defmodule Nav do
     def sections(%{name: "ops"}), do: [{"operator", [{"telemetry", "/telemetry"}]}, {"empty", []}]
-    def sections(_tenant), do: [{"operator", []}]
+    def sections(_account), do: [{"operator", []}]
   end
 
   defmodule InfraNav do
-    def sections(_tenant), do: [{"infrastructure", [{"deployments", "/deployments"}]}, {"operator", [{"telemetry", "/telemetry"}]}]
+    def sections(_account), do: [{"infrastructure", [{"deployments", "/deployments"}]}, {"operator", [{"telemetry", "/telemetry"}]}]
   end
 
   setup do
@@ -39,15 +39,15 @@ defmodule NornsWeb.LayoutsTest do
 
   test "nav_sections adds to a core section with the same heading, else appends" do
     Application.put_env(:norns, :extra_nav, [{"deployments", "/deployments"}])
-    assert [{nil, _}, {"infrastructure", _}, {"more", [{"deployments", "/deployments"}]}, {"admin", _}] = Layouts.nav_sections(nil)
+    assert [{nil, _}, {"infrastructure", _}, {"more", [{"deployments", "/deployments"}]}, {"account", _}] = Layouts.nav_sections(nil)
 
     Application.put_env(:norns, :extra_nav, {InfraNav, :sections})
 
     assert Layouts.nav_sections(nil) == [
              {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
-             {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"realms & keys", "/realms"}, {"deployments", "/deployments"}]},
+             {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"deployments", "/deployments"}]},
              {"operator", [{"telemetry", "/telemetry"}]},
-             {"admin", [{"costs", "/costs"}]}
+             {"account", [{"keys", "/keys"}, {"costs", "/costs"}]}
            ]
   end
 end

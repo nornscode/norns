@@ -11,8 +11,8 @@ defmodule Norns.Runtime.OpaqueContentTest do
 
   use Norns.DataCase, async: false
 
-  alias Norns.Agents.Process, as: AgentProcess
-  alias Norns.Agents.Replay
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.Subagents.Replay
   alias Norns.TestWorker.LLM
   alias Norns.Runs
   alias Norns.Runtime.{Content, EventValidator}
@@ -30,9 +30,9 @@ defmodule Norns.Runtime.OpaqueContentTest do
   end
 
   setup do
-    tenant = create_tenant()
-    agent = create_agent(tenant)
-    %{tenant: tenant, agent: agent}
+    account = create_account()
+    subagent = create_subagent(account)
+    %{account: account, subagent: subagent}
   end
 
   describe "the validator" do
@@ -71,7 +71,7 @@ defmodule Norns.Runtime.OpaqueContentTest do
   end
 
   describe "replay" do
-    test "rebuilds state from a log whose every content position is opaque", %{tenant: tenant, agent: agent} do
+    test "rebuilds state from a log whose every content position is opaque", %{account: account, subagent: subagent} do
       user = block()
       say = block()
       args = block()
@@ -80,8 +80,8 @@ defmodule Norns.Runtime.OpaqueContentTest do
 
       {:ok, run} =
         Runs.create_run(%{
-          agent_id: agent.id,
-          tenant_id: tenant.id,
+          subagent_id: subagent.id,
+          account_id: account.id,
           trigger_type: "message",
           input: %{"user_message" => user},
           status: "running"
@@ -95,22 +95,22 @@ defmodule Norns.Runtime.OpaqueContentTest do
       append!(run, "tool_call", %{"tool_call_id" => "c2", "name" => "vault", "arguments" => args2, "step" => 2})
       # crashed here — c2 never returned
 
-      {:ok, rebuilt} = Replay.rebuild_state(run.id, base_state(tenant, agent))
+      {:ok, rebuilt} = Replay.rebuild_state(run.id, base_state(account, subagent))
 
       assert rebuilt.step == 2
       assert [%{role: "user", content: ^user}, %{role: "assistant", content: ^say}, %{role: "tool", content: ^result}, %{role: "assistant"}] = rebuilt.messages
       assert {:resume_tools, [%{"id" => "c2", "arguments" => ^args2}]} = rebuilt.resume_action
     end
 
-    test "a checkpoint of opaque and kinded messages replays verbatim", %{tenant: tenant, agent: agent} do
+    test "a checkpoint of opaque and kinded messages replays verbatim", %{account: account, subagent: subagent} do
       user = block()
       inherited = block()
       later = block()
 
       {:ok, run} =
         Runs.create_run(%{
-          agent_id: agent.id,
-          tenant_id: tenant.id,
+          subagent_id: subagent.id,
+          account_id: account.id,
           trigger_type: "message",
           input: %{"user_message" => user},
           status: "running"
@@ -130,7 +130,7 @@ defmodule Norns.Runtime.OpaqueContentTest do
       append!(run, "tool_result", %{"tool_call_id" => "c1", "name" => "wait", "content" => "", "kind" => "timer_completed", "data" => %{}, "is_error" => false, "step" => 1})
       append!(run, "llm_response", %{"content" => later, "finish_reason" => "stop", "usage" => %{"input_tokens" => 1, "output_tokens" => 1}, "step" => 2})
 
-      {:ok, rebuilt} = Replay.rebuild_state(run.id, base_state(tenant, agent))
+      {:ok, rebuilt} = Replay.rebuild_state(run.id, base_state(account, subagent))
 
       assert [
                %{role: "user", kind: "inherited_context", content: ^inherited},
@@ -145,7 +145,7 @@ defmodule Norns.Runtime.OpaqueContentTest do
   end
 
   describe "a live run" do
-    test "completes with every content position stored and forwarded verbatim", %{tenant: tenant, agent: agent} do
+    test "completes with every content position stored and forwarded verbatim", %{account: account, subagent: subagent} do
       user = block()
       args = block()
       result = block()
@@ -164,9 +164,9 @@ defmodule Norns.Runtime.OpaqueContentTest do
         %{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}
       ])
 
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id, tools: [vault])
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, run_id} = AgentProcess.send_message(pid, user)
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, tools: [vault])
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, run_id} = SubagentProcess.send_message(pid, user)
 
       assert_receive {:completed, %{run_id: ^run_id}}, 5000
 
@@ -187,8 +187,8 @@ defmodule Norns.Runtime.OpaqueContentTest do
              end)
     end
 
-    test "a sub-agent's output reaches the parent as content, its run id as envelope", %{tenant: tenant, agent: agent} do
-      child = create_agent(tenant, %{name: "vault-child", purpose: "returns ciphertext"})
+    test "a sub-agent's output reaches the parent as content, its run id as envelope", %{account: account, subagent: subagent} do
+      child = create_subagent(account, %{name: "vault-child", purpose: "returns ciphertext"})
       secret = block()
 
       LLM.set_responses([
@@ -200,9 +200,9 @@ defmodule Norns.Runtime.OpaqueContentTest do
         %{content: [%{"type" => "text", "text" => "relayed"}], stop_reason: "end_turn"}
       ])
 
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, run_id} = AgentProcess.send_message(pid, "go")
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, run_id} = SubagentProcess.send_message(pid, "go")
 
       assert_receive {:completed, %{run_id: ^run_id}}, 5000
 
@@ -215,15 +215,15 @@ defmodule Norns.Runtime.OpaqueContentTest do
       assert is_integer(launch_result.payload["data"]["run_id"])
     end
 
-    test "run output may be an opaque block", %{tenant: tenant, agent: agent} do
+    test "run output may be an opaque block", %{account: account, subagent: subagent} do
       # Core stores what the worker reports as final_output — an older worker
       # reports none and the last turn's content stands in.
       output = block()
       LLM.set_responses([%{content: [%{"type" => "text", "text" => Jason.encode!(output)}], stop_reason: "end_turn"}])
 
-      {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-      {:ok, run_id} = AgentProcess.send_message(pid, block())
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, run_id} = SubagentProcess.send_message(pid, block())
       assert_receive {:completed, %{run_id: ^run_id}}, 5000
 
       run = Runs.get_run!(run_id)
@@ -236,12 +236,12 @@ defmodule Norns.Runtime.OpaqueContentTest do
     {:ok, _} = Runs.append_event(run, %{event_type: type, payload: payload})
   end
 
-  defp base_state(tenant, agent) do
+  defp base_state(account, subagent) do
     %{
-      agent_id: agent.id,
-      tenant_id: tenant.id,
-      agent: agent,
-      agent_def: Norns.Agents.AgentDef.from_agent(agent, tools: []),
+      subagent_id: subagent.id,
+      account_id: account.id,
+      subagent: subagent,
+      subagent_def: Norns.Subagents.SubagentDef.from_subagent(subagent, tools: []),
       conversation: nil,
       messages: [],
       step: 0,

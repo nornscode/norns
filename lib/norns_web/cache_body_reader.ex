@@ -5,7 +5,7 @@ defmodule NornsWeb.CacheBodyReader do
   Stripe, Slack) are HMACs over the bytes on the wire — parsed params can't
   reproduce them.
 
-  Only `/api/v1/hooks/:token` deliveries are cached; every other request
+  Only `/api/v2/hooks/:token` deliveries are cached; every other request
   keeps the default zero-copy behaviour.
   """
 
@@ -17,9 +17,9 @@ defmodule NornsWeb.CacheBodyReader do
     end
   end
 
-  # Ingest is POST /api/v1/hooks/<token> — exactly four path segments.
-  # Management routes (POST /api/v1/hooks) don't match and aren't cached.
-  defp maybe_cache(%Plug.Conn{path_info: ["api", "v1", "hooks", _token]} = conn, body) do
+  # Ingest is POST /api/v2/hooks/<token> — exactly four path segments.
+  # Management routes (POST /api/v2/hooks) don't match and aren't cached.
+  defp maybe_cache(%Plug.Conn{path_info: ["api", "v2", "hooks", _token]} = conn, body) do
     cached = conn.assigns[:raw_body] || []
     Plug.Conn.assign(conn, :raw_body, cached ++ [body])
   end

@@ -6,15 +6,15 @@ defmodule Norns.Runs.ForkTest do
 
   use Norns.DataCase, async: false
 
-  alias Norns.Agents.Process, as: AgentProcess
-  alias Norns.{Agents, Conversations, Runs}
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.{Subagents, Conversations, Runs}
   alias Norns.TestWorker.LLM
   alias Norns.Runs.Fork
 
   setup do
-    tenant = create_tenant()
-    agent = create_agent(tenant, %{model_config: %{"mode" => "conversation"}})
-    %{tenant: tenant, agent: agent}
+    account = create_account()
+    subagent = create_subagent(account, %{model_config: %{"mode" => "conversation"}})
+    %{account: account, subagent: subagent}
   end
 
   defp tool_use(query) do
@@ -36,24 +36,24 @@ defmodule Norns.Runs.ForkTest do
   end
 
   # A parent run with two tool steps and a final answer.
-  defp parent_run(tenant, agent) do
+  defp parent_run(account, subagent) do
     LLM.set_responses([tool_use("a"), tool_use("b"), text("Parent done.")])
-    {:ok, pid} = AgentProcess.start_link(agent_id: agent.id, tenant_id: tenant.id)
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
-    {:ok, run_id} = AgentProcess.send_message(pid, "Search a then b")
+    {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+    {:ok, run_id} = SubagentProcess.send_message(pid, "Search a then b")
     await_completion(run_id)
     Runs.get_run!(run_id)
   end
 
-  test "forks from a step in a fresh conversation and runs to completion", %{tenant: tenant, agent: agent} do
-    parent = parent_run(tenant, agent)
+  test "forks from a step in a fresh conversation and runs to completion", %{account: account, subagent: subagent} do
+    parent = parent_run(account, subagent)
     LLM.set_responses([text("Forked answer.")])
 
-    assert {:ok, %{run: fork, agent: fork_agent}} = Fork.fork(parent, step: 1)
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{fork_agent.id}")
+    assert {:ok, %{run: fork, subagent: fork_subagent}} = Fork.fork(parent, step: 1)
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{fork_subagent.id}")
     await_completion(fork.id)
 
-    assert fork_agent.id == agent.id
+    assert fork_subagent.id == subagent.id
     assert fork.trigger_type == "fork"
     assert fork.input == %{"user_message" => "", "fork" => %{"run_id" => parent.id, "step" => 1}}
     assert fork.conversation_id != parent.conversation_id
@@ -78,22 +78,22 @@ defmodule Norns.Runs.ForkTest do
     assert length(parent_conversation.messages) == 6
   end
 
-  test "appends a new message and honours overrides on a variant agent", %{tenant: tenant, agent: agent} do
-    parent = parent_run(tenant, agent)
+  test "appends a new message and honours overrides on a variant agent", %{account: account, subagent: subagent} do
+    parent = parent_run(account, subagent)
     LLM.set_responses([text("Variant answer.")])
 
-    assert {:ok, %{run: fork, agent: variant}} =
+    assert {:ok, %{run: fork, subagent: variant}} =
              Fork.fork(parent, step: 2, message: "Try it differently", system_prompt: "Be terse.", model: "claude-opus-5")
 
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{variant.id}")
     await_completion(fork.id)
 
-    refute variant.id == agent.id
+    refute variant.id == subagent.id
     assert variant.system_prompt == "Be terse."
     assert variant.model == "claude-opus-5"
-    assert variant.model_config == agent.model_config
-    assert String.starts_with?(variant.name, agent.name <> "-fork-")
-    assert fork.agent_id == variant.id
+    assert variant.model_config == subagent.model_config
+    assert String.starts_with?(variant.name, subagent.name <> "-fork-")
+    assert fork.subagent_id == variant.id
     assert fork.input["user_message"] == "Try it differently"
     assert fork.input["fork"] == %{"run_id" => parent.id, "step" => 2, "system_prompt" => "Be terse.", "model" => "claude-opus-5"}
 
@@ -105,20 +105,20 @@ defmodule Norns.Runs.ForkTest do
     assert length(call.messages) == 6
   end
 
-  test "step 0 forks from the original message alone", %{tenant: tenant, agent: agent} do
-    parent = parent_run(tenant, agent)
+  test "step 0 forks from the original message alone", %{account: account, subagent: subagent} do
+    parent = parent_run(account, subagent)
     LLM.set_responses([text("From scratch.")])
 
-    assert {:ok, %{run: fork, agent: _}} = Fork.fork(parent, step: "0")
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+    assert {:ok, %{run: fork, subagent: _}} = Fork.fork(parent, step: "0")
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
     await_completion(fork.id)
 
     [call] = LLM.calls()
     assert [%{"role" => "user"}] = call.messages
   end
 
-  test "rejects a step beyond the log or malformed", %{tenant: tenant, agent: agent} do
-    parent = parent_run(tenant, agent)
+  test "rejects a step beyond the log or malformed", %{account: account, subagent: subagent} do
+    parent = parent_run(account, subagent)
     assert {:error, {:invalid, msg}} = Fork.fork(parent, step: 99)
     assert msg =~ "beyond the run's last step (3)"
     assert {:error, {:invalid, _}} = Fork.fork(parent, step: "one")
@@ -126,9 +126,9 @@ defmodule Norns.Runs.ForkTest do
     assert {:error, {:invalid, _}} = Fork.fork(parent, step: 1, message: 42)
   end
 
-  test "drops an assistant turn whose tool calls were never answered", %{tenant: tenant, agent: agent} do
+  test "drops an assistant turn whose tool calls were never answered", %{account: account, subagent: subagent} do
     {:ok, run} =
-      Runs.create_run(%{agent_id: agent.id, tenant_id: tenant.id, trigger_type: "message", input: %{"user_message" => "go"}, status: "failed"})
+      Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{"user_message" => "go"}, status: "failed"})
 
     append = fn type, payload -> {:ok, _} = Runs.append_event(run, %{event_type: type, source: "system", payload: payload}) end
     append.("run_started", %{})
@@ -140,8 +140,8 @@ defmodule Norns.Runs.ForkTest do
     append.("tool_call", %{"tool_call_id" => "c2", "name" => "web_search", "arguments" => %{}, "step" => 2})
 
     LLM.set_responses([text("Recovered.")])
-    assert {:ok, %{run: fork, agent: _}} = Fork.fork(Runs.get_run!(run.id), step: 2)
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{agent.id}")
+    assert {:ok, %{run: fork, subagent: _}} = Fork.fork(Runs.get_run!(run.id), step: 2)
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
     await_completion(fork.id)
 
     [_started, checkpoint | _] = Runs.list_events(fork.id)

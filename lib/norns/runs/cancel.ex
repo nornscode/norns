@@ -2,14 +2,14 @@ defmodule Norns.Runs.Cancel do
   @moduledoc """
   Stop a run that is under way.
 
-  The process that owns the run does the work (`Norns.Agents.Process.cancel/2`):
+  The process that owns the run does the work (`Norns.Subagents.Process.cancel/2`):
   it fails the run with the policy code `cancelled`, sends the same broadcast
-  as any other failure, so the dashboard, the agent channel and run webhooks
+  as any other failure, so the dashboard, the subagent channel and run webhooks
   all hear `run.failed`, and goes idle for the conversation's next message.
   A task already dispatched to a worker finishes there; its result comes back
   as a stale `task_result` and is dropped.
 
-  A run with no live process (orphaned by a crash, before `ResumeAgents` has
+  A run with no live process (orphaned by a crash, before `ResumeSubagents` has
   picked it up) is failed here directly, with the same event, metadata and
   notifications, so a caller cannot tell the two apart.
   """
@@ -30,7 +30,7 @@ defmodule Norns.Runs.Cancel do
   def cancel(%Runs.Run{status: status}) when status in ["completed", "failed"], do: {:error, :finished}
 
   def cancel(%Runs.Run{} = run) do
-    case Norns.Agents.Registry.cancel_run(run.tenant_id, run) do
+    case Norns.Subagents.Registry.cancel_run(run.account_id, run) do
       :ok -> {:ok, Runs.get_run!(run.id)}
       {:error, :not_running} -> cancel_orphan(run)
       {:error, reason} -> {:error, reason}
@@ -56,10 +56,10 @@ defmodule Norns.Runs.Cancel do
         failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())
       })
 
-    notification = %{error: error.message, agent_id: run.agent_id, run_id: run.id}
-    Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.agent_id}", {:error, notification})
+    notification = %{error: error.message, subagent_id: run.subagent_id, run_id: run.id}
+    Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.subagent_id}", {:error, notification})
     Norns.Runs.broadcast_activity(run, :error)
-    RunWebhooks.notify(run.tenant_id, run, :error, notification)
+    RunWebhooks.notify(run.account_id, run, :error, notification)
     {:ok, run}
   end
 end

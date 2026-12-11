@@ -3,8 +3,8 @@ defmodule NornsWeb.Plugs.SessionAuth do
   Session-based auth for the browser UI.
 
   - ?token=<api_key> in query params authenticates and stores in session
-  - Session tenant_id is loaded on subsequent requests
-  - If not authenticated, assigns current_tenant: nil (LiveViews show auth prompt)
+  - Session account_id is loaded on subsequent requests
+  - If not authenticated, assigns current_account: nil (LiveViews show auth prompt)
   """
 
   import Plug.Conn
@@ -16,32 +16,32 @@ defmodule NornsWeb.Plugs.SessionAuth do
     cond do
       # Token in query params — authenticate and store in session
       token = conn.params["token"] ->
-        case Norns.Tenants.get_tenant_by_api_key(token) do
-          {:ok, tenant} ->
+        case Norns.Accounts.get_account_by_api_key(token) do
+          {:ok, account} ->
             conn
-            |> put_session(:tenant_id, tenant.id)
-            |> assign(:current_tenant, tenant)
+            |> put_session(:account_id, account.id)
+            |> assign(:current_account, account)
             |> redirect(to: conn.request_path)
             |> halt()
 
           _ ->
-            conn |> assign(:current_tenant, nil)
+            conn |> assign(:current_account, nil)
         end
 
-      # Tenant ID in session — load it (clear stale sessions if tenant was deleted)
-      tenant_id = get_session(conn, :tenant_id) ->
+      # Account ID in session — load it (clear stale sessions if account was deleted)
+      account_id = get_session(conn, :account_id) ->
         try do
-          tenant = Norns.Tenants.get_tenant!(tenant_id)
-          assign(conn, :current_tenant, tenant)
+          account = Norns.Accounts.get_account!(account_id)
+          assign(conn, :current_account, account)
         rescue
           _ ->
             conn
-            |> delete_session(:tenant_id)
-            |> assign(:current_tenant, nil)
+            |> delete_session(:account_id)
+            |> assign(:current_account, nil)
         end
 
       true ->
-        assign(conn, :current_tenant, nil)
+        assign(conn, :current_account, nil)
     end
   end
 end

@@ -6,18 +6,18 @@ defmodule Norns.Runs.TraceSummaryTest do
   alias Norns.Runtime.Events
 
   setup do
-    tenant = create_tenant()
-    agent = create_agent(tenant, %{model: "claude-sonnet-5", max_steps: 10})
-    %{tenant: tenant, agent: agent}
+    account = create_account()
+    subagent = create_subagent(account, %{model: "claude-sonnet-5", max_steps: 10})
+    %{account: account, subagent: subagent}
   end
 
-  defp new_run(tenant, agent, attrs \\ %{}) do
+  defp new_run(account, subagent, attrs \\ %{}) do
     {:ok, run} =
       Runs.create_run(
         Map.merge(
           %{
-            tenant_id: tenant.id,
-            agent_id: agent.id,
+            account_id: account.id,
+            subagent_id: subagent.id,
             trigger_type: "message",
             status: "running",
             input: %{}
@@ -83,8 +83,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert TraceSummary.build(-1) == {:error, :not_found}
     end
 
-    test "summarizes a clean completed run", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "summarizes a clean completed run", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       llm_request(run, 1, ["search_docs"])
       tool_pair(run, 1, "search_docs", %{"query" => "refunds"}, "found 3 results")
       append(run, Events.run_completed(%{"output" => "done"}))
@@ -105,14 +105,14 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert entry.result == "found 3 results"
     end
 
-    test "carries agent metadata and lineage", %{tenant: tenant, agent: agent} do
-      parent = new_run(tenant, agent)
-      child = new_run(tenant, agent, %{parent_run_id: parent.id, depth: 1})
+    test "carries agent metadata and lineage", %{account: account, subagent: subagent} do
+      parent = new_run(account, subagent)
+      child = new_run(account, subagent, %{parent_run_id: parent.id, depth: 1})
 
       s = summary(child.id)
 
-      assert s.agent.name == agent.name
-      assert s.agent.max_steps == 10
+      assert s.subagent.name == subagent.name
+      assert s.subagent.max_steps == 10
       assert s.parent_run_id == parent.id
       assert s.depth == 1
     end
@@ -120,8 +120,8 @@ defmodule Norns.Runs.TraceSummaryTest do
 
   describe "collapsing" do
     test "consecutive identical calls collapse into one entry with a range",
-         %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+         %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       llm_request(run, 1, ["search_docs"])
       for step <- 1..6, do: tool_pair(run, step, "search_docs", %{"q" => "x"}, "0 results")
 
@@ -135,8 +135,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert first < last
     end
 
-    test "output stays bounded as the run grows", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "output stays bounded as the run grows", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       llm_request(run, 1, ["a"])
 
       # Alternate tools so nothing collapses, forcing the elision path.
@@ -159,13 +159,13 @@ defmodule Norns.Runs.TraceSummaryTest do
     end
 
     test "encoded size stays bounded regardless of run length",
-         %{tenant: tenant, agent: agent} do
+         %{account: account, subagent: subagent} do
       # The whole point of the summary. A 200-step run holds megabytes of
       # events; if the summary grew with it, it would be useless on exactly
       # the runs worth summarizing.
       sizes =
         for steps <- [5, 200] do
-          run = new_run(tenant, agent)
+          run = new_run(account, subagent)
 
           for step <- 1..steps do
             llm_request(run, step, ["search_docs", "escalate"])
@@ -186,8 +186,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert large < small * 5
     end
 
-    test "a differing result class breaks a collapse group", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "a differing result class breaks a collapse group", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       tool_pair(run, 1, "fetch", %{}, "ok")
       tool_pair(run, 2, "fetch", %{}, "boom", true)
       tool_pair(run, 3, "fetch", %{}, "ok")
@@ -199,16 +199,16 @@ defmodule Norns.Runs.TraceSummaryTest do
   end
 
   describe "signals" do
-    test "detects a loop", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a loop", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       for step <- 1..8, do: tool_pair(run, step, "search_docs", %{"q" => "x"}, "0 results")
 
       assert %{severity: "high"} = sig = signal(summary(run.id), "loop")
       assert sig.detail =~ "8 consecutive calls to search_docs"
     end
 
-    test "detects a consistently failing tool", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a consistently failing tool", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       for step <- 1..3, do: tool_pair(run, step, "escalate", %{}, "connection refused", true)
 
       assert sig = signal(summary(run.id), "tool_failing")
@@ -216,8 +216,8 @@ defmodule Norns.Runs.TraceSummaryTest do
     end
 
     test "a tool that sometimes succeeds is not flagged as failing",
-         %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+         %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       tool_pair(run, 1, "flaky", %{}, "boom", true)
       tool_pair(run, 2, "flaky", %{}, "boom", true)
       tool_pair(run, 3, "flaky", %{}, "worked")
@@ -225,8 +225,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       refute signal(summary(run.id), "tool_failing")
     end
 
-    test "detects a tool no worker offered", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a tool no worker offered", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       llm_request(run, 1, ["search_docs", "escalate"])
       tool_pair(run, 1, "send_email", %{}, "ok")
 
@@ -235,17 +235,17 @@ defmodule Norns.Runs.TraceSummaryTest do
     end
 
     test "stays silent about unknown tools when none were recorded",
-         %{tenant: tenant, agent: agent} do
+         %{account: account, subagent: subagent} do
       # Runs predating the `tools` field must not produce false positives.
-      run = new_run(tenant, agent)
+      run = new_run(account, subagent)
       llm_request(run, 1, [])
       tool_pair(run, 1, "send_email", %{}, "ok")
 
       refute signal(summary(run.id), "unknown_tool")
     end
 
-    test "detects tools offered but never used", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects tools offered but never used", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       llm_request(run, 1, ["search_docs", "escalate"])
       append(run, Events.run_completed(%{"output" => "I cannot help"}))
       {:ok, run} = Runs.update_run(run, %{status: "completed"})
@@ -254,8 +254,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert sig.detail =~ "2 tools were available"
     end
 
-    test "detects hitting the step ceiling", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects hitting the step ceiling", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       for step <- 1..10, do: llm_request(run, step, ["a"])
 
       append(
@@ -275,8 +275,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert s.reason == "max_steps_exceeded"
     end
 
-    test "detects a call that never returned", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a call that never returned", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
 
       append(
         run,
@@ -296,8 +296,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert entry.result =~ "did not return"
     end
 
-    test "detects a retry storm", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a retry storm", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
 
       for attempt <- 1..3 do
         append(
@@ -318,8 +318,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       assert sig.detail =~ "3 retries at step 2"
     end
 
-    test "detects a run parked on a question", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "detects a run parked on a question", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
 
       append(
         run,
@@ -339,8 +339,8 @@ defmodule Norns.Runs.TraceSummaryTest do
   end
 
   describe "excluded content" do
-    test "does not leak message arrays or system prompts", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "does not leak message arrays or system prompts", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
 
       append(
         run,
@@ -360,8 +360,8 @@ defmodule Norns.Runs.TraceSummaryTest do
       refute encoded =~ "SECRET_SYSTEM_PROMPT"
     end
 
-    test "truncates long tool results", %{tenant: tenant, agent: agent} do
-      run = new_run(tenant, agent)
+    test "truncates long tool results", %{account: account, subagent: subagent} do
+      run = new_run(account, subagent)
       tool_pair(run, 1, "read_file", %{}, String.duplicate("x", 5_000))
 
       [entry] = summary(run.id).timeline

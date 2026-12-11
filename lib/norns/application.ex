@@ -13,8 +13,8 @@ defmodule Norns.Application do
       Norns.Repo,
       {Oban, Application.fetch_env!(:norns, Oban)},
       {Phoenix.PubSub, name: Norns.PubSub},
-      {Registry, keys: :unique, name: Norns.AgentRegistry},
-      {DynamicSupervisor, name: Norns.AgentSupervisor, strategy: :one_for_one},
+      {Registry, keys: :unique, name: Norns.SubagentRegistry},
+      {DynamicSupervisor, name: Norns.SubagentSupervisor, strategy: :one_for_one},
       Norns.Workers.WorkerRegistry,
       Norns.Workers.TaskQueue,
       {Task.Supervisor, name: Norns.TaskSupervisor},
@@ -27,11 +27,11 @@ defmodule Norns.Application do
 
     case result do
       {:ok, _pid} ->
-        maybe_create_default_tenant()
+        maybe_create_default_account()
         # Declarations before resumption: a resumed run's first task should
         # find the sleeping worker that serves it and wake it.
         Norns.Workers.ServerlessWorkers.load_all()
-        Norns.Workers.ResumeAgents.resume_orphans()
+        Norns.Workers.ResumeSubagents.resume_orphans()
         result
 
       other ->
@@ -39,19 +39,20 @@ defmodule Norns.Application do
     end
   end
 
-  defp maybe_create_default_tenant do
-    case System.get_env("NORNS_DEFAULT_TENANT_KEY") do
+  defp maybe_create_default_account do
+    # NORNS_DEFAULT_TENANT_KEY is the name from before accounts.
+    case System.get_env("NORNS_DEFAULT_ACCOUNT_KEY") || System.get_env("NORNS_DEFAULT_TENANT_KEY") do
       nil ->
         :ok
 
       key when is_binary(key) and key != "" ->
-        case Norns.Tenants.get_tenant_by_slug("default") do
-          %Norns.Tenants.Tenant{} ->
+        case Norns.Accounts.get_account_by_slug("default") do
+          %Norns.Accounts.Account{} ->
             :ok
 
           nil ->
-            {:ok, tenant} = Norns.Tenants.create_tenant(%{name: "Default", slug: "default"})
-            {:ok, _key} = Norns.Tenants.create_admin_key(tenant.id, "norns", token: key)
+            {:ok, account} = Norns.Accounts.create_account(%{name: "Default", slug: "default"})
+            {:ok, _key} = Norns.Accounts.create_admin_key(account.id, "norns", token: key)
         end
     end
   end
@@ -64,7 +65,7 @@ defmodule Norns.Application do
   # and Norns.Workers.TaskQueue both keep their state in plain GenServer
   # process state, keyed with no node identity at all. Two connected nodes
   # each run their own, independent copies: a worker registered on one is
-  # invisible to dispatch on the other, and GET /api/v1/workers only ever
+  # invisible to dispatch on the other, and GET /api/v2/workers only ever
   # answers for the node that served the request. Multi-node is planned;
   # the port is to libcluster + Horde (nornscode/norns#17;
   # docs/roadmap.md "Multi-node / Horde clustering"; docs/decision-log.md
@@ -84,7 +85,7 @@ defmodule Norns.Application do
         connected nodes (#{inspect(peers)}), which means two independent, \
         unsynchronised copies of worker dispatch and the task queue are \
         now running. Workers registered on one node are invisible to the \
-        other, and GET /api/v1/workers only reports the node that served \
+        other, and GET /api/v2/workers only reports the node that served \
         the request. Multi-node support is planned (nornscode/norns#17; \
         docs/roadmap.md "Multi-node / Horde clustering"). Run one node \
         until it lands.

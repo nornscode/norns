@@ -1,9 +1,9 @@
 defmodule NornsWeb.CostsLive do
   @moduledoc """
-  What the tenant's agents cost: per-agent spend with sub-agent rollup and a
-  daily trend at `/costs`, and one agent's breakdown at `/costs/:agent_id`.
+  What the account's subagents cost: per-subagent spend with sub-agent rollup and a
+  daily trend at `/costs`, and one subagent's breakdown at `/costs/:subagent_id`.
 
-  The window and realm live in the query string (`?days=30&realm_id=…`).
+  The window and subagent live in the query string (`?days=30&subagent_id=…`).
   Dollars come from `Norns.Costs`, priced from the tables in
   `Norns.Runs.Cost`.
   """
@@ -18,68 +18,68 @@ defmodule NornsWeb.CostsLive do
   def mount(_params, session, socket) do
     socket = assign(socket, page_title: "Costs")
 
-    case load_tenant(session) do
-      {:ok, tenant} ->
+    case load_account(session) do
+      {:ok, account} ->
         {:ok,
          assign(socket,
-           tenant: tenant,
-           current_tenant: tenant,
-           realms: Norns.Realms.list_realms(tenant.id),
+           account: account,
+           current_account: account,
+           agents: Norns.Agents.list_agents(account.id),
            windows: @windows,
            days: 30,
-           realm_id: nil,
            agent_id: nil,
+           subagent_id: nil,
            report: nil
          )}
 
       :error ->
-        {:ok, assign(socket, tenant: nil, current_tenant: nil)}
+        {:ok, assign(socket, account: nil, current_account: nil)}
     end
   end
 
   @impl true
-  def handle_params(_params, _uri, %{assigns: %{tenant: nil}} = socket), do: {:noreply, socket}
+  def handle_params(_params, _uri, %{assigns: %{account: nil}} = socket), do: {:noreply, socket}
 
   def handle_params(params, _uri, socket) do
     days = parse_days(params["days"])
-    realm_id = parse_realm(params["realm_id"], socket.assigns.realms)
-    agent_id = parse_id(params["agent_id"])
-    opts = [days: days, realm_id: realm_id]
-    tenant_id = socket.assigns.tenant.id
+    agent_id = parse_agent(params["agent_id"], socket.assigns.agents)
+    subagent_id = parse_id(params["subagent_id"])
+    opts = [days: days, agent_id: agent_id]
+    account_id = socket.assigns.account.id
 
     report =
-      if agent_id,
-        do: Costs.agent_detail(tenant_id, agent_id, opts),
-        else: Costs.overview(tenant_id, opts)
+      if subagent_id,
+        do: Costs.subagent_detail(account_id, subagent_id, opts),
+        else: Costs.overview(account_id, opts)
 
-    title = if agent_id, do: "Costs · #{report.name || "agent #{agent_id}"}", else: "Costs"
+    title = if subagent_id, do: "Costs · #{report.name || "subagent #{subagent_id}"}", else: "Costs"
 
     {:noreply,
-     assign(socket, days: days, realm_id: realm_id, agent_id: agent_id, report: report, page_title: title)}
+     assign(socket, days: days, agent_id: agent_id, subagent_id: subagent_id, report: report, page_title: title)}
   end
 
   @impl true
   def handle_event("filter", params, socket) do
     query =
-      %{"days" => params["days"], "realm_id" => params["realm_id"]}
+      %{"days" => params["days"], "agent_id" => params["agent_id"]}
       |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
 
-    {:noreply, push_patch(socket, to: costs_path(socket.assigns.agent_id, query))}
+    {:noreply, push_patch(socket, to: costs_path(socket.assigns.subagent_id, query))}
   end
 
   @impl true
   def render(assigns) do
     ~H"""
-    <%= if @tenant == nil do %>
+    <%= if @account == nil do %>
       <div class="mt-20 text-center text-gray-500">
         <p>Not authenticated. Sign in to view costs.</p>
       </div>
     <% else %>
       <div class="flex items-center justify-between mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">
-          <%= if @agent_id do %>
-            <.link patch={costs_path(nil, filters(@days, @realm_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</.link>
-            <span class="text-gray-400">/</span> <%= @report.name || "agent #{@agent_id}" %>
+          <%= if @subagent_id do %>
+            <.link patch={costs_path(nil, filters(@days, @agent_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</.link>
+            <span class="text-gray-400">/</span> <%= @report.name || "subagent #{@subagent_id}" %>
           <% else %>
             Costs
           <% end %>
@@ -88,17 +88,17 @@ defmodule NornsWeb.CostsLive do
           <select name="days" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
             <option :for={d <- @windows} value={d} selected={d == @days}>last <%= d %> days</option>
           </select>
-          <select :if={length(@realms) > 1} name="realm_id" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
-            <option value="">all realms</option>
-            <option :for={r <- @realms} value={r.id} selected={r.id == @realm_id}><%= r.name %></option>
+          <select :if={length(@agents) > 1} name="agent_id" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
+            <option value="">all agents</option>
+            <option :for={r <- @agents} value={r.id} selected={r.id == @agent_id}><%= r.name %></option>
           </select>
         </form>
       </div>
 
-      <%= if @agent_id do %>
-        <.agent_detail report={@report} days={@days} realm_id={@realm_id} />
+      <%= if @subagent_id do %>
+        <.subagent_detail report={@report} days={@days} agent_id={@agent_id} />
       <% else %>
-        <.overview report={@report} days={@days} realm_id={@realm_id} />
+        <.overview report={@report} days={@days} agent_id={@agent_id} />
       <% end %>
 
       <p class="mt-8 text-xs text-gray-500">
@@ -120,14 +120,14 @@ defmodule NornsWeb.CostsLive do
     <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Daily spend</h2>
     <.bars id="costs-trend" days={Enum.map(@report.days, fn {d, c} -> {d, [{c, "spend"}]} end)} />
 
-    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mt-8 mb-2">By agent</h2>
-    <%= if @report.agents == [] do %>
+    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mt-8 mb-2">By subagent</h2>
+    <%= if @report.subagents == [] do %>
       <p class="text-xs text-gray-500">No LLM calls in this window.</p>
     <% else %>
       <table class="w-full text-sm">
         <thead class="text-xs text-gray-500 text-left">
           <tr>
-            <th class="py-1 font-normal">Agent</th>
+            <th class="py-1 font-normal">Subagent</th>
             <th class="py-1 font-normal text-right">Own</th>
             <th class="py-1 font-normal text-right">With sub-agents</th>
             <th class="py-1 font-normal text-right">Calls</th>
@@ -137,8 +137,8 @@ defmodule NornsWeb.CostsLive do
           </tr>
         </thead>
         <tbody>
-          <tr :for={a <- @report.agents} id={"agent-cost-#{a.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-            <td class="py-1.5"><.link patch={costs_path(a.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></.link></td>
+          <tr :for={a <- @report.subagents} id={"subagent-cost-#{a.subagent_id}"} class="border-t border-gray-200 dark:border-gray-800">
+            <td class="py-1.5"><.link patch={costs_path(a.subagent_id, filters(@days, @agent_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></.link></td>
             <td class="py-1.5 text-right tabular-nums"><%= usd(a.own) %></td>
             <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(a.rollup) %></td>
             <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.calls) %></td>
@@ -152,7 +152,7 @@ defmodule NornsWeb.CostsLive do
     """
   end
 
-  defp agent_detail(assigns) do
+  defp subagent_detail(assigns) do
     ~H"""
     <div class="grid grid-cols-4 gap-4 mb-6">
       <.tile label="Own" value={usd(@report.own)} />
@@ -211,8 +211,8 @@ defmodule NornsWeb.CostsLive do
           <p class="text-xs text-gray-500">None in this window.</p>
         <% else %>
           <table class="w-full text-sm">
-            <tr :for={s <- @report.subagents} id={"subagent-cost-#{s.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
-              <td class="py-1.5"><.link patch={costs_path(s.agent_id, filters(@days, @realm_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></.link></td>
+            <tr :for={s <- @report.subagents} id={"subagent-cost-#{s.subagent_id}"} class="border-t border-gray-200 dark:border-gray-800">
+              <td class="py-1.5"><.link patch={costs_path(s.subagent_id, filters(@days, @agent_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></.link></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(s.tokens.calls) %> calls</td>
               <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(s.cost) %></td>
             </tr>
@@ -314,14 +314,14 @@ defmodule NornsWeb.CostsLive do
   defp pct(_part, 0), do: "–"
   defp pct(part, whole), do: "#{round(part / whole * 100)}%"
 
-  defp filters(days, realm_id) do
-    [{"days", days}, {"realm_id", realm_id}] |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+  defp filters(days, agent_id) do
+    [{"days", days}, {"agent_id", agent_id}] |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 
   defp costs_path(nil, []), do: "/costs"
   defp costs_path(nil, query), do: "/costs?" <> URI.encode_query(query)
-  defp costs_path(agent_id, []), do: "/costs/#{agent_id}"
-  defp costs_path(agent_id, query), do: "/costs/#{agent_id}?" <> URI.encode_query(query)
+  defp costs_path(subagent_id, []), do: "/costs/#{subagent_id}"
+  defp costs_path(subagent_id, query), do: "/costs/#{subagent_id}?" <> URI.encode_query(query)
 
   defp parse_days(value) do
     case Integer.parse(to_string(value)) do
@@ -330,9 +330,9 @@ defmodule NornsWeb.CostsLive do
     end
   end
 
-  defp parse_realm(value, realms) do
+  defp parse_agent(value, agents) do
     with id when is_integer(id) <- parse_id(value),
-         true <- Enum.any?(realms, &(&1.id == id)) do
+         true <- Enum.any?(agents, &(&1.id == id)) do
       id
     else
       _ -> nil
@@ -348,11 +348,11 @@ defmodule NornsWeb.CostsLive do
     end
   end
 
-  defp load_tenant(%{"tenant_id" => tenant_id}) do
-    {:ok, Norns.Tenants.get_tenant!(tenant_id)}
+  defp load_account(%{"account_id" => account_id}) do
+    {:ok, Norns.Accounts.get_account!(account_id)}
   rescue
     _ -> :error
   end
 
-  defp load_tenant(_), do: :error
+  defp load_account(_), do: :error
 end
