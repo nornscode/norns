@@ -43,7 +43,7 @@ jobs:
           (mix phx.server > server-after.log 2>&1 &) && for i in $(seq 90); do curl -sf -o /dev/null localhost:4001/ && break; sleep 2; done
           node .github/screenshot/shoot.js after
       - if: always()
-        run: tail -30 server-*.log
+        run: tail -30 server-*.log || true
       - run: |
           mkdir -p screenshots && cp shots/*.png screenshots/
           git config user.name "github-actions[bot]"
