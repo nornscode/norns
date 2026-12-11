@@ -1,0 +1,41 @@
+name: Screenshot
+# Boots the app in dev with sample data and screenshots archiving.
+# Runs only on this branch; removed before merge.
+on:
+  push:
+    branches: [claude/project-thread-5r0sq5]
+    paths: [.github/screenshot/**, .github/workflows/screenshot.yml]
+permissions:
+  contents: write
+jobs:
+  shoot:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: norns, POSTGRES_PASSWORD: norns, POSTGRES_DB: norns_dev }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U norns" --health-interval 5s --health-retries 10
+    env:
+      MIX_ENV: dev
+      DATABASE_URL: ecto://norns:norns@localhost/norns_dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with: { otp-version: "27", elixir-version: "1.18" }
+      - run: mix deps.get && mix compile
+      - run: mix ecto.migrate
+      - run: mix assets.setup && mix assets.build
+      - run: (mix phx.server > server.log 2>&1 &) && for i in $(seq 60); do curl -sf -o /dev/null localhost:4001/ && break; sleep 2; done
+      - run: mix run .github/screenshot/seed.exs
+      - run: mkdir -p shots && npm i playwright@1 && npx playwright install --with-deps chromium && node .github/screenshot/shoot.js
+      - if: always()
+        run: tail -50 server.log
+      - run: |
+          mkdir -p screenshots && cp shots/*.png screenshots/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots && git commit -m "Screenshot of rename" && git push
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots/ }
