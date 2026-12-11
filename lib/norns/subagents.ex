@@ -119,13 +119,19 @@ defmodule Norns.Subagents do
   `{:error, :agent_archived}` while its agent is archived.
   """
   def restore(account_id, subagent_id) do
-    with {:ok, %Subagent{archived_at: %DateTime{}} = subagent} <- fetch_subagent(account_id, subagent_id),
-         false <- agent_archived?(subagent.agent_id) || {:error, :agent_archived},
-         false <- name_live?(account_id, subagent.name) || {:error, :name_taken} do
-      subagent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
-    else
-      {:ok, %Subagent{} = live} -> {:ok, live}
-      {:error, _} = error -> error
+    case fetch_subagent(account_id, subagent_id) do
+      {:ok, %Subagent{archived_at: nil} = live} ->
+        {:ok, live}
+
+      {:ok, subagent} ->
+        cond do
+          agent_archived?(subagent.agent_id) -> {:error, :agent_archived}
+          name_live?(account_id, subagent.name) -> {:error, :name_taken}
+          true -> subagent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
+        end
+
+      error ->
+        error
     end
   end
 
