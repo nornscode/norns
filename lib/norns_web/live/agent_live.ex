@@ -63,12 +63,12 @@ defmodule NornsWeb.AgentLive do
       <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-1.5 rounded mb-4 text-xs"><%= @notice %></div>
     <% end %>
 
-    <%= if @graph.nodes == [] and @agent.archived_at do %>
+    <%= cond do %>
+    <% @graph.nodes == [] and @agent.archived_at -> %>
       <p class="text-sm text-gray-500">Archived, with its subagents. Restore it to bring them back.</p>
-    <% end %>
-    <%= if @graph.nodes == [] and !@agent.archived_at do %>
+    <% @graph.nodes == [] -> %>
       <p class="text-sm text-gray-500">No subagents yet. Push a definition with <code>PUT /api/v2/agents/{@agent.slug}</code>.</p>
-    <% else %>
+    <% true -> %>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-3">
         <.subagent_graph graph={@graph} id="agent-graph" activity={@activity} live_edges={@live_edges} />
       </div>

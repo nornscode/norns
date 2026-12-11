@@ -82,6 +82,7 @@ defmodule NornsWeb.AgentsLiveTest do
 
     {:ok, view, _html} = live(conn, "/agents/old-fulla")
     assert has_element?(view, "#archived-subagents", "old-door")
+    refute has_element?(view, "#agent-graph")
 
     view |> element("#restore-agent") |> render_click()
     refute has_element?(view, "#archived-badge")
