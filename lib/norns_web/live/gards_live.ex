@@ -40,7 +40,7 @@ defmodule NornsWeb.GardsLive do
         }
       end)
 
-    agent_names = account.id |> Norns.Agents.list_agents() |> Map.new(&{&1.id, &1.slug})
+    agent_names = account.id |> Norns.Agents.list_all_agents() |> Map.new(&{&1.id, &1.slug})
 
     assign(socket, gards: gards, agent_names: agent_names)
   end

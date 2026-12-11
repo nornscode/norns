@@ -22,6 +22,18 @@ tenants' legacy `api_keys` map, the unused `memories` table and
 types and the `model_config` `subagents` policy key did not change: they
 are what models and stored runs already say.
 
+### Archiving stale agents (decided 2026-12-11)
+
+Deleting an agent that ever held a subagent archives it instead, with all its
+subagents, because its runs are the log. Archived agents and subagents leave
+lists and counts; runs, costs and definition versions stay. An archived
+subagent's name is free for other agents (so a fork like pls can take over
+Fulla's names), and pushing an archived agent's definition brings it back.
+The dashboard has an Archive button on the agents list and on each subagent.
+Archived ones stay viewable ("show archived" on the agents list, an
+"Archived subagents" list on each agent page) and have a Restore button;
+restoring an agent brings back the subagents archived with it.
+
 ### The pause that didn't take (recorded 2026-11-16)
 
 The pause below never really happened. The month after it brought 22

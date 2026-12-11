@@ -43,4 +43,49 @@ defmodule NornsWeb.AgentsLiveTest do
     assert Accounts.list_api_keys(account.id) == []
     refute render(view) =~ key.token
   end
+
+  test "archive takes an agent and its subagents off the home page", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "Old Fulla", slug: "old-fulla"})
+    sub = create_subagent(account, %{name: "old-door", agent_id: agent.id})
+
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, ~s(a[href="/agents/old-fulla"]))
+
+    view |> element(~s(button[phx-click=delete_agent][phx-value-id="#{agent.id}"])) |> render_click()
+
+    refute has_element?(view, ~s(a[href="/agents/old-fulla"]))
+    assert Agents.get_agent(account.id, agent.id).archived_at
+    assert Norns.Subagents.get_subagent!(sub.id).archived_at
+  end
+
+  test "archived agents show on request and can be restored", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "Old Fulla", slug: "old-fulla"})
+    sub = create_subagent(account, %{name: "old-door", agent_id: agent.id})
+    {:ok, :archived} = Agents.delete_agent(account.id, agent.id)
+
+    {:ok, view, _html} = live(conn, "/")
+    refute has_element?(view, "#archived-agents")
+
+    view |> element("#toggle-archived") |> render_click()
+    assert has_element?(view, "#archived-agents", "Old Fulla")
+
+    view |> element(~s(button[phx-click=restore_agent][phx-value-id="#{agent.id}"])) |> render_click()
+    assert Agents.get_agent(account.id, agent.id).archived_at == nil
+    assert Norns.Subagents.get_subagent!(sub.id).archived_at == nil
+    assert has_element?(view, ~s(button[phx-click=delete_agent][phx-value-id="#{agent.id}"]))
+  end
+
+  test "an archived agent's page lists its subagents and restores it", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "Old Fulla", slug: "old-fulla"})
+    create_subagent(account, %{name: "old-door", agent_id: agent.id})
+    {:ok, :archived} = Agents.delete_agent(account.id, agent.id)
+
+    {:ok, view, _html} = live(conn, "/agents/old-fulla")
+    assert has_element?(view, "#archived-subagents", "old-door")
+    refute has_element?(view, "#agent-graph")
+
+    view |> element("#restore-agent") |> render_click()
+    refute has_element?(view, "#archived-badge")
+    refute has_element?(view, "#archived-subagents")
+  end
 end

@@ -19,15 +19,25 @@ defmodule Norns.Agents do
 
   def default_slug, do: @default_slug
 
+  @doc "The account's live (unarchived) agents."
   def list_agents(account_id) do
-    Repo.all(from r in Agent, where: r.account_id == ^account_id, order_by: [asc: r.id])
+    Repo.all(from r in Agent, where: r.account_id == ^account_id and is_nil(r.archived_at), order_by: [asc: r.id])
   end
 
-  @doc "The agents of `account_id` that `scope` may see."
+  @doc "The live agents of `account_id` that `scope` may see."
   def list_agents(account_id, :all), do: list_agents(account_id)
 
   def list_agents(account_id, ids) when is_list(ids) do
-    Repo.all(from r in Agent, where: r.account_id == ^account_id and r.id in ^ids, order_by: [asc: r.id])
+    Repo.all(
+      from r in Agent,
+        where: r.account_id == ^account_id and r.id in ^ids and is_nil(r.archived_at),
+        order_by: [asc: r.id]
+    )
+  end
+
+  @doc "Every agent of the account, archived ones too: for naming ids in old records."
+  def list_all_agents(account_id) do
+    Repo.all(from r in Agent, where: r.account_id == ^account_id, order_by: [asc: r.id])
   end
 
   def get_agent(account_id, id) do
@@ -77,10 +87,13 @@ defmodule Norns.Agents do
   end
 
   @doc """
-  Delete an empty agent. The default agent stays, and so does any agent
-  that still holds a subagent, archived or not: its runs are the log.
+  Delete an agent. One that never held a subagent is deleted outright;
+  one that did is archived instead (`archive_agent/3`), because its runs
+  are the log. The default agent stays.
+
+  Returns `{:ok, :deleted}`, `{:ok, :archived}` or `{:error, reason}`.
   """
-  def delete_agent(account_id, ref) do
+  def delete_agent(account_id, ref, opts \\ []) do
     case resolve(account_id, ref) do
       nil ->
         {:error, :not_found}
@@ -90,11 +103,98 @@ defmodule Norns.Agents do
 
       agent ->
         if Repo.exists?(from a in Norns.Subagents.Subagent, where: a.agent_id == ^agent.id) do
-          {:error, :not_empty}
+          with :ok <- archive_agent(account_id, agent, opts), do: {:ok, :archived}
         else
-          Repo.delete(agent)
+          with {:ok, _} <- Repo.delete(agent), do: {:ok, :deleted}
         end
     end
+  end
+
+  @doc """
+  Archive an agent and every live subagent in it. It drops out of lists
+  and counts; its runs, costs and definition versions stay. Refused with
+  `{:error, :active_run}` while one of its subagents has a run under way,
+  unless `force: true`. Pushing a definition to it brings it back.
+  """
+  def archive_agent(account_id, agent_or_ref, opts \\ [])
+
+  def archive_agent(_account_id, %Agent{slug: @default_slug}, _opts),
+    do: {:error, :default_agent}
+
+  def archive_agent(account_id, %Agent{} = agent, opts) do
+    force = Keyword.get(opts, :force, false)
+
+    subagent_ids =
+      Repo.all(
+        from a in Norns.Subagents.Subagent,
+          where: a.account_id == ^account_id and a.agent_id == ^agent.id and is_nil(a.archived_at),
+          select: a.id
+      )
+
+    active? =
+      Repo.exists?(
+        from r in Norns.Runs.Run,
+          where: r.subagent_id in ^subagent_ids and r.status in ["pending", "running", "waiting"]
+      )
+
+    if active? and not force do
+      {:error, :active_run}
+    else
+      # The agent is stamped first, so every subagent archived with it is
+      # stamped at or after it: that is how restore_agent/2 finds them.
+      from(r in Agent, where: r.id == ^agent.id and r.account_id == ^account_id)
+      |> Repo.update_all(set: [archived_at: DateTime.utc_now()])
+
+      Enum.each(subagent_ids, &Norns.Subagents.archive(account_id, &1, force: true))
+
+      :ok
+    end
+  end
+
+  def archive_agent(account_id, ref, opts) do
+    case resolve(account_id, ref) do
+      nil -> {:error, :not_found}
+      agent -> archive_agent(account_id, agent, opts)
+    end
+  end
+
+  @doc "Bring an archived agent back, on its own (a definition push revives the subagents it declares)."
+  def unarchive_agent(%Agent{archived_at: nil} = agent), do: {:ok, agent}
+
+  def unarchive_agent(%Agent{} = agent) do
+    agent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
+  end
+
+  @doc """
+  Restore an archived agent and the subagents that were archived with it
+  (those archived since the agent was). A subagent whose name a live one
+  has taken since stays archived; its name is in `skipped`.
+
+  Returns `{:ok, %{agent: agent, restored: names, skipped: names}}`.
+  """
+  def restore_agent(account_id, ref) do
+    case resolve(account_id, ref) do
+      nil ->
+        {:error, :not_found}
+
+      %Agent{archived_at: nil} = agent ->
+        {:ok, %{agent: agent, restored: [], skipped: []}}
+
+      %Agent{archived_at: at} = agent ->
+        {:ok, agent} = unarchive_agent(agent)
+
+        {restored, skipped} =
+          Norns.Subagents.list_archived(account_id, agent.id)
+          |> Enum.filter(&(DateTime.compare(&1.archived_at, at) != :lt))
+          |> Enum.split_with(&match?({:ok, _}, Norns.Subagents.restore(account_id, &1.id)))
+
+        {:ok, %{agent: agent, restored: Enum.map(restored, & &1.name), skipped: Enum.map(skipped, & &1.name)}}
+    end
+  end
+
+  @doc "The account's archived agents, latest first."
+  def list_archived_agents(account_id) do
+    Repo.all(from r in Agent, where: r.account_id == ^account_id and not is_nil(r.archived_at), order_by: [desc: r.archived_at])
   end
 
   @doc "Live (unarchived) subagent count per agent id."

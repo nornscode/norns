@@ -63,6 +63,7 @@ defmodule NornsWeb.Router do
 
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message
+      post "/restore", SubagentController, :restore
       get "/status", SubagentController, :status
       get "/runs", SubagentController, :runs
       get "/conversations", ConversationController, :index
@@ -117,6 +118,7 @@ defmodule NornsWeb.Router do
 
     post "/agents", AgentController, :create
     delete "/agents/:agent", AgentController, :delete
+    post "/agents/:agent/restore", AgentController, :restore
 
     # Every key of the account: api keys (all agents or some) and worker keys
     # (one gard). Listed and revoked by name.

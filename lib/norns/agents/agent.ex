@@ -19,6 +19,7 @@ defmodule Norns.Agents.Agent do
   schema "agents" do
     field :name, :string
     field :slug, :string
+    field :archived_at, :utc_datetime_usec
 
     belongs_to :account, Norns.Accounts.Account
 
