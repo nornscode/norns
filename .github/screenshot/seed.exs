@@ -7,3 +7,4 @@ for name <- ["fulla", "fulla-social", "pls", "pls-social"] do
 end
 File.mkdir_p!("shots")
 File.write!("shots/ids.json", Jason.encode!(%{}))
+# rename

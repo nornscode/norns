@@ -98,11 +98,12 @@ defmodule Norns.Agents do
       nil ->
         {:error, :not_found}
 
-      %Agent{slug: @default_slug} when is_map_key(attrs, "slug") and map_get(attrs, "slug") != @default_slug ->
-        {:error, :default_agent}
-
       agent ->
-        agent |> Agent.changeset(attrs) |> Repo.update()
+        if agent.slug == @default_slug and Map.get(attrs, "slug", @default_slug) != @default_slug do
+          {:error, :default_agent}
+        else
+          agent |> Agent.changeset(attrs) |> Repo.update()
+        end
     end
   end
 
