@@ -117,6 +117,7 @@ defmodule NornsWeb.Router do
     pipe_through [:api, :api_admin]
 
     post "/agents", AgentController, :create
+    patch "/agents/:agent", AgentController, :update
     delete "/agents/:agent", AgentController, :delete
     post "/agents/:agent/restore", AgentController, :restore
 

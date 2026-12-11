@@ -1019,6 +1019,28 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           description: Validation error, nothing written
+    patch:
+      operationId: updateAgent
+      summary: Rename an agent, its name and/or slug (key over all agents only)
+      description: >-
+        Keys, workers, gards and runs refer to the agent by id and follow it.
+        Definition pushes must use the new slug. The default agent keeps its slug.
+      tags: [Agents]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                slug: { type: string }
+      responses:
+        "200":
+          description: The renamed agent
+        "409":
+          description: The default agent's slug
+        "422":
+          description: Validation error (e.g. slug taken)
     delete:
       operationId: deleteAgent
       summary: Delete or archive an agent (key over all agents only)

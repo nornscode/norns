@@ -149,4 +149,17 @@ defmodule NornsWeb.AgentDefinitionTest do
     assert %{"data" => %{"name" => "fulla"}} = conn |> post("/api/v2/subagents/#{fulla.id}/restore") |> json_response(200)
     assert Subagents.get_subagent!(fulla.id).archived_at == nil
   end
+
+  test "PATCH renames an agent, and pushes follow the new slug", %{conn: conn, account: account} do
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla")]})
+    agent = Agents.get_agent_by_slug(account.id, "fulla")
+
+    assert %{"data" => %{"slug" => "pls", "name" => "pls"}} =
+             conn |> patch("/api/v2/agents/fulla", %{"name" => "pls", "slug" => "pls"}) |> json_response(200)
+
+    %{"data" => data} = put_def(conn, "pls", %{"subagents" => [sub("pls")]})
+    assert data["agent"]["id"] == agent.id
+    assert data["subagents"] |> Enum.map(& &1["name"]) == ["pls"]
+    assert Subagents.get_subagent_by_name(account.id, "fulla") == nil
+  end
 end
