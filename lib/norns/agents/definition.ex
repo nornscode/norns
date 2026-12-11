@@ -212,8 +212,15 @@ defmodule Norns.Agents.Definition do
   defp apply_subagents(account_id, agent, definition, number) do
     names = Enum.map(definition["subagents"], & &1["name"])
 
+    # A live subagent anywhere in the account holds its name; an archived one
+    # holds it only in its own agent, where the push brings it back. Live
+    # rows sort last so they win, then the latest archived.
     existing =
-      Repo.all(from a in Subagent, where: a.account_id == ^account_id and a.name in ^names)
+      Repo.all(
+        from a in Subagent,
+          where: a.account_id == ^account_id and a.name in ^names and (is_nil(a.archived_at) or a.agent_id == ^agent.id),
+          order_by: [asc_nulls_last: a.archived_at]
+      )
       |> Map.new(&{&1.name, &1})
 
     elsewhere = for {name, %Subagent{agent_id: r}} <- existing, r != agent.id, do: name

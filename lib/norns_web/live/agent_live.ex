@@ -48,6 +48,10 @@ defmodule NornsWeb.AgentLive do
     <div class="flex items-baseline gap-3 mb-1">
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
+      <%= if @agent.archived_at do %>
+        <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded"
+          title="Pushing its definition again brings it back">archived</span>
+      <% end %>
     </div>
     <p class="text-xs text-gray-500 mb-6">
       <%= @entry_points %> entry <%= if @entry_points == 1, do: "point", else: "points" %>

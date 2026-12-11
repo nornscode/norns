@@ -17,7 +17,7 @@ defmodule NornsWeb.AgentsLive do
       {:ok, account} ->
         {:ok,
          socket
-         |> assign(account: account, current_account: account, agent_error: nil)
+         |> assign(account: account, current_account: account, agent_error: nil, force_id: nil)
          |> load()}
 
       :error ->
@@ -36,11 +36,13 @@ defmodule NornsWeb.AgentsLive do
     end
   end
 
-  def handle_event("delete_agent", %{"id" => id}, socket) do
-    case Agents.delete_agent(socket.assigns.account.id, id) do
-      {:ok, _} -> {:noreply, socket |> assign(agent_error: nil) |> load()}
-      {:error, :not_empty} -> {:noreply, assign(socket, agent_error: "That agent still has subagents.")}
-      {:error, :default_agent} -> {:noreply, assign(socket, agent_error: "The default agent stays.")}
+  # Deletes an agent that never held a subagent; archives one that did,
+  # with its subagents. Runs stay either way.
+  def handle_event("delete_agent", %{"id" => id} = params, socket) do
+    case Agents.delete_agent(socket.assigns.account.id, id, force: params["force"] == "true") do
+      {:ok, _} -> {:noreply, socket |> assign(agent_error: nil, force_id: nil) |> load()}
+      {:error, :active_run} -> {:noreply, assign(socket, agent_error: "A subagent there has a run under way.", force_id: id)}
+      {:error, :default_agent} -> {:noreply, assign(socket, agent_error: "The default agent stays.", force_id: nil)}
       {:error, :not_found} -> {:noreply, load(socket)}
     end
   end
@@ -81,6 +83,9 @@ defmodule NornsWeb.AgentsLive do
       <%= if @agent_error do %>
         <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mb-3 text-xs">
           <%= @agent_error %>
+          <%= if @force_id do %>
+            <button phx-click="delete_agent" phx-value-id={@force_id} phx-value-force="true" class="ml-2 underline">Archive anyway</button>
+          <% end %>
         </div>
       <% end %>
 
@@ -93,9 +98,10 @@ defmodule NornsWeb.AgentsLive do
             <%= if doors = @doors[agent.id] do %>
               <span class="text-xs text-gray-500 truncate">entry: <%= Enum.join(doors, ", ") %></span>
             <% end %>
-            <%= if agent.slug != "default" and Map.get(@counts, agent.id, 0) == 0 do %>
+            <%= if agent.slug != "default" do %>
               <button phx-click="delete_agent" phx-value-id={agent.id}
-                class="ml-auto text-xs text-red-600 hover:text-red-700">delete</button>
+                data-confirm={"Archive #{agent.name} and its subagents? They leave the lists and stop taking runs. Their runs stay. Pushing its definition again brings it back."}
+                class="ml-auto text-xs text-red-600 hover:text-red-700">archive</button>
             <% end %>
           </div>
         <% end %>

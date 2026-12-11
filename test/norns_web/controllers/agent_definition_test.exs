@@ -104,4 +104,34 @@ defmodule NornsWeb.AgentDefinitionTest do
     assert conn |> put("/api/v2/agents/fulla", %{"subagents" => [sub("a")]}) |> json_response(404)
     assert %{"data" => %{"version" => 1}} = put_def(conn, "other", %{"subagents" => [sub("a")]})
   end
+
+  test "DELETE archives an agent with subagents, and a push brings it back", %{conn: conn, account: account} do
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder")]})
+    agent = Agents.get_agent_by_slug(account.id, "fulla")
+
+    assert conn |> delete("/api/v2/agents/fulla") |> response(204)
+    assert Agents.get_agent(account.id, agent.id).archived_at
+    refute conn |> get("/api/v2/agents") |> json_response(200) |> Map.fetch!("data") |> Enum.any?(&(&1["slug"] == "fulla"))
+    assert Subagents.list_subagents(account.id, [agent.id]) == []
+
+    %{"data" => data} = put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder")]})
+    assert data["agent"]["archived_at"] == nil
+    assert data["subagents"] |> Enum.map(& &1["name"]) == ["fulla", "fulla-reminder"]
+    assert Agents.get_agent(account.id, agent.id).archived_at == nil
+  end
+
+  test "an archived subagent's name is free for another agent", %{conn: conn, account: account} do
+    put_def(conn, "fulla", %{"subagents" => [sub("fulla"), sub("fulla-reminder")]})
+    old = Subagents.get_subagent_by_name(account.id, "fulla-reminder")
+
+    # While it is live, the name is taken.
+    assert %{"error" => %{"subagents" => [_]}} = conn |> put("/api/v2/agents/pls", %{"subagents" => [sub("fulla-reminder")]}) |> json_response(422)
+
+    assert conn |> delete("/api/v2/agents/fulla") |> response(204)
+
+    %{"data" => data} = put_def(conn, "pls", %{"subagents" => [sub("fulla-reminder")]})
+    [%{"id" => new_id}] = data["subagents"]
+    assert new_id != old.id
+    assert Subagents.get_subagent!(old.id).archived_at
+  end
 end

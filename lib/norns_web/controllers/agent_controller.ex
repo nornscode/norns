@@ -40,21 +40,25 @@ defmodule NornsWeb.AgentController do
     end
   end
 
-  def delete(conn, %{"agent" => ref}) do
+  # An agent that never held a subagent is deleted; one that did is
+  # archived with its subagents, and its runs stay.
+  def delete(conn, %{"agent" => ref} = params) do
     account = conn.assigns.current_account
+    force = Map.get(params, "force") in [true, "true"]
 
-    case Agents.delete_agent(account.id, ref) do
+    case Agents.delete_agent(account.id, ref, force: force) do
       {:ok, _} -> send_resp(conn, 204, "")
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
       {:error, :default_agent} -> conn |> put_status(409) |> json(%{error: "the default agent cannot be deleted"})
-      {:error, :not_empty} -> conn |> put_status(409) |> json(%{error: "agent still has subagents"})
+      {:error, :active_run} -> conn |> put_status(409) |> json(%{error: "a subagent has an active run — pass force=true to archive anyway"})
     end
   end
 
   def put_definition(conn, %{"agent" => ref} = params) do
     account = conn.assigns.current_account
 
-    with {:ok, agent} <- agent_for_push(conn, ref, params) do
+    with {:ok, agent} <- agent_for_push(conn, ref, params),
+         {:ok, agent} <- Agents.unarchive_agent(agent) do
       case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels"])) do
         {:ok, result} ->
           roles = result.subagents |> Graph.for_subagents() |> Graph.roles()

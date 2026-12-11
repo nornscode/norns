@@ -37,7 +37,8 @@ defmodule NornsWeb.SubagentLive do
              message: "",
              editing_config: false,
              prompt_expanded: false,
-             config: config
+             config: config,
+             archive_error: nil
            )
            |> assign_graph()}
         end
@@ -62,7 +63,21 @@ defmodule NornsWeb.SubagentLive do
       <%= if @subagent.role do %>
         <span class="text-xs text-gray-400" title="set on the subagent, not worked out from the graph">pinned</span>
       <% end %>
+      <%= if @subagent.archived_at do %>
+        <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded">archived</span>
+      <% else %>
+        <button id="archive-subagent" phx-click="archive"
+          data-confirm={"Archive #{@subagent.name}? It leaves the lists and stops taking runs. Its runs stay."}
+          class="ml-auto text-xs text-red-600 hover:text-red-700">Archive</button>
+      <% end %>
     </div>
+
+    <%= if @archive_error do %>
+      <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mb-4 text-xs">
+        <%= @archive_error %>
+        <button phx-click="archive" phx-value-force="true" class="ml-2 underline">Archive anyway</button>
+      </div>
+    <% end %>
 
     <%= if @parents != [] do %>
       <p id="launched-by" class="text-xs text-gray-500 -mt-4 mb-6">
@@ -260,6 +275,21 @@ defmodule NornsWeb.SubagentLive do
   end
 
   @impl true
+  def handle_event("archive", params, socket) do
+    %{account: account, subagent: subagent} = socket.assigns
+
+    case Subagents.archive(account.id, subagent.id, force: params["force"] == "true") do
+      :ok ->
+        {:noreply, assign(socket, subagent: Subagents.get_subagent!(subagent.id), archive_error: nil)}
+
+      {:error, :active_run} ->
+        {:noreply, assign(socket, archive_error: "#{subagent.name} has a run under way.")}
+
+      {:error, :not_found} ->
+        {:noreply, assign(socket, subagent: Subagents.get_subagent!(subagent.id))}
+    end
+  end
+
   def handle_event("toggle_config_edit", _params, socket) do
     {:noreply, assign(socket, editing_config: !socket.assigns.editing_config)}
   end

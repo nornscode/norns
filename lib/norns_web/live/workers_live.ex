@@ -53,7 +53,7 @@ defmodule NornsWeb.WorkersLive do
       |> Enum.reject(& &1.awake)
       |> Enum.sort_by(& &1.worker_id)
 
-    agent_names = account.id |> Norns.Agents.list_agents() |> Map.new(&{&1.id, &1.slug})
+    agent_names = account.id |> Norns.Agents.list_all_agents() |> Map.new(&{&1.id, &1.slug})
 
     assign(socket, workers: workers, asleep: asleep, agent_names: agent_names)
   end

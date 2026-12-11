@@ -1008,13 +1008,25 @@ paths:
           description: Validation error, nothing written
     delete:
       operationId: deleteAgent
-      summary: Delete an agent with no subagents (key over all agents only)
+      summary: Delete or archive an agent (key over all agents only)
+      description: >-
+        An agent that never held a subagent is deleted. One that did is
+        archived with all its subagents: it leaves lists and counts, its runs,
+        costs and definition versions stay, and the names of its subagents are
+        free for other agents. Pushing its definition again brings it back.
       tags: [Agents]
+      parameters:
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Archive even while a subagent has a run under way
       responses:
         "204":
-          description: Deleted
+          description: Deleted or archived
         "409":
-          description: The default agent, or one that still has subagents
+          description: The default agent, or a subagent has a run under way (pass force=true)
 
   /agents/{agent}/definition:
     parameters:
@@ -1115,6 +1127,10 @@ components:
           type: string
         slug:
           type: string
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
         inserted_at:
           type: string
           format: date-time

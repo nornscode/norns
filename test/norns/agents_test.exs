@@ -69,13 +69,34 @@ defmodule Norns.AgentsTest do
     assert {:error, "run_not_found"} = Introspection.inspect_run(account.id, run_a.id, [agent.id])
   end
 
-  test "a realm can be deleted only when empty, and never the default", %{account: account, default: default, agent: agent} do
+  test "an empty agent is deleted, one with subagents is archived, never the default", %{account: account, default: default, agent: agent} do
     {:ok, empty} = Agents.create_agent(account.id, %{name: "Scratch"})
-    assert {:ok, _} = Agents.delete_agent(account.id, empty.id)
+    assert {:ok, :deleted} = Agents.delete_agent(account.id, empty.id)
+    assert Agents.get_agent(account.id, empty.id) == nil
     assert {:error, :default_agent} = Agents.delete_agent(account.id, default.id)
 
-    create_subagent(account, %{agent_id: agent.id})
-    assert {:error, :not_empty} = Agents.delete_agent(account.id, "goodhype")
+    sub = create_subagent(account, %{agent_id: agent.id})
+    run = run_for(sub)
+
+    assert {:ok, :archived} = Agents.delete_agent(account.id, "goodhype")
+
+    # Out of lists and counts; the row, the subagent and the run stay.
+    refute Enum.any?(Agents.list_agents(account.id), &(&1.id == agent.id))
+    assert Enum.any?(Agents.list_all_agents(account.id), &(&1.id == agent.id))
+    assert Agents.subagent_counts(account.id)[agent.id] == nil
+    assert Agents.get_agent(account.id, agent.id).archived_at
+    assert Norns.Subagents.get_subagent!(sub.id).archived_at
+    assert Runs.get_run(run.id)
+  end
+
+  test "archiving an agent waits for its runs unless forced", %{account: account, agent: agent} do
+    sub = create_subagent(account, %{agent_id: agent.id})
+    {:ok, _} = Runs.create_run(%{subagent_id: sub.id, account_id: account.id, trigger_type: "message", input: %{}, status: "running"})
+
+    assert {:error, :active_run} = Agents.archive_agent(account.id, agent.id)
+    assert Agents.get_agent(account.id, agent.id).archived_at == nil
+    assert :ok = Agents.archive_agent(account.id, agent.id, force: true)
+    assert Agents.get_agent(account.id, agent.id).archived_at
   end
 
   test "run webhooks hear their own realm, and realm-less ones hear all", %{account: account, default: default, agent: agent} do

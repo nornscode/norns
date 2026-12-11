@@ -117,6 +117,7 @@ defmodule NornsWeb.JSON do
       id: agent.id,
       name: agent.name,
       slug: agent.slug,
+      archived_at: agent.archived_at,
       inserted_at: agent.inserted_at
     }
   end

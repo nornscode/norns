@@ -85,4 +85,22 @@ defmodule NornsWeb.SubagentLiveTest do
       assert render(view) =~ "pinned"
     end
   end
+
+  describe "archive" do
+    test "archives the subagent; a running one asks first", %{conn: conn, account: account} do
+      subagent = create_subagent(account)
+      {:ok, _} = Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "running"})
+
+      {:ok, view, _html} = live(conn, "/subagents/#{subagent.id}")
+
+      view |> element("#archive-subagent") |> render_click()
+      assert render(view) =~ "has a run under way"
+      refute Norns.Subagents.get_subagent!(subagent.id).archived_at
+
+      view |> element("button[phx-value-force=true]") |> render_click()
+      assert Norns.Subagents.get_subagent!(subagent.id).archived_at
+      assert has_element?(view, "#archived-badge")
+      refute has_element?(view, "#archive-subagent")
+    end
+  end
 end
