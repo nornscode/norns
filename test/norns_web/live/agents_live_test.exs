@@ -88,4 +88,16 @@ defmodule NornsWeb.AgentsLiveTest do
     refute has_element?(view, "#archived-badge")
     refute has_element?(view, "#archived-subagents")
   end
+
+  test "the agent page renames an agent and follows the new slug", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "Fulla", slug: "fulla"})
+
+    {:ok, view, _html} = live(conn, "/agents/fulla")
+    view |> element("#rename-agent") |> render_click()
+
+    assert {:error, {:live_redirect, %{to: "/agents/pls"}}} =
+             view |> form("#rename-form", %{name: "pls", slug: "pls"}) |> render_submit()
+
+    assert %{name: "pls", slug: "pls"} = Agents.get_agent(account.id, agent.id)
+  end
 end

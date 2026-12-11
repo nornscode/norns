@@ -31,7 +31,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil)
        |> load()}
     else
       _ -> {:ok, push_navigate(assign(socket, current_account: nil), to: "/")}
@@ -48,11 +48,31 @@ defmodule NornsWeb.AgentLive do
     <div class="flex items-baseline gap-3 mb-1">
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
+      <button id="rename-agent" phx-click="toggle_rename" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
       <%= if @agent.archived_at do %>
         <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded">archived</span>
         <button id="restore-agent" phx-click="restore" class="ml-auto text-xs text-blue-600 hover:text-blue-700">Restore</button>
       <% end %>
     </div>
+    <%= if @renaming do %>
+      <form id="rename-form" phx-submit="rename" class="flex items-end gap-2 my-3">
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Name</label>
+          <input type="text" name="name" value={@agent.name} required
+            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Slug</label>
+          <input type="text" name="slug" value={@agent.slug} required disabled={@agent.slug == "default"}
+            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <button type="submit" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Save</button>
+        <span class="text-xs text-gray-500 pb-2">Keys, workers and runs follow by id. Definition pushes must use the new slug.</span>
+      </form>
+      <%= if @rename_error do %>
+        <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mb-3 text-xs"><%= @rename_error %></div>
+      <% end %>
+    <% end %>
     <p class="text-xs text-gray-500 mb-6">
       <%= @entry_points %> entry <%= if @entry_points == 1, do: "point", else: "points" %>
       · <%= @subagents %> <%= if @subagents == 1, do: "subagent", else: "subagents" %>
@@ -118,6 +138,29 @@ defmodule NornsWeb.AgentLive do
   end
 
   @impl true
+  def handle_event("toggle_rename", _params, socket) do
+    {:noreply, assign(socket, renaming: !socket.assigns.renaming, rename_error: nil)}
+  end
+
+  def handle_event("rename", params, socket) do
+    %{account: account, agent: agent} = socket.assigns
+
+    case Agents.update_agent(account.id, agent.id, Map.take(params, ["name", "slug"])) do
+      {:ok, updated} when updated.slug != agent.slug ->
+        {:noreply, push_navigate(socket, to: "/agents/#{updated.slug}")}
+
+      {:ok, updated} ->
+        {:noreply, assign(socket, agent: updated, page_title: updated.name, renaming: false, rename_error: nil)}
+
+      {:error, %Ecto.Changeset{} = cs} ->
+        msg = cs |> Ecto.Changeset.traverse_errors(fn {m, _} -> m end) |> Enum.map_join("; ", fn {k, v} -> "#{k}: #{Enum.join(v, ", ")}" end)
+        {:noreply, assign(socket, rename_error: msg)}
+
+      {:error, _} ->
+        {:noreply, assign(socket, rename_error: "The default agent keeps its slug.")}
+    end
+  end
+
   def handle_event("restore", _params, socket) do
     %{account: account, agent: agent} = socket.assigns
 

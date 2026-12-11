@@ -87,6 +87,26 @@ defmodule Norns.Agents do
   end
 
   @doc """
+  Rename an agent: its `name`, `slug`, or both. Everything else refers to
+  it by id, so a new slug only changes its URL and what definition pushes
+  name. The default agent keeps its slug.
+  """
+  def update_agent(account_id, ref, attrs) do
+    attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.take(["name", "slug"])
+
+    case resolve(account_id, ref) do
+      nil ->
+        {:error, :not_found}
+
+      %Agent{slug: @default_slug} when is_map_key(attrs, "slug") and attrs["slug"] != @default_slug ->
+        {:error, :default_agent}
+
+      agent ->
+        agent |> Agent.changeset(attrs) |> Repo.update()
+    end
+  end
+
+  @doc """
   Delete an agent. One that never held a subagent is deleted outright;
   one that did is archived instead (`archive_agent/3`), because its runs
   are the log. The default agent stays.

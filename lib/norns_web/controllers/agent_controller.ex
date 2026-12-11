@@ -48,6 +48,16 @@ defmodule NornsWeb.AgentController do
     end
   end
 
+  # Rename: name and/or slug.
+  def update(conn, %{"agent" => ref} = params) do
+    case Agents.update_agent(conn.assigns.current_account.id, ref, Map.take(params, ["name", "slug"])) do
+      {:ok, agent} -> json(conn, %{data: NornsWeb.JSON.agent(agent)})
+      {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
+      {:error, :default_agent} -> conn |> put_status(409) |> json(%{error: "the default agent keeps its slug"})
+      {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+    end
+  end
+
   # An agent that never held a subagent is deleted; one that did is
   # archived with its subagents, and its runs stay.
   def delete(conn, %{"agent" => ref} = params) do

@@ -181,4 +181,19 @@ defmodule Norns.AgentsTest do
     assert {:error, :name_taken} = Subagents.restore(account.id, clash.id)
     assert {:ok, %{archived_at: nil}} = Subagents.restore(account.id, earlier.id)
   end
+
+  test "an agent can be renamed; the default keeps its slug", %{account: account, default: default, agent: agent} do
+    sub = create_subagent(account, %{agent_id: agent.id})
+
+    assert {:ok, renamed} = Agents.update_agent(account.id, "goodhype", %{"name" => "pls", "slug" => "pls"})
+    assert renamed.id == agent.id
+    assert Agents.resolve(account.id, "pls").id == agent.id
+    assert Agents.resolve(account.id, "goodhype") == nil
+    assert Norns.Subagents.get_subagent!(sub.id).agent_id == agent.id
+
+    assert {:ok, %{name: "Home", slug: "default"}} = Agents.update_agent(account.id, default.id, %{"name" => "Home"})
+    assert {:error, :default_agent} = Agents.update_agent(account.id, default.id, %{"slug" => "home"})
+    assert {:error, cs} = Agents.update_agent(account.id, "pls", %{"slug" => "default"})
+    assert %{slug: [_]} = errors_on(cs)
+  end
 end
