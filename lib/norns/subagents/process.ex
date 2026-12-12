@@ -432,9 +432,11 @@ defmodule Norns.Subagents.Process do
     # model can name a tool it was never offered, or the policy can have
     # changed mid-conversation. This runs before built-ins are intercepted
     # so a withheld built-in is denied rather than executed.
+    packs = tool_packs(state)
+
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
-        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"]) != :ok
+        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"], packs[block["name"]]) != :ok
       end)
 
     {wait_blocks, remaining} =
@@ -564,7 +566,7 @@ defmodule Norns.Subagents.Process do
       end
 
       policy = state.subagent_def.tool_policy
-      {:error, reason} = ToolPolicy.authorize(policy, block["name"])
+      {:error, reason} = ToolPolicy.authorize(policy, block["name"], tool_packs(state)[block["name"]])
 
       append(state.run, Events.build("tool_call_denied", %{
         "requesting_agent_id" => state.subagent_id,
@@ -577,6 +579,20 @@ defmodule Norns.Subagents.Process do
 
       make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
     end)
+  end
+
+  # Name => pack of the tools this subagent could be offered, policy aside;
+  # empty when its policy names no pack, so the common case looks nothing up.
+  # The pack comes from the worker serving the tool now, the same list the
+  # offer was built from.
+  defp tool_packs(state) do
+    if ToolPolicy.uses_packs?(state.subagent_def.tool_policy) do
+      state.account_id
+      |> Catalog.for_account(extra: state.subagent_def.tools, gard: state.gard_id, agent: subagent_agent(state))
+      |> Map.new(&{&1.name, Map.get(&1, :pack)})
+    else
+      %{}
+    end
   end
 
   defp resolve_list_subagents(state, blocks, log_calls?) do

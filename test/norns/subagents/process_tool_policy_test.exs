@@ -271,4 +271,61 @@ defmodule Norns.Subagents.ProcessToolPolicyTest do
       end
     end
   end
+
+  describe "packs" do
+    setup %{account: account} do
+      packed = %{tool("provision_environment") | pack: "coding"}
+      other = %{tool("post_to_slack") | pack: "slack"}
+
+      {:ok, worker} =
+        Norns.TestWorker.start_link(account: account.id, name: nil, capabilities: [:tools], worker_id: "pack-worker", tools: [packed, other])
+
+      on_exit(fn ->
+        try do
+          if Process.alive?(worker), do: GenServer.stop(worker)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      subagent =
+        create_subagent(account, %{
+          model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["coding"]}}
+        })
+
+      %{subagent: subagent}
+    end
+
+    test "a pack's tools are offered and dispatched; others are denied", %{account: account, subagent: subagent} do
+      LLM.set_responses([
+        %{
+          content: [
+            %{"type" => "tool_use", "id" => "call_ok", "name" => "provision_environment", "input" => %{}},
+            %{"type" => "tool_use", "id" => "call_no", "name" => "post_to_slack", "input" => %{}}
+          ],
+          stop_reason: "tool_use"
+        },
+        %{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      subscribe_and_send(pid, subagent.id, "set up")
+      wait_for(:completed)
+
+      run = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+      events = Runs.list_events(run.id)
+
+      offered = Enum.find(events, &(&1.event_type == "llm_request")).payload["tools"]
+      assert "provision_environment" in offered
+      refute "post_to_slack" in offered
+
+      result = fn id -> Enum.find(events, &(&1.event_type == "tool_result" and &1.payload["tool_call_id"] == id)) end
+      assert result.("call_ok").payload["is_error"] == false
+      assert result.("call_ok").payload["content"] =~ "result from provision_environment"
+      assert result.("call_no").payload["kind"] == "tool_denied"
+
+      denial = Enum.find(events, &(&1.event_type == "tool_call_denied"))
+      assert denial.payload["tool_name"] == "post_to_slack"
+    end
+  end
 end

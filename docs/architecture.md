@@ -94,6 +94,19 @@ Workers join `"worker:lobby"` with their registration:
 `features` are optional protocol extras the worker supports; names a core
 does not know are ignored, so a newer SDK joins an older core.
 
+A tool may carry a `pack`, a short lowercase name grouping it with the
+worker's other tools (`"pack": "coding"`). It is a label, not a namespace:
+calls still route by tool name, and several workers serving one name share
+its calls. A subagent's tool policy can allow a whole pack:
+
+```json
+{"tools": {"mode": "allowlist", "packs": ["coding"], "allowed_tools": ["send_signal"]}}
+```
+
+Packs are resolved each time tools are offered and each time a call is
+authorized, so a tool the worker adds to a pack later is allowed without
+changing the subagent.
+
 Task dispatch uses a provider-neutral format. The worker translates to/from whatever LLM provider it uses (Anthropic, OpenAI, etc).
 
 | Direction | Event | Payload |
@@ -260,8 +273,8 @@ repeated at each call site, which let a page describe a surface that didn't
 match what agents were given. A worker cannot shadow a built-in, because
 dispatch resolves built-ins first.
 
-Each entry carries `source` (`builtin`, `local`, `worker`), `input_schema`, and
-`side_effect`. Worker tools exist only while their worker is connected, so
+Each entry carries `source` (`builtin`, `local`, `worker`), `input_schema`,
+`side_effect` and `pack` (null when the worker gave none). Worker tools exist only while their worker is connected, so
 `meta` reports what's there to serve them:
 
 ```json

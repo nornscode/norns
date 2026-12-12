@@ -121,4 +121,45 @@ defmodule Norns.Subagents.ToolPolicyTest do
       assert Enum.map(ToolPolicy.filter(policy, tools), & &1.name) == ["wait", "a"]
     end
   end
+
+  describe "packs" do
+    test "from_config reads packs, dropping non-strings" do
+      policy = ToolPolicy.from_config(%{"tools" => %{"mode" => "allowlist", "packs" => ["coding", 3]}})
+      assert policy.packs == ["coding"]
+      assert ToolPolicy.from_config(%{}).packs == []
+    end
+
+    test "an allowlist allows a tool by its pack as well as by name" do
+      policy = %ToolPolicy{mode: :allowlist, allowed_tools: ["send_signal"], packs: ["coding"]}
+
+      assert ToolPolicy.authorize(policy, "provision_environment", "coding") == :ok
+      assert ToolPolicy.authorize(policy, "send_signal") == :ok
+      assert ToolPolicy.authorize(policy, "send_signal", "messaging") == :ok
+      assert ToolPolicy.authorize(policy, "delete_record", "admin") == {:error, "not_allowlisted"}
+      assert ToolPolicy.authorize(policy, "delete_record") == {:error, "not_allowlisted"}
+    end
+
+    test "filter keeps a pack's tools" do
+      policy = %ToolPolicy{mode: :allowlist, packs: ["coding"]}
+
+      tools = [
+        %Tool{name: "provision_environment", description: "", input_schema: %{}, pack: "coding"},
+        %Tool{name: "post_to_slack", description: "", input_schema: %{}, pack: "slack"},
+        %Tool{name: "loose", description: "", input_schema: %{}},
+        %{"name" => "map_shaped", "pack" => "coding"}
+      ]
+
+      kept = ToolPolicy.filter(policy, tools) |> Enum.map(&(Map.get(&1, :name) || &1["name"]))
+      assert "provision_environment" in kept
+      assert "map_shaped" in kept
+      refute "post_to_slack" in kept
+      refute "loose" in kept
+    end
+
+    test "uses_packs? only for an allowlist that names a pack" do
+      assert ToolPolicy.uses_packs?(%ToolPolicy{mode: :allowlist, packs: ["coding"]})
+      refute ToolPolicy.uses_packs?(%ToolPolicy{mode: :allowlist, packs: []})
+      refute ToolPolicy.uses_packs?(%ToolPolicy{mode: :open, packs: ["coding"]})
+    end
+  end
 end

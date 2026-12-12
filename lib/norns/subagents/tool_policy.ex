@@ -30,6 +30,21 @@ defmodule Norns.Subagents.ToolPolicy do
         }
       }
 
+  In `:allowlist` mode, `packs` allows every tool a worker put in one of the
+  named packs (`Norns.Tools.Tool.pack`), alongside `allowed_tools`:
+
+      {
+        "tools": {
+          "mode": "allowlist",
+          "packs": ["coding"],
+          "allowed_tools": ["send_signal"]
+        }
+      }
+
+  A pack is resolved each time tools are offered and each time a call is
+  authorized, so a tool the worker adds to the pack later is allowed without
+  changing the subagent.
+
   Leaving `builtins` out offers all of them; `[]` withholds all of them. An
   subagent that answers in a shared conversation should not `wait`, and one a
   waiting parent calls should not `ask_human` — the definition says so here
@@ -50,13 +65,14 @@ defmodule Norns.Subagents.ToolPolicy do
 
   alias Norns.Tools.Builtins
 
-  defstruct mode: :open, allowed_tools: [], builtins: :all
+  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all
 
   @type mode :: :open | :allowlist
 
   @type t :: %__MODULE__{
           mode: mode(),
           allowed_tools: [String.t()],
+          packs: [String.t()],
           builtins: :all | [String.t()]
         }
 
@@ -68,6 +84,7 @@ defmodule Norns.Subagents.ToolPolicy do
         %__MODULE__{
           mode: parse_mode(Map.get(settings, "mode")),
           allowed_tools: parse_allowed(Map.get(settings, "allowed_tools")),
+          packs: parse_allowed(Map.get(settings, "packs")),
           builtins: parse_builtins(Map.get(settings, "builtins"))
         }
 
@@ -79,17 +96,19 @@ defmodule Norns.Subagents.ToolPolicy do
   def from_config(_), do: %__MODULE__{}
 
   @doc """
-  Whether this subagent may call `tool_name`.
+  Whether this subagent may call `tool_name`, which a worker put in `pack`
+  (nil: no pack, or not known).
 
-  A built-in's name answers to `builtins`, anything else to the allowlist.
+  A built-in's name answers to `builtins`, anything else to the allowlist:
+  its name in `allowed_tools`, or its pack in `packs`.
   Returns `:ok`, or `{:error, reason}` with a stable code suitable for the
   audit event: `"builtin_withheld"` or `"not_allowlisted"`.
   """
-  @spec authorize(t(), String.t()) :: :ok | {:error, String.t()}
-  def authorize(%__MODULE__{} = policy, tool_name) do
+  @spec authorize(t(), String.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  def authorize(%__MODULE__{} = policy, tool_name, pack \\ nil) do
     if Builtins.builtin?(tool_name),
       do: authorize_builtin(policy, tool_name),
-      else: authorize_regular(policy, tool_name)
+      else: authorize_regular(policy, tool_name, pack)
   end
 
   defp authorize_builtin(%__MODULE__{builtins: :all}, _name), do: :ok
@@ -98,10 +117,12 @@ defmodule Norns.Subagents.ToolPolicy do
     if name in offered, do: :ok, else: {:error, "builtin_withheld"}
   end
 
-  defp authorize_regular(%__MODULE__{mode: :open}, _tool_name), do: :ok
+  defp authorize_regular(%__MODULE__{mode: :open}, _tool_name, _pack), do: :ok
 
-  defp authorize_regular(%__MODULE__{mode: :allowlist, allowed_tools: allowed}, tool_name) do
-    if tool_name in allowed, do: :ok, else: {:error, "not_allowlisted"}
+  defp authorize_regular(%__MODULE__{mode: :allowlist} = policy, tool_name, pack) do
+    if tool_name in policy.allowed_tools or (pack != nil and pack in policy.packs),
+      do: :ok,
+      else: {:error, "not_allowlisted"}
   end
 
   @doc "Filter a tool list down to those the policy allows. Accepts `Norns.Tools.Tool` structs or map-shaped tool defs."
@@ -109,8 +130,17 @@ defmodule Norns.Subagents.ToolPolicy do
   def filter(%__MODULE__{mode: :open, builtins: :all}, tools), do: tools
 
   def filter(%__MODULE__{} = policy, tools) do
-    Enum.filter(tools, fn tool -> authorize(policy, tool_name(tool)) == :ok end)
+    Enum.filter(tools, fn tool -> authorize(policy, tool_name(tool), tool_pack(tool)) == :ok end)
   end
+
+  @doc "Whether the policy allows any pack, so a caller authorizing by name must find each tool's pack first."
+  @spec uses_packs?(t()) :: boolean()
+  def uses_packs?(%__MODULE__{mode: :allowlist, packs: [_ | _]}), do: true
+  def uses_packs?(%__MODULE__{}), do: false
+
+  defp tool_pack(%{pack: pack}), do: pack
+  defp tool_pack(%{"pack" => pack}), do: pack
+  defp tool_pack(_), do: nil
 
   defp tool_name(%{name: name}), do: name
   defp tool_name(%{"name" => name}), do: name
