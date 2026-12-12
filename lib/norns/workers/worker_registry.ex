@@ -322,7 +322,8 @@ defmodule Norns.Workers.WorkerRegistry do
             input_schema: tool_def["input_schema"] || %{},
             source: {:remote, account_id},
             side_effect?: tool_def["side_effect"] || false,
-            gard: g
+            gard: g,
+            pack: tool_def["pack"]
           }
         end)
       end)

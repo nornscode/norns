@@ -9,7 +9,7 @@ defmodule Norns.TestWorker.Tool do
   """
 
   @enforce_keys [:name, :handler]
-  defstruct [:name, :handler, description: "", input_schema: %{}, source: :local, side_effect?: false]
+  defstruct [:name, :handler, description: "", input_schema: %{}, source: :local, side_effect?: false, pack: nil]
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -17,7 +17,8 @@ defmodule Norns.TestWorker.Tool do
           description: String.t(),
           input_schema: map(),
           source: :local | {:remote, term()},
-          side_effect?: boolean()
+          side_effect?: boolean(),
+          pack: String.t() | nil
         }
 
   @doc "How this tool is declared to the orchestrator when the worker registers."
@@ -28,5 +29,6 @@ defmodule Norns.TestWorker.Tool do
       "input_schema" => tool.input_schema,
       "side_effect" => tool.side_effect?
     }
+    |> then(fn d -> if tool.pack, do: Map.put(d, "pack", tool.pack), else: d end)
   end
 end

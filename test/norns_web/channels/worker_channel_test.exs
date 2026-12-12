@@ -133,6 +133,23 @@ defmodule NornsWeb.WorkerChannelTest do
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{})
     end
 
+    test "a tool may name its pack, which must be a short lowercase name", %{socket: socket} do
+      tool = %{"name" => "provision", "description" => "x", "input_schema" => %{}, "pack" => "coding"}
+
+      assert {:ok, _reply, _socket} =
+               subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{"worker_id" => "pack-worker", "tools" => [tool]})
+
+      WorkerRegistry.unregister_worker(socket.assigns.account_id, "pack-worker")
+
+      for bad <- ["", "Coding Tools", 7] do
+        assert {:error, %{code: "invalid_tools"}} =
+                 subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
+                   "worker_id" => "bad-pack-worker",
+                   "tools" => [Map.put(tool, "pack", bad)]
+                 })
+      end
+    end
+
     test "rejects join with invalid tool definitions", %{socket: socket} do
       assert {:error, %{reason: "invalid_registration", code: "invalid_tools"}} =
                subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{

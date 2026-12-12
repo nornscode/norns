@@ -10,13 +10,17 @@ defmodule Norns.Tools.Tool do
   """
 
   @enforce_keys [:name, :description, :input_schema]
-  defstruct [:name, :description, :input_schema, source: :local, side_effect?: false, gard: nil]
+  defstruct [:name, :description, :input_schema, source: :local, side_effect?: false, gard: nil, pack: nil]
 
   @typedoc """
   `gard` is where a worker tool is dispatched: the gard whose worker serves
   it, or nil for a tool served by a no-gard worker. A gard-bound run is
   offered both kinds, and the tag is what keeps each call on the worker that
   advertised it.
+
+  `pack` is the group the worker that serves the tool put it in, or nil. A
+  label, not a namespace: the name alone still routes the call. A subagent's
+  tool policy can allow a whole pack by name (`Norns.Subagents.ToolPolicy`).
   """
   @type t :: %__MODULE__{
           name: String.t(),
@@ -24,7 +28,8 @@ defmodule Norns.Tools.Tool do
           input_schema: map(),
           source: :local | :builtin | {:remote, term()},
           side_effect?: boolean(),
-          gard: term() | nil
+          gard: term() | nil,
+          pack: String.t() | nil
         }
 
   @doc """

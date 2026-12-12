@@ -183,7 +183,8 @@ defmodule NornsWeb.JSON do
       # shape of a call, and this is fetched once rather than per step.
       input_schema: tool.input_schema,
       source: Norns.Tools.Catalog.source(tool),
-      side_effect: tool.side_effect?
+      side_effect: tool.side_effect?,
+      pack: Map.get(tool, :pack)
     }
   end
 

@@ -107,4 +107,19 @@ defmodule Norns.Tools.CatalogTest do
     # coherent, and a caller reading an empty tool list needs to know that.
     assert %{workers_connected: 0, llm_available: true} = Catalog.availability(tid)
   end
+
+  test "a worker tool carries the pack its worker put it in" do
+    tid = account_id()
+    :ok = WorkerRegistry.register_worker(tid, "w", self(), [Map.put(tool_def("provision"), "pack", "coding"), tool_def("loose")])
+
+    tools = Catalog.for_account(tid)
+    assert %{pack: "coding"} = Enum.find(tools, &(&1.name == "provision"))
+    assert %{pack: nil} = Enum.find(tools, &(&1.name == "loose"))
+
+    policy = %ToolPolicy{mode: :allowlist, packs: ["coding"]}
+    assert "provision" in names(Catalog.for_account(tid, policy: policy))
+    refute "loose" in names(Catalog.for_account(tid, policy: policy))
+
+    WorkerRegistry.unregister_worker(tid, "w")
+  end
 end

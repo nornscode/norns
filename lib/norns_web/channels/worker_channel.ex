@@ -119,11 +119,17 @@ defmodule NornsWeb.WorkerChannel do
     {:error, %{reason: "invalid_registration", code: "missing_worker_id_or_tools"}}
   end
 
-  defp valid_tool_definition?(%{"name" => name, "description" => description, "input_schema" => schema})
+  defp valid_tool_definition?(%{"name" => name, "description" => description, "input_schema" => schema} = tool)
        when is_binary(name) and name != "" and is_binary(description) and is_map(schema),
-       do: true
+       do: valid_pack?(Map.get(tool, "pack"))
 
   defp valid_tool_definition?(_tool), do: false
+
+  # A pack is optional; when given it is a short name a tool policy can
+  # allow whole (`"packs": ["coding"]`).
+  defp valid_pack?(nil), do: true
+  defp valid_pack?(pack) when is_binary(pack), do: Regex.match?(~r/\A[a-z0-9][a-z0-9_.-]{0,62}\z/, pack)
+  defp valid_pack?(_), do: false
 
   defp parse_capabilities(nil), do: {:ok, [:tools]}
   defp parse_capabilities(capabilities) when is_list(capabilities) do

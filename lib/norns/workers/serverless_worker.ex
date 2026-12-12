@@ -89,11 +89,17 @@ defmodule Norns.Workers.ServerlessWorker do
     end)
   end
 
-  defp valid_tool?(%{"name" => name, "description" => description, "input_schema" => schema})
+  defp valid_tool?(%{"name" => name, "description" => description, "input_schema" => schema} = tool)
        when is_binary(name) and name != "" and is_binary(description) and is_map(schema),
-       do: true
+       do: valid_pack?(Map.get(tool, "pack"))
 
   defp valid_tool?(_), do: false
+
+  # A pack is optional; when given it is a short name a tool policy can
+  # allow whole (`"packs": ["coding"]`).
+  defp valid_pack?(nil), do: true
+  defp valid_pack?(pack) when is_binary(pack), do: Regex.match?(~r/\A[a-z0-9][a-z0-9_.-]{0,62}\z/, pack)
+  defp valid_pack?(_), do: false
 
   # Never client-supplied: the worker gets it from the create response.
   defp put_secret(changeset) do
