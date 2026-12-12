@@ -122,4 +122,70 @@ defmodule Norns.Tools.CatalogTest do
 
     WorkerRegistry.unregister_worker(tid, "w")
   end
+
+  describe "entries/2" do
+    alias Norns.Tools.WorkerTools
+
+    setup do
+      account = create_account()
+      on_exit(fn -> WorkerRegistry.unregister_worker(account.id, "live") end)
+      %{account: account}
+    end
+
+    test "lists live and gone workers' tools, copies together, differing definitions flagged", %{account: account} do
+      coding = Map.put(tool_def("provision"), "pack", "coding")
+
+      :ok = WorkerTools.record(account.id, "live", [coding, tool_def("search")])
+      :ok = WorkerTools.record(account.id, "old", [coding, Map.put(tool_def("search"), "description", "other")])
+      :ok = WorkerRegistry.register_worker(account.id, "live", self(), [coding, tool_def("search")])
+
+      entries = Catalog.entries(account.id)
+      provision = Enum.find(entries, &(&1.name == "provision"))
+      search = Enum.find(entries, &(&1.name == "search"))
+
+      assert provision.pack == "coding"
+      assert provision.status == :live
+      assert [%{worker_id: "live", status: :live}, %{worker_id: "old", status: :gone}] = provision.workers
+      refute provision.conflict?
+      assert search.conflict?
+
+      # Packed tools sort first, by pack.
+      assert hd(entries).name == "provision"
+    end
+
+    test "offered_to follows each subagent's tool policy, packs included", %{account: account} do
+      :ok = WorkerTools.record(account.id, "old", [Map.put(tool_def("provision"), "pack", "coding"), tool_def("search")])
+
+      create_subagent(account, %{name: "open-one"})
+      create_subagent(account, %{name: "coder", model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["coding"]}}})
+
+      entries = Catalog.entries(account.id)
+      assert Enum.sort(Enum.find(entries, &(&1.name == "provision")).offered_to) == ["coder", "open-one"]
+      assert Enum.find(entries, &(&1.name == "search")).offered_to == ["open-one"]
+    end
+
+    test "agent_id narrows to the tools of workers serving that agent", %{account: account} do
+      {:ok, other} = Norns.Agents.create_agent(account.id, %{"name" => "Other"})
+      :ok = WorkerTools.record(account.id, "everyone", [tool_def("shared")])
+      :ok = WorkerTools.record(account.id, "mine", [tool_def("private")], agents: [other.id])
+      :ok = WorkerTools.record(account.id, "theirs", [tool_def("elsewhere")], agents: [other.id + 1000])
+
+      names = account.id |> Catalog.entries(agent_id: other.id) |> names()
+      assert Enum.sort(names) == ["private", "shared"]
+    end
+
+    test "a serverless worker's declared tools are listed asleep", %{account: account} do
+      {:ok, _} =
+        Norns.Workers.ServerlessWorkers.create_serverless_worker(%{
+          account_id: account.id,
+          worker_id: "lambda",
+          wake_url: "https://example.com/wake",
+          tools: [Map.put(tool_def("ocr"), "pack", "docs")],
+          agents: "all"
+        })
+
+      assert [%{name: "ocr", pack: "docs", status: :asleep}] = Catalog.entries(account.id)
+      Norns.Workers.WorkerRegistry.unregister_serverless_worker(account.id, "lambda")
+    end
+  end
 end

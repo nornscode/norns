@@ -79,6 +79,108 @@ defmodule Norns.Tools.Catalog do
     }
   end
 
+  @doc """
+  The account's worker tools as the tools page shows them: one entry per
+  name, including tools whose worker is away, with who serves each.
+
+  Every worker that advertised a tool counts, live or not: connected
+  workers' last join (`Norns.Tools.WorkerTools`) and serverless workers'
+  declarations. Several workers serving one name are copies of one tool
+  when their definitions match (calls rotate between the live ones), and
+  `conflict?` when they don't.
+
+  Each entry: `name`, `pack`, `description`, `status` (`:live`, `:asleep`
+  or `:gone`, the best of its workers), `last_seen_at`, `workers` (each
+  `%{worker_id, status, last_seen_at, gard_id}`), `conflict?`, `health` (the
+  `Norns.Tools.Health` row for the last 7 days, or nil) and `offered_to`
+  (names of the live subagents whose tool policy allows it).
+
+  `:agent_id` narrows to the tools of workers serving that agent.
+  """
+  @spec entries(integer(), keyword()) :: [map()]
+  def entries(account_id, opts \\ []) do
+    agent_id = Keyword.get(opts, :agent_id)
+    scope = if agent_id, do: [agent_id], else: :all
+    live = account_id |> WorkerRegistry.connected_workers() |> MapSet.new(& &1.worker_id)
+
+    declared =
+      for w <- Norns.Workers.ServerlessWorkers.list_serverless_workers(account_id), w.enabled, tool <- w.tools do
+        serving(w.worker_id, tool, w.agent_ids, nil, w.last_woken_at || w.updated_at,
+          if(MapSet.member?(live, w.worker_id), do: :live, else: :asleep))
+      end
+
+    asleep = MapSet.new(declared, & &1.worker_id)
+
+    seen =
+      for row <- Norns.Tools.WorkerTools.list(account_id) do
+        status =
+          cond do
+            MapSet.member?(live, row.worker_id) -> :live
+            MapSet.member?(asleep, row.worker_id) -> :asleep
+            true -> :gone
+          end
+
+        %{serving(row.worker_id, row, row.agent_ids, row.gard_id, row.last_seen_at, status) | hash: row.definition_hash}
+      end
+
+    health = account_id |> Norns.Tools.Health.summary(agents: scope) |> Map.new(&{&1.name, &1})
+    subagents = for s <- Norns.Subagents.list_subagents(account_id, scope), do: {s, ToolPolicy.from_config(s.model_config)}
+
+    (seen ++ declared)
+    |> Enum.uniq_by(&{&1.worker_id, &1.name})
+    |> Enum.filter(&serves?(&1, agent_id))
+    |> Enum.reject(&Builtins.builtin?(&1.name))
+    |> Enum.group_by(& &1.name)
+    |> Enum.map(fn {name, servings} -> entry(name, servings, health, subagents) end)
+    |> Enum.sort_by(&{&1.pack || "~", &1.name})
+  end
+
+  @status_rank %{live: 0, asleep: 1, gone: 2}
+
+  defp entry(name, servings, health, subagents) do
+    servings = Enum.sort_by(servings, &{@status_rank[&1.status], &1.worker_id})
+    lead = hd(servings)
+
+    %{
+      name: name,
+      pack: lead.pack,
+      description: lead.description,
+      status: lead.status,
+      last_seen_at: servings |> Enum.map(& &1.last_seen_at) |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end),
+      workers: Enum.map(servings, &Map.take(&1, [:worker_id, :status, :last_seen_at, :gard_id])),
+      conflict?: servings |> Enum.map(& &1.hash) |> Enum.uniq() |> length() > 1,
+      health: Map.get(health, name),
+      offered_to: offered_to(subagents, servings, name, lead.pack)
+    }
+  end
+
+  defp offered_to(subagents, servings, name, pack) do
+    for {s, policy} <- subagents,
+        Enum.any?(servings, &serves?(&1, s.agent_id)),
+        ToolPolicy.authorize(policy, name, pack) == :ok,
+        do: s.name
+  end
+
+  defp serving(worker_id, tool, agent_ids, gard_id, last_seen_at, status) do
+    get = fn key -> Map.get(tool, key) || Map.get(tool, to_string(key)) end
+
+    %{
+      worker_id: worker_id,
+      name: get.(:name),
+      pack: get.(:pack),
+      description: get.(:description) || "",
+      agent_ids: agent_ids,
+      gard_id: gard_id,
+      last_seen_at: last_seen_at,
+      status: status,
+      hash: if(is_map(tool) and not is_struct(tool), do: Norns.Tools.WorkerTools.definition_hash(tool))
+    }
+  end
+
+  defp serves?(_serving, nil), do: true
+  defp serves?(%{agent_ids: nil}, _agent_id), do: true
+  defp serves?(%{agent_ids: ids}, agent_id), do: agent_id in ids
+
   @doc "Normalize a tool's `source` into a stable string for API output."
   @spec source(Norns.Tools.Tool.t()) :: String.t()
   def source(%{source: :builtin}), do: "builtin"

@@ -22,6 +22,7 @@ defmodule NornsWeb.WorkerChannel do
            agents: agents
          ) do
       watch_key(socket.assigns[:api_key] || socket.assigns[:watch_key])
+      Norns.Tools.WorkerTools.record(account_id, params["worker_id"], params["tools"], gard: gard_id, agents: agents)
 
       socket =
         socket
@@ -102,6 +103,7 @@ defmodule NornsWeb.WorkerChannel do
   def terminate(_reason, socket) do
     if worker_id = socket.assigns[:worker_id] do
       WorkerRegistry.unregister_worker(socket.assigns.account_id, worker_id, self())
+      Norns.Tools.WorkerTools.touch(socket.assigns.account_id, worker_id)
     end
 
     :ok
