@@ -45,7 +45,7 @@ defmodule NornsWeb.AgentLive do
       <.link navigate="/" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agents</.link>
     </div>
 
-    <div class="flex items-baseline gap-3 mb-1">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
       <button id="rename-agent" phx-click="toggle_rename" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
@@ -55,19 +55,19 @@ defmodule NornsWeb.AgentLive do
       <% end %>
     </div>
     <%= if @renaming do %>
-      <form id="rename-form" phx-submit="rename" class="flex items-end gap-2 my-3">
+      <form id="rename-form" phx-submit="rename" class="flex flex-col sm:flex-row sm:items-end gap-2 my-3">
         <div>
           <label class="text-xs text-gray-500 block mb-1">Name</label>
           <input type="text" name="name" value={@agent.name} required
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+            class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
         </div>
         <div>
           <label class="text-xs text-gray-500 block mb-1">Slug</label>
           <input type="text" name="slug" value={@agent.slug} required disabled={@agent.slug == "default"}
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+            class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
         </div>
-        <button type="submit" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Save</button>
-        <span class="text-xs text-gray-500 pb-2">Keys, workers and runs follow by id. Definition pushes must use the new slug.</span>
+        <button type="submit" class="self-start sm:self-auto text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Save</button>
+        <span class="text-xs text-gray-500 sm:pb-2">Keys, workers and runs follow by id. Definition pushes must use the new slug.</span>
       </form>
       <%= if @rename_error do %>
         <div class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mb-3 text-xs"><%= @rename_error %></div>
@@ -89,7 +89,7 @@ defmodule NornsWeb.AgentLive do
     <% @graph.nodes == [] -> %>
       <p class="text-sm text-gray-500">No subagents yet. Push a definition with <code>PUT /api/v2/agents/{@agent.slug}</code>.</p>
     <% true -> %>
-      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-3">
+      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-2 sm:p-4 mb-3">
         <.subagent_graph graph={@graph} id="agent-graph" activity={@activity} live_edges={@live_edges} />
       </div>
       <.graph_legend />
@@ -101,7 +101,7 @@ defmodule NornsWeb.AgentLive do
         <div class="space-y-1">
           <%= for sub <- @archived do %>
             <.link navigate={"/subagents/#{sub.id}"}
-              class="flex items-center gap-3 border border-dashed border-gray-300 dark:border-gray-700 rounded px-3 py-2 opacity-70 hover:opacity-100">
+              class="flex flex-wrap items-center gap-x-3 gap-y-0.5 border border-dashed border-gray-300 dark:border-gray-700 rounded px-3 py-2 opacity-70 hover:opacity-100">
               <span class="text-sm text-gray-700 dark:text-gray-300"><%= sub.name %></span>
               <span class="ml-auto text-xs text-gray-500">archived <.local_time id={"archived-sub-#{sub.id}"} at={sub.archived_at} /></span>
             </.link>
@@ -121,10 +121,10 @@ defmodule NornsWeb.AgentLive do
         <div class="space-y-1">
           <%= for run <- @active_runs do %>
             <.link navigate={"/subagents/#{run.subagent_id}/runs/#{run.id}"} data-run={run.id}
-              class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
-              <span class={["w-2 h-2 rounded-full animate-pulse-dot", if(run.status == "waiting", do: "bg-yellow-400", else: "bg-blue-400")]}></span>
-              <span class="text-sm text-gray-900 dark:text-white"><%= run.subagent && run.subagent.name %></span>
-              <span class="text-xs text-gray-500">Run #<%= run.id %> · <%= run.status %></span>
+              class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+              <span class={["w-2 h-2 rounded-full animate-pulse-dot shrink-0", if(run.status == "waiting", do: "bg-yellow-400", else: "bg-blue-400")]}></span>
+              <span class="text-sm text-gray-900 dark:text-white whitespace-nowrap"><%= run.subagent && run.subagent.name %></span>
+              <span class="text-xs text-gray-500 whitespace-nowrap">Run #<%= run.id %> · <%= run.status %></span>
               <%= if cause = Story.cause_id(run) do %>
                 <span class="text-xs text-gray-500">from run #<%= cause %></span>
               <% end %>

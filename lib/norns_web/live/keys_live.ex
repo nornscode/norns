@@ -96,8 +96,8 @@ defmodule NornsWeb.KeysLive do
           <p class="text-xs text-gray-500">No keys yet.</p>
         <% end %>
         <%= for key <- @keys do %>
-          <div class="flex items-center gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-            <span class="text-sm text-gray-900 dark:text-white"><%= key.name %></span>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2">
+            <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= key.name %></span>
             <span class="text-xs text-gray-500"><%= describe(key, @agents) %></span>
             <span class="text-xs text-gray-400"><%= Calendar.strftime(key.inserted_at, "%Y-%m-%d") %></span>
             <button phx-click="revoke_key" phx-value-name={key.name}
@@ -111,7 +111,7 @@ defmodule NornsWeb.KeysLive do
         <div>
           <label class="text-xs text-gray-500 block mb-1">New key name</label>
           <input type="text" name="name" required placeholder="goodhype-prod"
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+            class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
         </div>
         <div class="text-sm text-gray-900 dark:text-white space-y-1">
           <label class="flex items-center gap-2">

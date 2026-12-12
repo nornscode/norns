@@ -46,7 +46,7 @@ defmodule NornsWeb.ToolsLive do
         <p class="text-xs text-gray-500 dark:text-gray-600 mb-8">No tool calls yet.</p>
       <% else %>
         <div class="overflow-x-auto mb-8">
-          <table id="tool-health" class="w-full text-xs text-left">
+          <table id="tool-health" class="w-full text-xs text-left whitespace-nowrap">
             <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
               <tr>
                 <th class="py-1 pr-4">Tool</th>
@@ -86,12 +86,12 @@ defmodule NornsWeb.ToolsLive do
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Built-in</h2>
       <div class="space-y-1 mb-8">
         <%= for tool <- @built_in do %>
-          <div class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-            <div>
+          <div class="flex items-start sm:items-center justify-between gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2">
+            <div class="min-w-0">
               <span class="text-sm text-gray-900 dark:text-white"><%= tool.name %></span>
-              <span class="text-xs text-gray-500 ml-3"><%= tool.description %></span>
+              <span class="block sm:inline text-xs text-gray-500 mt-0.5 sm:mt-0 sm:ml-3"><%= tool.description %></span>
             </div>
-            <span class={"text-xs #{if tool.source == :builtin, do: "text-yellow-700 dark:text-yellow-600", else: "text-green-700 dark:text-green-600"}"}>
+            <span class={"shrink-0 text-xs #{if tool.source == :builtin, do: "text-yellow-700 dark:text-yellow-600", else: "text-green-700 dark:text-green-600"}"}>
               <%= if tool.source == :builtin, do: "builtin", else: "local" %>
             </span>
           </div>
@@ -104,12 +104,12 @@ defmodule NornsWeb.ToolsLive do
       <% else %>
         <div class="space-y-1">
           <%= for tool <- @worker_tools do %>
-            <div class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-              <div>
+            <div class="flex items-start sm:items-center justify-between gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2">
+              <div class="min-w-0">
                 <span class="text-sm text-gray-900 dark:text-white"><%= tool.name %></span>
-                <span class="text-xs text-gray-500 ml-3"><%= tool.description %></span>
+                <span class="block sm:inline text-xs text-gray-500 mt-0.5 sm:mt-0 sm:ml-3"><%= tool.description %></span>
               </div>
-              <span class="text-xs text-blue-700 dark:text-blue-600">remote</span>
+              <span class="shrink-0 text-xs text-blue-700 dark:text-blue-600">remote</span>
             </div>
           <% end %>
         </div>
