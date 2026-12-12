@@ -55,9 +55,9 @@ defmodule NornsWeb.SubagentLive do
       <.link navigate={"/agents/#{@agent_slug}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= @agent_slug %></.link>
     </div>
 
-    <div class="flex items-center gap-3 mb-6">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", status_color(@state)]}></span>
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @subagent.name %></h1>
+      <h1 class="text-xl font-bold text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= @subagent.name %></h1>
       <span class="text-xs text-gray-500"><%= @subagent.model %></span>
       <.role_badge role={@role} />
       <%= if @subagent.role do %>
@@ -118,7 +118,7 @@ defmodule NornsWeb.SubagentLive do
       </div>
     </div>
 
-    <div class="flex items-center gap-6 text-sm mb-6 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm mb-6 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
       <div>
         <span class="text-xs text-gray-500">Status:</span>
         <span class="ml-1"><%= if @state, do: @state.status, else: "stopped" %></span>
@@ -144,7 +144,7 @@ defmodule NornsWeb.SubagentLive do
 
       <%= if @editing_config do %>
         <form phx-submit="save_config" class="space-y-3">
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="text-xs text-gray-500 block mb-1">Model</label>
               <input type="text" name="model" value={@subagent.model}
@@ -192,7 +192,7 @@ defmodule NornsWeb.SubagentLive do
           </button>
         </form>
       <% else %>
-        <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1 text-sm">
           <div>
             <span class="text-gray-500">Model:</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @subagent.model %></span>
@@ -221,7 +221,7 @@ defmodule NornsWeb.SubagentLive do
     <div class="flex items-center gap-3 mb-6">
       <form phx-submit="send_message" class="flex items-center gap-2 flex-1">
         <input type="text" name="content" value={@message} placeholder="Send a message..."
-          class="flex-1 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-600 focus:outline-none focus:border-gray-500" />
+          class="min-w-0 flex-1 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-600 focus:outline-none focus:border-gray-500" />
         <button type="submit" class="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 border border-blue-300 dark:border-blue-900 px-3 py-1.5 rounded">
           send
         </button>
@@ -258,7 +258,7 @@ defmodule NornsWeb.SubagentLive do
           <% end %>
           <div class="space-y-1">
             <%= for run <- runs do %>
-              <.link navigate={"/subagents/#{run.subagent_id}/runs/#{run.id}"} class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+              <.link navigate={"/subagents/#{run.subagent_id}/runs/#{run.id}"} class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
                 <div class="flex items-center gap-3 min-w-0">
                   <span class={["w-1.5 h-1.5 rounded-full shrink-0", run_status_color(run.status)]}></span>
                   <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">Run #<%= run.id %></span>
@@ -267,7 +267,7 @@ defmodule NornsWeb.SubagentLive do
                     <span class="text-xs text-gray-500 truncate"><%= preview %></span>
                   <% end %>
                 </div>
-                <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 ml-3" />
+                <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 pl-[18px] sm:pl-0 sm:ml-3" />
               </.link>
             <% end %>
           </div>

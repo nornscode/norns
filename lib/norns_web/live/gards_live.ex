@@ -54,7 +54,7 @@ defmodule NornsWeb.GardsLive do
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
       </div>
     <% else %>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">Gards</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
@@ -67,8 +67,8 @@ defmodule NornsWeb.GardsLive do
       <% else %>
         <div class="space-y-2">
           <%= for %{gard: gard, ports: ports, worker: worker} <- @gards do %>
-            <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-3">
-              <div class="flex items-center gap-3">
+            <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class={status_class(gard.status)}>●</span>
                 <span class="text-sm text-gray-900 dark:text-white"><%= gard.name || "gard_#{gard.id}" %></span>
                 <span class="text-xs text-gray-500">#<%= gard.id %></span>

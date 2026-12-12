@@ -84,16 +84,16 @@ defmodule NornsWeb.RunsLive do
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
       </div>
     <% else %>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">Runs</h1>
-        <form id="runs-filter" phx-change="filter" class="flex items-center gap-2">
+        <form id="runs-filter" phx-change="filter" class="flex items-center gap-2 w-full sm:w-auto">
           <select name="subagent_id"
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
+            class="min-w-0 flex-1 sm:flex-none bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
             <option value="">all subagents</option>
             <option :for={subagent <- @subagents} value={subagent.id} selected={subagent.id == @subagent_id}><%= subagent.name %></option>
           </select>
           <select name="status"
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
+            class="min-w-0 flex-1 sm:flex-none bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500">
             <option value="">any status</option>
             <option :for={status <- statuses()} value={status} selected={status == @status}><%= status %></option>
           </select>
@@ -105,18 +105,18 @@ defmodule NornsWeb.RunsLive do
       <% else %>
         <div class="space-y-1">
           <.link :for={run <- @runs} id={"run-#{run.id}"} navigate={"/runs/#{run.id}" <> filter_query(@subagent_id, @status)}
-            class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+            class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
             <div class="flex items-center gap-3 min-w-0">
               <span class={["w-1.5 h-1.5 rounded-full shrink-0", status_color(run.status)]}></span>
               <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">Run #<%= run.id %></span>
               <span class="text-xs text-gray-900 dark:text-gray-200 shrink-0"><%= subagent_name(run) %></span>
               <span class="text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.status %></span>
-              <span class="text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.trigger_type %></span>
+              <span class="hidden sm:inline text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.trigger_type %></span>
               <%= if preview = input_preview(run) do %>
                 <span class="text-xs text-gray-500 truncate"><%= preview %></span>
               <% end %>
             </div>
-            <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 ml-3" />
+            <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 pl-[18px] sm:pl-0 sm:ml-3" />
           </.link>
         </div>
         <p :if={length(@runs) == limit()} class="text-xs text-gray-500 dark:text-gray-600 mt-3">
