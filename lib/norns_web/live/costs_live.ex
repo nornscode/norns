@@ -75,7 +75,7 @@ defmodule NornsWeb.CostsLive do
         <p>Not authenticated. Sign in to view costs.</p>
       </div>
     <% else %>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">
           <%= if @subagent_id do %>
             <.link patch={costs_path(nil, filters(@days, @agent_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</.link>
@@ -110,7 +110,7 @@ defmodule NornsWeb.CostsLive do
 
   defp overview(assigns) do
     ~H"""
-    <div class="grid grid-cols-4 gap-4 mb-6">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 mb-6">
       <.tile label="Total" value={usd(@report.total)} />
       <.tile label="LLM calls" value={count(@report.tokens.calls)} />
       <.tile label="Input / output tokens" value={"#{count(@report.tokens.input)} / #{count(@report.tokens.output)}"} />
@@ -124,7 +124,8 @@ defmodule NornsWeb.CostsLive do
     <%= if @report.subagents == [] do %>
       <p class="text-xs text-gray-500">No LLM calls in this window.</p>
     <% else %>
-      <table class="w-full text-sm">
+      <div class="overflow-x-auto">
+      <table class="w-full text-sm whitespace-nowrap [&_th+th]:pl-4 [&_td+td]:pl-4">
         <thead class="text-xs text-gray-500 text-left">
           <tr>
             <th class="py-1 font-normal">Subagent</th>
@@ -148,20 +149,21 @@ defmodule NornsWeb.CostsLive do
           </tr>
         </tbody>
       </table>
+      </div>
     <% end %>
     """
   end
 
   defp subagent_detail(assigns) do
     ~H"""
-    <div class="grid grid-cols-4 gap-4 mb-6">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 mb-6">
       <.tile label="Own" value={usd(@report.own)} />
       <.tile label="With sub-agents" value={usd(@report.rollup)} />
       <.tile label="Input / output tokens" value={"#{count(@report.tokens.input)} / #{count(@report.tokens.output)}"} />
       <.tile label="Cache hit rate" value={pct(@report.tokens.cache_read, @report.tokens.input)} />
     </div>
 
-    <div class="flex items-center justify-between mb-2">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-2">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Daily spend</h2>
       <div class="flex gap-4 text-xs text-gray-500">
         <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-blue-600"></span>own</span>
@@ -174,7 +176,8 @@ defmodule NornsWeb.CostsLive do
     <%= if @report.models == [] do %>
       <p class="text-xs text-gray-500">No LLM calls of its own in this window.</p>
     <% else %>
-      <table class="w-full text-sm">
+      <div class="overflow-x-auto">
+      <table class="w-full text-sm whitespace-nowrap [&_th+th]:pl-4 [&_td+td]:pl-4">
         <thead class="text-xs text-gray-500 text-left">
           <tr>
             <th class="py-1 font-normal">Model</th>
@@ -202,15 +205,16 @@ defmodule NornsWeb.CostsLive do
           </tr>
         </tbody>
       </table>
+      </div>
     <% end %>
 
-    <div class="grid grid-cols-2 gap-8 mt-8">
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mt-8">
       <div>
         <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Sub-agents it launched</h2>
         <%= if @report.subagents == [] do %>
           <p class="text-xs text-gray-500">None in this window.</p>
         <% else %>
-          <table class="w-full text-sm">
+          <table class="w-full text-sm [&_td+td]:pl-3">
             <tr :for={s <- @report.subagents} id={"subagent-cost-#{s.subagent_id}"} class="border-t border-gray-200 dark:border-gray-800">
               <td class="py-1.5"><.link patch={costs_path(s.subagent_id, filters(@days, @agent_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= s.name %></.link></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(s.tokens.calls) %> calls</td>
@@ -224,7 +228,7 @@ defmodule NornsWeb.CostsLive do
         <%= if @report.top_runs == [] do %>
           <p class="text-xs text-gray-500">None in this window.</p>
         <% else %>
-          <table class="w-full text-sm">
+          <table class="w-full text-sm [&_td+td]:pl-3">
             <tr :for={r <- @report.top_runs} id={"run-cost-#{r.run_id}"} class="border-t border-gray-200 dark:border-gray-800">
               <td class="py-1.5"><.link navigate={"/runs/#{r.run_id}"} class="text-blue-600 dark:text-blue-400 hover:underline">run <%= r.run_id %></.link></td>
               <td class="py-1.5 text-right tabular-nums text-gray-500"><%= count(r.tokens.calls) %> calls, max context <%= count(r.tokens.max_input) %></td>

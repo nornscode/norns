@@ -67,7 +67,7 @@ defmodule NornsWeb.WorkersLive do
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
       </div>
     <% else %>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">Workers</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
@@ -80,10 +80,10 @@ defmodule NornsWeb.WorkersLive do
       <% else %>
         <div class="space-y-2">
           <%= for worker <- @workers do %>
-            <div id={"worker-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-3">
-              <div class="flex items-center gap-3">
+            <div id={"worker-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class={if worker.draining, do: "text-yellow-600", else: "text-green-600"}>●</span>
-                <span class="text-sm text-gray-900 dark:text-white"><%= worker.worker_id %></span>
+                <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
                 <span class="text-xs text-gray-500"><%= if worker.draining, do: "draining", else: "ready" %></span>
                 <%= for cap <- worker.capabilities do %>
                   <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
@@ -114,10 +114,10 @@ defmodule NornsWeb.WorkersLive do
         </p>
         <div class="space-y-2">
           <%= for worker <- @asleep do %>
-            <div id={"asleep-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-3">
-              <div class="flex items-center gap-3">
+            <div id={"asleep-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class="text-gray-400 dark:text-gray-600">●</span>
-                <span class="text-sm text-gray-900 dark:text-white"><%= worker.worker_id %></span>
+                <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
                 <span class="text-xs text-gray-500">asleep</span>
                 <%= for cap <- worker.capabilities do %>
                   <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
@@ -146,7 +146,7 @@ defmodule NornsWeb.WorkersLive do
 
   defp tool_list(assigns) do
     ~H"""
-    <div class="mt-2 text-xs text-gray-600 dark:text-gray-400 pl-6">
+    <div class="mt-2 text-xs text-gray-600 dark:text-gray-400 sm:pl-6 [overflow-wrap:anywhere]">
       <%= if @worker.tools == [] do %>
         no tools
       <% else %>

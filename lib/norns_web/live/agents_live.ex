@@ -113,24 +113,29 @@ defmodule NornsWeb.AgentsLive do
           <thead class="text-xs text-gray-500 text-left bg-gray-50 dark:bg-gray-900">
             <tr>
               <th class="px-4 py-2 font-normal">Agent</th>
-              <th class="px-4 py-2 font-normal text-right whitespace-nowrap">Subagents</th>
-              <th class="px-4 py-2 font-normal w-full">Entry points</th>
-              <th class="px-4 py-2"><span class="sr-only">Actions</span></th>
+              <th class="px-4 py-2 font-normal text-right whitespace-nowrap hidden sm:table-cell">Subagents</th>
+              <th class="px-4 py-2 font-normal w-full hidden sm:table-cell">Entry points</th>
+              <th class="px-3 sm:px-4 py-2"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             <tr :for={agent <- @agents} id={"agent-#{agent.id}"} class="border-t border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900/50">
-              <td class="px-4 py-2 whitespace-nowrap align-top">
-                <.link navigate={"/agents/#{agent.slug}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
-                <code class="ml-2 text-xs text-gray-500"><%= agent.slug %></code>
+              <td class="px-4 py-2 align-top">
+                <div class="whitespace-nowrap">
+                  <.link navigate={"/agents/#{agent.slug}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
+                  <code class="ml-2 text-xs text-gray-500"><%= agent.slug %></code>
+                </div>
+                <%!-- Phones have no room for the count and entry point columns: show them under the name. --%>
+                <div class="sm:hidden mt-1 text-xs text-gray-500"><% n = Map.get(@counts, agent.id, 0) %><%= n %> <%= if n == 1, do: "subagent", else: "subagents" %></div>
+                <div class="sm:hidden mt-1.5"><.entry_chips doors={@doors[agent.id] || []} /></div>
               </td>
-              <td class="px-4 py-2 text-right tabular-nums whitespace-nowrap align-top text-gray-700 dark:text-gray-300">
+              <td class="px-4 py-2 text-right tabular-nums whitespace-nowrap align-top text-gray-700 dark:text-gray-300 hidden sm:table-cell">
                 <%= Map.get(@counts, agent.id, 0) %>
               </td>
-              <td class="px-4 py-2 align-top">
+              <td class="px-4 py-2 align-top hidden sm:table-cell">
                 <.entry_chips doors={@doors[agent.id] || []} />
               </td>
-              <td class="px-4 py-2 text-right whitespace-nowrap align-top">
+              <td class="px-3 sm:px-4 py-2 text-right whitespace-nowrap align-top">
                 <button :if={agent.slug != "default"} phx-click="delete_agent" phx-value-id={agent.id}
                   data-confirm={"Archive #{agent.name} and its subagents? They leave the lists and stop taking runs. Their runs stay. Pushing its definition again brings it back."}
                   class="text-xs text-gray-400 hover:text-red-600">archive</button>
@@ -147,7 +152,7 @@ defmodule NornsWeb.AgentsLive do
         <%= if @show_archived do %>
           <div id="archived-agents" class="space-y-2 mb-3">
             <%= for agent <- @archived do %>
-              <div class="flex items-center gap-3 border border-dashed border-gray-300 dark:border-gray-700 rounded px-4 py-2 opacity-70">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border border-dashed border-gray-300 dark:border-gray-700 rounded px-4 py-2 opacity-70">
                 <.link navigate={"/agents/#{agent.slug}"} class="text-sm text-gray-600 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
                 <code class="text-xs text-gray-500"><%= agent.slug %></code>
                 <span class="text-xs text-gray-500">archived <.local_time id={"archived-#{agent.id}"} at={agent.archived_at} /></span>
@@ -159,19 +164,19 @@ defmodule NornsWeb.AgentsLive do
         <% end %>
       <% end %>
 
-      <form phx-submit="create_agent" class="flex items-end gap-2 mb-10">
+      <form phx-submit="create_agent" class="flex flex-col sm:flex-row sm:items-end gap-2 mb-10">
         <div>
           <label class="text-xs text-gray-500 block mb-1">New agent</label>
           <input type="text" name="name" required placeholder="GoodHype"
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+            class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
         </div>
         <div>
           <label class="text-xs text-gray-500 block mb-1">Slug (optional)</label>
           <input type="text" name="slug" placeholder="goodhype"
-            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+            class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
         </div>
         <button type="submit"
-          class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Create agent</button>
+          class="self-start sm:self-auto text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Create agent</button>
       </form>
 
     <% end %>

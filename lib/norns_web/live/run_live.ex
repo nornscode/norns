@@ -60,7 +60,7 @@ defmodule NornsWeb.RunLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <nav id="run-breadcrumbs" class="mb-6 flex items-center gap-2 text-xs text-gray-500">
+    <nav id="run-breadcrumbs" class="mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
       <%= if @from_subagent? do %>
         <.link navigate="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</.link>
         <span class="text-gray-400 dark:text-gray-700">/</span>
@@ -76,7 +76,7 @@ defmodule NornsWeb.RunLive do
       <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
     </nav>
 
-    <div class="flex items-center gap-3 mb-6">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
@@ -99,7 +99,7 @@ defmodule NornsWeb.RunLive do
     <% end %>
 
     <%!-- Run info --%>
-    <div class="grid grid-cols-5 gap-4 mb-6">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="text-xs text-gray-500">Trigger</div>
         <div class="text-sm">
@@ -151,7 +151,7 @@ defmodule NornsWeb.RunLive do
               <.link navigate={story_path(@from_subagent?, r)}
                 style={"margin-left: #{min(entry.depth, 6) * 20}px"}
                 class={[
-                  "flex items-center gap-3 rounded px-3 py-2 border",
+                  "flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-0.5 rounded px-3 py-2 border",
                   r.id == @run.id && "bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-800",
                   r.id != @run.id && "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700"
                 ]}>
@@ -159,8 +159,8 @@ defmodule NornsWeb.RunLive do
                 <span class="text-sm text-gray-900 dark:text-white shrink-0"><%= subagent_label(r.subagent) %></span>
                 <span class="text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
                 <span class="text-xs text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded px-1.5 shrink-0"><%= origin_label(r) %></span>
-                <span class="text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
-                <span class="ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} /></span>
+                <span class="hidden sm:block text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
+                <span class="w-full sm:w-auto sm:ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} /></span>
               </.link>
             </li>
           <% end %>
@@ -205,16 +205,16 @@ defmodule NornsWeb.RunLive do
     <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Event Log</h2>
     <div class="space-y-1">
       <%= for event <- Enum.reverse(@events) do %>
-        <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <span class="text-xs text-gray-500 dark:text-gray-600 w-6 text-right"><%= event.sequence %></span>
-              <span class={["text-xs font-medium", event_type_color(event.event_type)]}><%= event.event_type %></span>
-              <span class="text-xs text-gray-500"><%= event_summary(event) %></span>
+        <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere]">
+          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div class="flex items-baseline gap-x-3 min-w-0">
+              <span class="text-xs text-gray-500 dark:text-gray-600 w-6 text-right shrink-0"><%= event.sequence %></span>
+              <span class={["text-xs font-medium shrink-0", event_type_color(event.event_type)]}><%= event.event_type %></span>
+              <span class="text-xs text-gray-500 min-w-0"><%= event_summary(event) %></span>
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-3 ml-9 sm:ml-0">
               <%= if event.event_type == "llm_response" and is_integer(event.payload["step"]) do %>
-                <button phx-click="fork" phx-value-step={event.payload["step"]} title="Start a new run from the history after this step" class="text-xs text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 border border-purple-300 dark:border-purple-900 px-2 py-0.5 rounded">
+                <button phx-click="fork" phx-value-step={event.payload["step"]} title="Start a new run from the history after this step" class="whitespace-nowrap text-xs text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 border border-purple-300 dark:border-purple-900 px-2 py-0.5 rounded">
                   fork from step <%= event.payload["step"] %>
                 </button>
               <% end %>

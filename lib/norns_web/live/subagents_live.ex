@@ -73,7 +73,7 @@ defmodule NornsWeb.SubagentsLive do
         </form>
       </div>
     <% else %>
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">Subagents</h1>
         <div class="flex items-center gap-3">
           <span class="text-xs text-gray-500 dark:text-gray-600"><%= length(@subagents) %> subagents</span>
@@ -85,7 +85,7 @@ defmodule NornsWeb.SubagentsLive do
       </div>
 
       <%!-- Filters --%>
-      <div id="agent-filters" class="flex flex-wrap items-center gap-4 mb-4 text-xs">
+      <div id="agent-filters" class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-4 text-xs">
         <div class="flex items-center rounded border border-gray-300 dark:border-gray-700 overflow-hidden">
           <.link patch={filter_path(@agent_filter, false)} id="filter-entry-points"
             class={["px-2 py-1", if(@show_subagents, do: "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300", else: "bg-gray-200 dark:bg-gray-800 text-gray-900 dark:text-white")]}>
@@ -121,7 +121,7 @@ defmodule NornsWeb.SubagentsLive do
             </div>
           <% end %>
           <form phx-submit="create_agent" class="space-y-3">
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="text-xs text-gray-500 block mb-1">Name</label>
                 <input type="text" name="name" required placeholder="my-subagent"
@@ -171,11 +171,11 @@ defmodule NornsWeb.SubagentsLive do
         <div class="space-y-2">
           <%= for subagent <- @subagents do %>
             <% state = Map.get(@subagent_states, subagent.id) %>
-            <div class="flex items-center justify-between bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-3">
-              <div class="flex items-center gap-3">
-                <span class={["w-2 h-2 rounded-full", status_color(state)]}>
+            <div class="flex items-center justify-between gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                <span class={["w-2 h-2 rounded-full shrink-0", status_color(state)]}>
                 </span>
-                <.link navigate={"/subagents/#{subagent.id}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400">
+                <.link navigate={"/subagents/#{subagent.id}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 [overflow-wrap:anywhere]">
                   <%= subagent.name %>
                 </.link>
                 <span class="text-xs text-gray-500 dark:text-gray-600"><%= subagent.model %></span>
@@ -195,7 +195,7 @@ defmodule NornsWeb.SubagentsLive do
                   <% end %>
                 <% end %>
               </div>
-              <span class="text-xs text-gray-500">
+              <span class="text-xs text-gray-500 shrink-0">
                 <%= if state && state.status not in [:stopped, :idle, nil], do: "step #{state.step}", else: "idle" %>
               </span>
             </div>
