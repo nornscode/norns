@@ -4,6 +4,10 @@ defmodule NornsWeb.AgentLive do
   they launch to the right. See `Norns.Subagents.Graph` for where the edges
   come from.
 
+  Below the graph, the tools its subagents may call, by pack
+  (`Norns.Tools.Catalog.allowed/2`), with any that no live worker serves
+  flagged. Where tools come from is the tools page's business.
+
   The page is live: it listens on the agent's run topic
   (`Norns.Runs.agent_topic/1`), and subagents with a run going light up, as
   do the edges a running subagent was launched along.
@@ -32,6 +36,7 @@ defmodule NornsWeb.AgentLive do
       {:ok,
        socket
        |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil)
+       |> assign(tools: Norns.Tools.Catalog.allowed(account.id, agent.id))
        |> load()}
     else
       _ -> {:ok, push_navigate(assign(socket, current_account: nil), to: "/")}
@@ -94,6 +99,8 @@ defmodule NornsWeb.AgentLive do
       </div>
       <.graph_legend />
     <% end %>
+
+    <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
 
     <%= if @archived != [] do %>
       <div id="archived-subagents" class="mt-8">
@@ -219,6 +226,60 @@ defmodule NornsWeb.AgentLive do
 
     for {cause, to} <- causes, from = subagent_of[cause], into: MapSet.new(), do: {from, to}
   end
+
+  attr :tools, :map, required: true
+  attr :agent, :map, required: true
+
+  defp tools_section(assigns) do
+    ~H"""
+    <div id="agent-tools" class="mt-8">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        Tools <.link navigate={"/tools?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">where they come from &rarr;</.link>
+      </h2>
+      <p :if={@tools.open != []} id="open-subagents" class="text-xs text-gray-500 mb-2">
+        No allowlist, so offered every tool this agent's workers serve: <span class="text-gray-700 dark:text-gray-300"><%= Enum.join(@tools.open, ", ") %></span>
+      </p>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[40rem] table-fixed text-xs text-left">
+          <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
+            <tr>
+              <th class="py-1 pr-4 font-normal w-52">Pack</th>
+              <th class="py-1 pr-4 font-normal">Tools</th>
+              <th class="py-1 font-normal w-56">Offered to</th>
+            </tr>
+          </thead>
+          <tbody class="text-gray-900 dark:text-white">
+            <tr :for={p <- @tools.packs} id={"agent-pack-#{p.pack || "none"}"} class="border-b border-gray-100 dark:border-gray-900 align-top">
+              <td class="py-1.5 pr-4">
+                <.link navigate={"/tools/packs/#{p.pack || "_none"}?agent_id=#{@agent.id}"} class="font-medium hover:underline"><%= p.pack || "no pack" %></.link>
+                <span :if={p.missing?} class="block mt-0.5 text-red-700 dark:text-red-500">no worker serves this pack</span>
+                <span :if={not_live(p.tools) > 0} class="block mt-0.5 text-yellow-700 dark:text-yellow-500"><%= not_live(p.tools) %> without a live worker</span>
+              </td>
+              <td class="py-1.5 pr-4 leading-5">
+                <span :for={{t, i} <- Enum.with_index(p.tools)} class="whitespace-nowrap" title={tool_title(t)}><span :if={i > 0} class="text-gray-400">, </span><span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{tool_dot(t.status)}"}></span><%= if t.status == :missing do %><span class="text-red-700 dark:text-red-500"><%= t.name %></span><% else %><.link navigate={"/tools/#{t.name}?agent_id=#{@agent.id}"} class="hover:underline"><%= t.name %></.link><% end %></span>
+              </td>
+              <td class="py-1.5 text-gray-600 dark:text-gray-400"><%= Enum.join(p.subagents, ", ") %></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-xs text-gray-500 mt-2">
+        Green: a worker serving it is connected. Grey: its worker is asleep and wakes on a call. Red: no worker serving it has been seen lately, or none ever registered it.
+      </p>
+    </div>
+    """
+  end
+
+  defp not_live(tools), do: Enum.count(tools, &(&1.status != :live))
+
+  defp tool_dot(:live), do: "bg-green-500"
+  defp tool_dot(:asleep), do: "bg-gray-400"
+  defp tool_dot(_), do: "bg-red-500"
+
+  defp tool_title(%{status: :missing}), do: "Allowed, but no worker of this agent has registered it"
+  defp tool_title(%{status: :live}), do: "Served by a connected worker"
+  defp tool_title(%{status: :asleep}), do: "Its worker is asleep"
+  defp tool_title(%{status: :gone}), do: "Its workers have gone"
 
   defp graph_legend(assigns) do
     ~H"""

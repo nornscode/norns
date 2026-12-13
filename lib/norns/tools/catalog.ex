@@ -139,6 +139,60 @@ defmodule Norns.Tools.Catalog do
     |> Enum.sort_by(&{&1.pack || "~", &1.name})
   end
 
+  @doc """
+  What the subagents of agent `agent_id` may call, grouped by pack: the
+  Agent page's tools section. Worker tools only; built-ins are not listed.
+
+  Returns `%{packs: [...], open: [names]}`. `open` names the subagents with
+  no allowlist, offered every tool this agent's workers serve. Each pack
+  (`nil` for tools in none) is `%{pack, tools, subagents, missing?}`: `tools`
+  are `entries/2` entries offered to at least one subagent, plus a
+  `%{name, status: :missing}` stub for each name an allowlist names that no
+  worker of this agent serves; `subagents` are the names offered any of it,
+  or naming the pack; `missing?` when a subagent names the pack but no
+  worker serves anything in it. A tool whose status is not `:live` cannot
+  be called right now.
+  """
+  @spec allowed(integer(), integer()) :: %{packs: [map()], open: [String.t()]}
+  def allowed(account_id, agent_id) do
+    entries = entries(account_id, agent_id: agent_id)
+    policies = for s <- Norns.Subagents.list_subagents(account_id, [agent_id]), do: {s.name, ToolPolicy.from_config(s.model_config)}
+    served = MapSet.new(entries, & &1.name)
+    served_packs = entries |> Enum.map(& &1.pack) |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+    offered = Enum.filter(entries, &(&1.offered_to != []))
+
+    missing =
+      for {name, %ToolPolicy{mode: :allowlist} = p} <- policies,
+          tool <- p.allowed_tools,
+          not MapSet.member?(served, tool),
+          not Builtins.builtin?(tool),
+          reduce: %{} do
+        acc -> Map.update(acc, tool, [name], &[name | &1])
+      end
+      |> Enum.map(fn {tool, names} -> %{name: tool, status: :missing, pack: nil, offered_to: Enum.sort(names)} end)
+
+    named_packs =
+      for {name, %ToolPolicy{mode: :allowlist} = p} <- policies, pack <- p.packs, reduce: %{} do
+        acc -> Map.update(acc, pack, [name], &[name | &1])
+      end
+
+    by_pack = Enum.group_by(offered ++ missing, & &1.pack)
+    packs = by_pack |> Map.keys() |> Enum.concat(Map.keys(named_packs)) |> Enum.uniq()
+
+    %{
+      open: for({name, %ToolPolicy{mode: :open}} <- policies, do: name) |> Enum.sort(),
+      packs:
+        packs
+        |> Enum.map(fn pack ->
+          tools = by_pack |> Map.get(pack, []) |> Enum.sort_by(&{&1.status == :missing, &1.name})
+          subagents = (Enum.flat_map(tools, & &1.offered_to) ++ Map.get(named_packs, pack, [])) |> Enum.uniq() |> Enum.sort()
+          %{pack: pack, tools: tools, subagents: subagents, missing?: pack != nil and not MapSet.member?(served_packs, pack)}
+        end)
+        |> Enum.sort_by(&{&1.pack == nil, &1.pack})
+    }
+  end
+
   @status_rank %{live: 0, asleep: 1, gone: 2}
 
   defp entry(name, servings, health, subagents) do
