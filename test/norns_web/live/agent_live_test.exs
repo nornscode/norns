@@ -46,6 +46,28 @@ defmodule NornsWeb.AgentLiveTest do
     assert render(view) =~ ~r/(×|&times;)1/
   end
 
+  test "lists the tools its subagents may use, by pack, and flags ones no live worker serves", %{conn: conn, account: account} do
+    agent = Agents.default_agent!(account.id)
+    t = fn name, pack -> %{"name" => name, "description" => name, "input_schema" => %{}, "pack" => pack} end
+
+    :ok = Norns.Tools.WorkerTools.record(account.id, "bubbo", [t.("provision", "coding"), t.("ping", nil)])
+    :ok = Norns.Workers.WorkerRegistry.register_worker(account.id, "bubbo", self(), [t.("provision", "coding"), t.("ping", nil)])
+    on_exit(fn -> Norns.Workers.WorkerRegistry.unregister_worker(account.id, "bubbo") end)
+
+    create_subagent(account, %{name: "coder", model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["coding", "mail"], "allowed_tools" => ["ping", "mac_exec"]}}})
+    create_subagent(account, %{name: "open-one"})
+
+    {:ok, view, _html} = live(conn, "/agents/#{agent.slug}")
+
+    assert has_element?(view, "#agent-pack-coding", "provision")
+    assert has_element?(view, "#agent-pack-coding", "coder")
+    assert has_element?(view, "#agent-pack-coding a[href='/tools/provision?agent_id=#{agent.id}']")
+    assert has_element?(view, "#agent-pack-mail", "no worker serves this pack")
+    assert has_element?(view, "#agent-pack-none", "mac_exec")
+    assert has_element?(view, "#agent-pack-none", "1 without a live worker")
+    assert has_element?(view, "#open-subagents", "open-one")
+  end
+
   test "another account's agent redirects", %{conn: conn} do
     other = create_account()
     agent = Agents.default_agent!(other.id)
