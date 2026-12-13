@@ -388,7 +388,7 @@ defmodule NornsWeb.ToolsLive do
   end
 
   defp agents_label(nil, _names), do: "every agent"
-  defp agents_label(ids, names), do: ids |> Enum.map(&Map.get(names, &1, "agent #{&1}")) |> Enum.join(", ")
+  defp agents_label(ids, names), do: Enum.map_join(ids, ", ", &Map.get(names, &1, "agent #{&1}"))
 
   defp tool_path(name), do: "/tools/#{URI.encode(name, &URI.char_unreserved?/1)}"
 
