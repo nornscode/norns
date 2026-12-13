@@ -13,16 +13,29 @@ defmodule NornsWeb.ToolsLiveTest do
 
   defp tool_def(name, extra \\ %{}), do: Map.merge(%{"name" => name, "description" => "does #{name}", "input_schema" => %{}}, extra)
 
-  test "groups worker tools by pack, with who serves them", %{conn: conn, account: account} do
+  test "lists packs, each linking to its tools", %{conn: conn, account: account} do
     :ok = WorkerTools.record(account.id, "bubbo", [tool_def("provision_environment", %{"pack" => "coding"}), tool_def("ping")])
     create_subagent(account, %{name: "coder", model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["coding"]}}})
 
     {:ok, view, _html} = live(conn, "/tools")
 
-    assert has_element?(view, "#pack-coding #tool-provision_environment", "bubbo")
-    assert has_element?(view, "#pack-coding #tool-provision_environment", "coder")
-    assert has_element?(view, "#pack-none #tool-ping", "gone")
-    assert has_element?(view, "#pack-none #tool-ping", "none")
+    assert has_element?(view, "#pack-coding", "bubbo")
+    assert has_element?(view, "#pack-coding", "coder")
+    assert has_element?(view, "#pack-coding a[href='/tools/packs/coding']")
+    assert has_element?(view, "#pack-none a[href='/tools/packs/_none']")
+    refute has_element?(view, "#tool-provision_environment")
+  end
+
+  test "a pack's page lists its tools", %{conn: conn, account: account} do
+    :ok = WorkerTools.record(account.id, "bubbo", [tool_def("provision_environment", %{"pack" => "coding"}), tool_def("ping")])
+
+    {:ok, view, _html} = live(conn, "/tools/packs/coding")
+    assert has_element?(view, "#tool-provision_environment", "does provision_environment")
+    assert has_element?(view, "#tool-provision_environment", "gone")
+    refute has_element?(view, "#tool-ping")
+
+    {:ok, view, _html} = live(conn, "/tools/packs/_none")
+    assert has_element?(view, "#tool-ping")
   end
 
   test "says so when no worker has registered tools", %{conn: conn} do
