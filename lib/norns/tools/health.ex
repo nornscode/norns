@@ -56,7 +56,7 @@ defmodule Norns.Tools.Health do
   @doc """
   One row per tool name for `account_id`, busiest first. Options: `:agents`
   (an agent scope, default `:all`), `:since` (a `DateTime`, default 7 days
-  ago), `:subagent_id`.
+  ago), `:subagent_id`, `:name` (one tool).
   """
   def summary(account_id, opts \\ []) do
     since = Keyword.get_lazy(opts, :since, fn -> DateTime.add(DateTime.utc_now(), -7, :day) end)
@@ -65,6 +65,7 @@ defmodule Norns.Tools.Health do
     |> where([s], s.account_id == ^account_id and s.inserted_at >= ^since)
     |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
     |> maybe_subagent(Keyword.get(opts, :subagent_id))
+    |> maybe_name(Keyword.get(opts, :name))
     |> group_by([s], s.name)
     |> select([s], %{
       name: s.name,
@@ -91,6 +92,33 @@ defmodule Norns.Tools.Health do
     |> Repo.all()
     |> Enum.map(&normalize/1)
   end
+
+  @doc """
+  The latest calls of tool `name` in `account_id`, newest first: each with
+  `run_id`, `subagent_name`, `status`, `duration_ms`, `result_bytes` and
+  `inserted_at`. Options: `:agents` (default `:all`), `:limit` (default 20).
+  """
+  def recent(account_id, name, opts \\ []) do
+    CallStat
+    |> where([s], s.account_id == ^account_id and s.name == ^name)
+    |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
+    |> join(:left, [s], a in assoc(s, :subagent))
+    |> order_by([s], desc: s.inserted_at, desc: s.id)
+    |> limit(^Keyword.get(opts, :limit, 20))
+    |> select([s, a], %{
+      id: s.id,
+      run_id: s.run_id,
+      subagent_name: a.name,
+      status: s.status,
+      duration_ms: s.duration_ms,
+      result_bytes: s.result_bytes,
+      inserted_at: s.inserted_at
+    })
+    |> Repo.all()
+  end
+
+  defp maybe_name(query, nil), do: query
+  defp maybe_name(query, name), do: where(query, [s], s.name == ^name)
 
   defp maybe_subagent(query, nil), do: query
   defp maybe_subagent(query, subagent_id), do: where(query, [s], s.subagent_id == ^subagent_id)

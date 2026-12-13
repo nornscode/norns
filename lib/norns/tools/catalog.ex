@@ -87,11 +87,15 @@ defmodule Norns.Tools.Catalog do
   workers' last join (`Norns.Tools.WorkerTools`) and serverless workers'
   declarations. Several workers serving one name are copies of one tool
   when their definitions match (calls rotate between the live ones), and
-  `conflict?` when they don't.
+  `conflict?` when two workers that can serve the same agent advertise
+  different ones (a call could land on either). Workers of different agents
+  never meet in dispatch, so their differing `now` tools are not a conflict.
 
   Each entry: `name`, `pack`, `description`, `status` (`:live`, `:asleep`
   or `:gone`, the best of its workers), `last_seen_at`, `workers` (each
-  `%{worker_id, status, last_seen_at, gard_id}`), `conflict?`, `health` (the
+  `%{worker_id, status, last_seen_at, gard_id, agent_ids}`), `definitions`
+  (one per distinct definition: `hash`, `description`, `input_schema`,
+  `side_effect`, `pack`, `workers`), `conflict?`, `health` (the
   `Norns.Tools.Health` row for the last 7 days, or nil) and `offered_to`
   (names of the live subagents whose tool policy allows it).
 
@@ -140,6 +144,24 @@ defmodule Norns.Tools.Catalog do
   defp entry(name, servings, health, subagents) do
     servings = Enum.sort_by(servings, &{@status_rank[&1.status], &1.worker_id})
     lead = hd(servings)
+    worker_keys = [:worker_id, :status, :last_seen_at, :gard_id, :agent_ids]
+
+    definitions =
+      servings
+      |> Enum.group_by(& &1.hash)
+      |> Enum.map(fn {hash, same} ->
+        first = hd(same)
+
+        %{
+          hash: hash,
+          description: first.description,
+          input_schema: first.input_schema,
+          side_effect: first.side_effect,
+          pack: first.pack,
+          workers: Enum.map(same, &Map.take(&1, worker_keys))
+        }
+      end)
+      |> Enum.sort_by(fn d -> {@status_rank[hd(d.workers).status], -length(d.workers)} end)
 
     %{
       name: name,
@@ -147,12 +169,24 @@ defmodule Norns.Tools.Catalog do
       description: lead.description,
       status: lead.status,
       last_seen_at: servings |> Enum.map(& &1.last_seen_at) |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end),
-      workers: Enum.map(servings, &Map.take(&1, [:worker_id, :status, :last_seen_at, :gard_id])),
-      conflict?: servings |> Enum.map(& &1.hash) |> Enum.uniq() |> length() > 1,
+      workers: Enum.map(servings, &Map.take(&1, worker_keys)),
+      definitions: definitions,
+      conflict?: conflict?(servings),
       health: Map.get(health, name),
       offered_to: offered_to(subagents, servings, name, lead.pack)
     }
   end
+
+  # Two workers with different definitions that dispatch could both pick for
+  # one agent's call. NULL agent_ids serves every agent.
+  defp conflict?(servings) do
+    for(a <- servings, b <- servings, a.worker_id < b.worker_id, a.hash != b.hash, do: {a, b})
+    |> Enum.any?(fn {a, b} -> overlap?(a.agent_ids, b.agent_ids) end)
+  end
+
+  defp overlap?(nil, _), do: true
+  defp overlap?(_, nil), do: true
+  defp overlap?(a, b), do: Enum.any?(a, &(&1 in b))
 
   defp offered_to(subagents, servings, name, pack) do
     for {s, policy} <- subagents,
@@ -169,6 +203,8 @@ defmodule Norns.Tools.Catalog do
       name: get.(:name),
       pack: get.(:pack),
       description: get.(:description) || "",
+      input_schema: get.(:input_schema) || %{},
+      side_effect: get.(:side_effect) == true,
       agent_ids: agent_ids,
       gard_id: gard_id,
       last_seen_at: last_seen_at,

@@ -28,6 +28,7 @@ defmodule NornsWeb.Router do
     live "/runs/:id", RunLive
     live "/tools", ToolsLive, :index
     live "/tools/packs/:pack", ToolsLive, :pack
+    live "/tools/:name", ToolsLive, :tool
     live "/workers", WorkersLive
     live "/gards", GardsLive
     live "/keys", KeysLive
