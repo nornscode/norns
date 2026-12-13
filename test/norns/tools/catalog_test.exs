@@ -148,9 +148,30 @@ defmodule Norns.Tools.CatalogTest do
       assert [%{worker_id: "live", status: :live}, %{worker_id: "old", status: :gone}] = provision.workers
       refute provision.conflict?
       assert search.conflict?
+      assert [%{description: _, workers: [_]}, %{workers: [_]}] = search.definitions
+      assert [%{workers: [_, _]}] = provision.definitions
 
       # Packed tools sort first, by pack.
       assert hd(entries).name == "provision"
+    end
+
+    test "different definitions for different agents are not a conflict", %{account: account} do
+      {:ok, a} = Norns.Agents.create_agent(account.id, %{name: "a", slug: "a"})
+      {:ok, b} = Norns.Agents.create_agent(account.id, %{name: "b", slug: "b"})
+
+      :ok = WorkerTools.record(account.id, "wa", [tool_def("now")], agents: [a.id])
+      :ok = WorkerTools.record(account.id, "wb", [Map.put(tool_def("now"), "description", "other")], agents: [b.id])
+      :ok = WorkerTools.record(account.id, "wall", [tool_def("fetch")])
+      :ok = WorkerTools.record(account.id, "wb2", [Map.put(tool_def("fetch"), "description", "other")], agents: [b.id])
+
+      entries = Catalog.entries(account.id)
+      now = Enum.find(entries, &(&1.name == "now"))
+      fetch = Enum.find(entries, &(&1.name == "fetch"))
+
+      refute now.conflict?
+      assert length(now.definitions) == 2
+      # A worker serving every agent meets b's worker.
+      assert fetch.conflict?
     end
 
     test "offered_to follows each subagent's tool policy, packs included", %{account: account} do

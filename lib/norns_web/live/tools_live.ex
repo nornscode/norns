@@ -3,16 +3,16 @@ defmodule NornsWeb.ToolsLive do
   The account's tools. `/tools` lists the packs: for each, its tools, the
   workers serving them (and whether they are connected), 7-day calls and
   success, and the subagents offered any of it; then the built-ins and the
-  health table. `/tools/packs/:pack` lists one pack's tools, one line each
-  (click a row for the whole description). `?agent_id=` narrows both to one
-  agent's tools. Tools no worker put in a pack are under `_none`.
+  health table. `/tools/packs/:pack` lists one pack's tools, one line each.
+  `/tools/:name` is one tool: the workers serving it and each definition they
+  advertise, its health, who it is offered to and its latest calls.
+  `?agent_id=` narrows all of them to one agent's tools. Tools no worker put
+  in a pack are under `_none`.
   """
 
   use NornsWeb, :live_view
 
   alias Norns.Tools.{Builtins, Catalog}
-  alias Phoenix.LiveView.JS
-
   @no_pack "_none"
 
   @impl true
@@ -31,11 +31,14 @@ defmodule NornsWeb.ToolsLive do
            packs: [],
            pack: nil,
            tools: [],
+           tool: nil,
+           recent: [],
+           agent_names: %{},
            health: []
          )}
 
       :error ->
-        {:ok, assign(socket, account: nil, current_account: nil, built_in: [], packs: [], pack: nil, tools: [], health: [])}
+        {:ok, assign(socket, account: nil, current_account: nil, built_in: [], packs: [], pack: nil, tools: [], tool: nil, health: [])}
     end
   end
 
@@ -51,6 +54,18 @@ defmodule NornsWeb.ToolsLive do
     socket = assign(socket, agent_id: agent_id)
 
     case socket.assigns.live_action do
+      :tool ->
+        name = params["name"]
+
+        {:noreply,
+         assign(socket,
+           tool: Enum.find(entries, &(&1.name == name)),
+           tool_name: name,
+           recent: Norns.Tools.Health.recent(account_id, name, agents: scope),
+           agent_names: Map.new(socket.assigns.agents, &{&1.id, &1.name}),
+           page_title: "Tools · #{name}"
+         )}
+
       :pack ->
         pack = if params["pack"] == @no_pack, do: nil, else: params["pack"]
 
@@ -75,7 +90,13 @@ defmodule NornsWeb.ToolsLive do
   @impl true
   def handle_event("filter", %{"agent_id" => agent_id}, socket) do
     agent_id = if agent_id in [nil, ""], do: nil, else: agent_id
-    base = if socket.assigns.live_action == :pack, do: pack_path(socket.assigns.pack, nil), else: "/tools"
+    base =
+      case socket.assigns.live_action do
+        :pack -> pack_path(socket.assigns.pack, nil)
+        :tool -> tool_path(socket.assigns.tool_name)
+        _ -> "/tools"
+      end
+
     {:noreply, push_patch(socket, to: with_agent(base, agent_id))}
   end
 
@@ -111,10 +132,16 @@ defmodule NornsWeb.ToolsLive do
     <% else %>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">
-          <%= if @live_action == :pack do %>
-            <.link patch={with_agent("/tools", @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Tools</.link>
+          <%= cond do %>
+            <% @live_action == :pack -> %>
+            <.link navigate={with_agent("/tools", @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Tools</.link>
             <span class="text-gray-400">/</span> <%= @pack || "no pack" %>
-          <% else %>
+            <% @live_action == :tool -> %>
+            <.link navigate={with_agent("/tools", @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Tools</.link>
+            <span class="text-gray-400">/</span>
+            <.link :if={@tool} navigate={with_agent(pack_path(@tool.pack, nil), @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white"><%= @tool.pack || "no pack" %></.link>
+            <span :if={@tool} class="text-gray-400">/</span> <%= @tool_name %>
+            <% true -> %>
             Tools
           <% end %>
         </h1>
@@ -126,9 +153,12 @@ defmodule NornsWeb.ToolsLive do
         </form>
       </div>
 
-      <%= if @live_action == :pack do %>
-        <.pack_tools tools={@tools} />
-      <% else %>
+      <%= cond do %>
+      <% @live_action == :tool -> %>
+        <.tool_page tool={@tool} name={@tool_name} recent={@recent} agent_names={@agent_names} agent_id={@agent_id} />
+      <% @live_action == :pack -> %>
+        <.pack_tools tools={@tools} agent_id={@agent_id} />
+      <% true -> %>
         <.pack_list packs={@packs} agent_id={@agent_id} />
 
         <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Built-in</h2>
@@ -160,7 +190,7 @@ defmodule NornsWeb.ToolsLive do
               <tbody class="text-gray-900 dark:text-white">
                 <%= for row <- @health do %>
                   <tr class="border-b border-gray-100 dark:border-gray-900">
-                    <td class="py-1 pr-4"><%= row.name %></td>
+                    <td class="py-1 pr-4"><.link navigate={with_agent(tool_path(row.name), @agent_id)} class="hover:underline"><%= row.name %></.link></td>
                     <td class="py-1 pr-4 text-right"><%= row.calls %></td>
                     <td class={"py-1 pr-4 text-right #{success_class(row.success_rate)}"}><%= percent(row.success_rate) %></td>
                     <td class="py-1 pr-4 text-right"><%= row.errors %></td>
@@ -223,7 +253,6 @@ defmodule NornsWeb.ToolsLive do
     <%= if @tools == [] do %>
       <p class="text-xs text-gray-500 dark:text-gray-600">No tools in this pack.</p>
     <% else %>
-      <p class="text-xs text-gray-500 mb-3">Click a tool to read its whole description.</p>
       <div class="overflow-x-auto">
         <table class="w-full min-w-[48rem] table-fixed text-xs text-left">
           <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
@@ -237,12 +266,11 @@ defmodule NornsWeb.ToolsLive do
             </tr>
           </thead>
           <tbody class="text-gray-900 dark:text-white">
-            <tr :for={tool <- @tools} id={"tool-#{tool.name}"} class="border-b border-gray-100 dark:border-gray-900 align-top cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-900"
-                phx-click={JS.toggle_class("truncate whitespace-normal", to: "#desc-#{tool.name}")}>
+            <tr :for={tool <- @tools} id={"tool-#{tool.name}"} class="border-b border-gray-100 dark:border-gray-900 align-top hover:bg-gray-50 dark:hover:bg-gray-900">
               <td class="py-1.5 pr-4">
-                <span class="font-medium"><%= tool.name %></span>
+                <.link navigate={with_agent(tool_path(tool.name), @agent_id)} class="font-medium hover:underline"><%= tool.name %></.link>
                 <span :if={tool.conflict?} class="ml-1 px-1 rounded bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-400" title="Workers serving this name advertise different definitions">definitions differ</span>
-                <span id={"desc-#{tool.name}"} class="block text-gray-500 truncate"><%= tool.description %></span>
+                <span id={"desc-#{tool.name}"} class="block text-gray-500 truncate" title={tool.description}><%= tool.description %></span>
               </td>
               <td class="py-1.5 pr-4 truncate">
                 <div :for={w <- tool.workers} class="truncate" title={worker_title(w)}>
@@ -260,6 +288,109 @@ defmodule NornsWeb.ToolsLive do
     <% end %>
     """
   end
+
+  defp tool_page(%{tool: nil} = assigns) do
+    ~H"""
+    <p class="text-xs text-gray-500 dark:text-gray-600">No worker serves a tool called <span class="text-gray-900 dark:text-white"><%= @name %></span><%= if @agent_id, do: " for this agent" %>.</p>
+    """
+  end
+
+  defp tool_page(assigns) do
+    ~H"""
+    <div id="tool" class="max-w-4xl">
+      <p :if={length(@tool.definitions) == 1} class="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-line mb-6"><%= @tool.description %></p>
+
+      <div :if={@tool.conflict?} id="conflict" class="text-xs mb-6 px-3 py-2 rounded bg-yellow-50 dark:bg-yellow-900/20 text-yellow-800 dark:text-yellow-400">
+        Workers that can serve the same agent advertise different definitions of this tool. Calls go by name, so a call can land on either one.
+      </div>
+
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
+      <%= if @tool.health do %>
+        <dl id="tool-health" class="grid grid-cols-3 sm:grid-cols-6 gap-x-6 gap-y-2 text-xs mb-8">
+          <.stat label="Calls" value={@tool.health.calls} />
+          <.stat label="Success" value={percent(@tool.health.success_rate)} class={success_class(@tool.health.success_rate)} />
+          <.stat label="Errors / timeouts" value={"#{@tool.health.errors} / #{@tool.health.timeouts}"} />
+          <.stat label="Avg / max ms" value={"#{@tool.health.avg_ms || "–"} / #{@tool.health.max_ms || "–"}"} />
+          <.stat label="Avg / max size" value={"#{bytes(@tool.health.avg_bytes)} / #{bytes(@tool.health.max_bytes)}"} />
+          <.stat label="Ctx share" value={percent(@tool.health.avg_context_share)} />
+        </dl>
+      <% else %>
+        <p class="text-xs text-gray-500 dark:text-gray-600 mb-8">No calls in the last 7 days.</p>
+      <% end %>
+
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        <%= if length(@tool.definitions) == 1, do: "Served by", else: "#{length(@tool.definitions)} definitions" %>
+      </h2>
+      <div class="space-y-4 mb-8">
+        <div :for={{d, i} <- Enum.with_index(@tool.definitions)} id={"definition-#{i}"} class="border border-gray-200 dark:border-gray-800 rounded p-3">
+          <div class="text-xs space-y-0.5 mb-2">
+            <div :for={w <- d.workers} title={worker_title(w)}>
+              <span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{status_dot(w.status)}"}></span><span class="text-gray-900 dark:text-white"><%= w.worker_id %></span>
+              <span class="text-gray-500"> · <%= agents_label(w.agent_ids, @agent_names) %><%= if w.gard_id, do: " · gard #{w.gard_id}" %><%= if w.status != :live, do: " · #{status_label(w)}" %></span>
+            </div>
+          </div>
+          <p :if={length(@tool.definitions) > 1} class="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-line mb-2"><%= d.description %></p>
+          <div class="text-xs text-gray-500 mb-1">
+            pack <span class="text-gray-900 dark:text-white"><%= d.pack || "none" %></span>
+            · <%= if d.side_effect, do: "side effect", else: "no side effect" %>
+          </div>
+          <pre class="text-xs bg-gray-50 dark:bg-gray-900 rounded p-2 overflow-x-auto text-gray-800 dark:text-gray-300"><%= Jason.encode!(d.input_schema, pretty: true) %></pre>
+        </div>
+      </div>
+
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Offered to</h2>
+      <p id="offered-to" class="text-xs text-gray-700 dark:text-gray-300 mb-8"><%= if @tool.offered_to == [], do: "No live subagent's tool policy allows it.", else: Enum.join(@tool.offered_to, ", ") %></p>
+
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Recent calls</h2>
+      <%= if @recent == [] do %>
+        <p class="text-xs text-gray-500 dark:text-gray-600">No calls yet.</p>
+      <% else %>
+        <div class="overflow-x-auto">
+          <table id="recent-calls" class="w-full text-xs text-left whitespace-nowrap">
+            <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
+              <tr>
+                <th class="py-1 pr-4 font-normal">When</th>
+                <th class="py-1 pr-4 font-normal">Subagent</th>
+                <th class="py-1 pr-4 font-normal">Run</th>
+                <th class="py-1 pr-4 font-normal">Status</th>
+                <th class="py-1 pr-4 font-normal text-right">ms</th>
+                <th class="py-1 font-normal text-right">Size</th>
+              </tr>
+            </thead>
+            <tbody class="text-gray-900 dark:text-white">
+              <tr :for={c <- @recent} class="border-b border-gray-100 dark:border-gray-900">
+                <td class="py-1 pr-4 text-gray-500"><%= ago(c.inserted_at) %></td>
+                <td class="py-1 pr-4"><%= c.subagent_name || "–" %></td>
+                <td class="py-1 pr-4"><.link :if={c.run_id} navigate={"/runs/#{c.run_id}"} class="hover:underline">#<%= c.run_id %></.link></td>
+                <td class={"py-1 pr-4 #{if c.status == "ok", do: "text-green-700 dark:text-green-500", else: "text-red-700 dark:text-red-500"}"}><%= c.status %></td>
+                <td class="py-1 pr-4 text-right"><%= c.duration_ms || "–" %></td>
+                <td class="py-1 text-right"><%= bytes(c.result_bytes) %></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+    </div>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :value, :any, required: true
+  attr :class, :string, default: "text-gray-900 dark:text-white"
+
+  defp stat(assigns) do
+    ~H"""
+    <div>
+      <dt class="text-gray-500"><%= @label %></dt>
+      <dd class={"text-sm #{@class}"}><%= @value %></dd>
+    </div>
+    """
+  end
+
+  defp agents_label(nil, _names), do: "every agent"
+  defp agents_label(ids, names), do: Enum.map_join(ids, ", ", &Map.get(names, &1, "agent #{&1}"))
+
+  defp tool_path(name), do: "/tools/#{URI.encode(name, &URI.char_unreserved?/1)}"
 
   defp workers(assigns) do
     ~H"""
