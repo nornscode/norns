@@ -1,8 +1,20 @@
 # Decision Log
 
-Last updated: 2026-12-10
+Last updated: 2026-12-13
 
 ## Product Decisions
+
+### Connections: shared channels, routed by core (decided 2026-12-13)
+
+Messaging identities (a Slack workspace, a Telegram bot, a number) are
+Account-level **connections**, and an Agent routes from one by naming it in
+a channel of its definition. Core does the routing, replies, `ask_human`
+relay and busy queue that every bridge rebuilt; listeners run in gateway
+workers, since the orchestrator never executes. Chosen over a
+forward-only gateway because the reply loop was the part each agent
+rewrote. Secrets are encrypted in core and handed only to the holding
+gateway. Slack first; Norns Cloud adds a hosted gateway and its own provider
+apps as the paid part. See `docs/connections.md`.
 
 ### Account, Agent, Subagent (decided 2026-12-10)
 

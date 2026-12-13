@@ -657,6 +657,119 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /connectors:
+    get:
+      operationId: listConnectors
+      summary: List connectors
+      description: >-
+        The connectors this account can connect: the first-party ones and
+        any its gateways declare, each with the secrets and config it takes
+        and whether a gateway serving it is connected. See docs/connections.md.
+      tags: [Connections]
+      responses:
+        "200":
+          description: Connectors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {type: object}}
+  /connections:
+    get:
+      operationId: listConnections
+      summary: List connections
+      tags: [Connections]
+      responses:
+        "200":
+          description: The account's connections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {type: array, items: {$ref: "#/components/schemas/Connection"}}
+    post:
+      operationId: createConnection
+      summary: Create a connection
+      description: >-
+        One identity on a messaging service, shared by the account's Agents.
+        `secrets` are encrypted and never returned; `secrets_set` names them.
+      tags: [Connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, connector]
+              properties:
+                name: {type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"}
+                connector: {type: string, example: slack}
+                config: {type: object}
+                secrets: {type: object, additionalProperties: {type: string}}
+                agent: {type: string, description: "Keep it to one Agent (id or slug). Left out, any Agent may bind it."}
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Connection"}
+  /connections/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}, description: "Id or name"}
+    get:
+      operationId: getConnection
+      summary: Get a connection, with the channels that route from it
+      tags: [Connections]
+      responses:
+        "200":
+          description: The connection
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Connection"}
+    patch:
+      operationId: updateConnection
+      summary: Update a connection
+      description: Secrets given are set (an empty string removes one); others are kept.
+      tags: [Connections]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                config: {type: object}
+                enabled: {type: boolean}
+                secrets: {type: object, additionalProperties: {type: string}}
+      responses:
+        "200":
+          description: Updated
+    delete:
+      operationId: deleteConnection
+      summary: Delete a connection
+      tags: [Connections]
+      responses:
+        "204":
+          description: Deleted
+  /connections/{id}/messages:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: limit, in: query, schema: {type: integer, maximum: 200}}
+    get:
+      operationId: listConnectionMessages
+      summary: Recent messages in and out of a connection
+      tags: [Connections]
+      responses:
+        "200":
+          description: Newest first
   /run_webhooks:
     get:
       operationId: listRunWebhooks
@@ -984,15 +1097,28 @@ paths:
                       role: {type: string, enum: [entry_point, subagent]}
                 channels:
                   type: array
-                  description: The ways in (a Signal bridge, a web page), each naming the declared subagents it reaches.
+                  description: >-
+                    The ways in (a Signal bridge, a web page), each naming the declared subagents it reaches.
+                    A channel that names a `connection` is a binding: that connection's messages matching
+                    `match` start runs on `subagent`, and replies go back through the connection.
                   items:
                     type: object
-                    required: [name, to]
+                    required: [name]
                     properties:
                       name: {type: string}
                       to:
                         type: array
                         items: {type: string}
+                      connection: {type: string, description: "A connection's name (see /connections)."}
+                      subagent: {type: string, description: "The subagent runs start on. Defaults to the only `to`."}
+                      conversation: {type: string, enum: [thread, chat, sender], description: "How messages are grouped into conversations. Default thread."}
+                      match:
+                        type: object
+                        properties:
+                          dm: {type: boolean}
+                          mention: {type: boolean}
+                          chats: {type: array, items: {type: string}}
+                          senders: {type: array, items: {type: string}}
       responses:
         "200":
           description: The version now live, what changed, and the agent's subagents
@@ -1157,6 +1283,20 @@ components:
                     type: string
 
   schemas:
+    Connection:
+      type: object
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        connector: {type: string}
+        agent_id: {type: integer, nullable: true}
+        config: {type: object}
+        secrets_set: {type: array, items: {type: string}}
+        enabled: {type: boolean}
+        status: {type: string, enum: [waiting, listening, error]}
+        status_detail: {type: string, nullable: true}
+        identity: {type: string, nullable: true}
+        gateway: {type: string, nullable: true, description: "The worker holding the listener."}
     Error:
       type: object
       properties:

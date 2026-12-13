@@ -8,7 +8,11 @@ defmodule Norns.Agents.Definition do
             "model_config" => %{...}, "max_steps" => 50, "family" => nil},
           ...
         ],
-        "channels" => [%{"name" => "signal", "to" => ["fulla", "fulla-social"]}]
+        "channels" => [
+          %{"name" => "signal", "to" => ["fulla", "fulla-social"]},
+          %{"name" => "slack", "connection" => "deeptree-slack", "subagent" => "fulla",
+            "match" => %{"dm" => true}}
+        ]
       }
 
   A push creates or updates each declared subagent and archives the subagents an
@@ -19,8 +23,10 @@ defmodule Norns.Agents.Definition do
   version. Subagents record the version they were last declared in, and runs
   the version their subagent was on.
 
-  Channels are the ways in that the app runs itself (a Signal bridge, a web
-  page). Schedules and webhooks stay triggers and hooks.
+  Channels are the ways in. One the app runs itself (a Signal bridge, a web
+  page) is a label. One that names a `connection` is a binding: Norns routes
+  that connection's messages to its `subagent` and sends the replies back
+  (`Norns.Connections`). Schedules and webhooks stay triggers and hooks.
   """
 
   import Ecto.Query
@@ -42,7 +48,8 @@ defmodule Norns.Agents.Definition do
   messages, with nothing written.
   """
   def push(account_id, %Agent{} = agent, params) when is_map(params) do
-    with {:ok, definition} <- normalize(params) do
+    with {:ok, definition} <- normalize(params),
+         :ok <- check_connections(account_id, agent, definition) do
       Repo.transaction(fn ->
         latest = latest(agent.id)
         previous = (latest && latest.definition) || %{"subagents" => [], "channels" => []}
@@ -145,11 +152,15 @@ defmodule Norns.Agents.Definition do
     result =
       Enum.map(list, fn
         %{"name" => name} = ch when is_binary(name) and name != "" ->
-          to = ch |> Map.get("to", []) |> List.wrap() |> Enum.filter(&is_binary/1) |> Enum.sort()
+          to = ch |> Map.get("to", []) |> List.wrap() |> Enum.filter(&is_binary/1)
 
-          case Enum.reject(to, &MapSet.member?(names, &1)) do
-            [] -> {:ok, %{"name" => name, "to" => to}}
-            unknown -> {:error, "channel #{name} reaches undeclared subagents: #{Enum.join(unknown, ", ")}"}
+          with {:ok, binding} <- normalize_binding(name, ch, to) do
+            to = Enum.sort(Enum.uniq(to ++ List.wrap(binding["subagent"])))
+
+            case Enum.reject(to, &MapSet.member?(names, &1)) do
+              [] -> {:ok, Map.merge(%{"name" => name, "to" => to}, binding)}
+              unknown -> {:error, "channel #{name} reaches undeclared subagents: #{Enum.join(unknown, ", ")}"}
+            end
           end
 
         _ ->
@@ -159,6 +170,71 @@ defmodule Norns.Agents.Definition do
     case for({:error, msg} <- result, do: msg) do
       [] -> {:ok, result |> Enum.map(fn {:ok, ch} -> ch end) |> Enum.sort_by(& &1["name"])}
       messages -> {:error, %{channels: messages}}
+    end
+  end
+
+  # A channel that names a connection is a binding: the connection's
+  # messages that fit `match` start runs on `subagent` (which defaults to the
+  # channel's only `to`). See `Norns.Connections.Router`.
+  @match_keys ~w(dm chats mention senders)
+  @conversations ~w(thread chat sender)
+
+  defp normalize_binding(_name, %{"connection" => nil}, _to), do: {:ok, %{}}
+  defp normalize_binding(_name, ch, _to) when not is_map_key(ch, "connection"), do: {:ok, %{}}
+
+  defp normalize_binding(name, %{"connection" => connection} = ch, to) when is_binary(connection) and connection != "" do
+    subagent =
+      case {Map.get(ch, "subagent"), Enum.uniq(to)} do
+        {sub, _} when is_binary(sub) and sub != "" -> sub
+        {nil, [only]} -> only
+        _ -> nil
+      end
+
+    match = Map.get(ch, "match") || %{}
+    conversation = Map.get(ch, "conversation")
+
+    cond do
+      subagent == nil ->
+        {:error, "channel #{name} names a connection, so it needs a subagent to start runs on"}
+
+      not is_map(match) or Enum.any?(Map.keys(match), &(&1 not in @match_keys)) ->
+        {:error, "channel #{name}: match takes #{Enum.join(@match_keys, ", ")}"}
+
+      not valid_match?(match) ->
+        {:error, "channel #{name}: dm and mention are true or false; chats and senders are lists of strings"}
+
+      conversation != nil and conversation not in @conversations ->
+        {:error, "channel #{name}: conversation is one of #{Enum.join(@conversations, ", ")}"}
+
+      true ->
+        binding = %{"connection" => connection, "subagent" => subagent, "match" => match}
+        {:ok, if(conversation, do: Map.put(binding, "conversation", conversation), else: binding)}
+    end
+  end
+
+  defp normalize_binding(name, _ch, _to), do: {:error, "channel #{name}: connection must be a connection's name"}
+
+  defp valid_match?(match) do
+    Enum.all?(match, fn
+      {k, v} when k in ["dm", "mention"] -> is_boolean(v)
+      {_k, v} -> is_list(v) and Enum.all?(v, &is_binary/1)
+    end)
+  end
+
+  # Every connection a channel names must be one this agent may bind.
+  defp check_connections(account_id, agent, definition) do
+    problems =
+      for %{"connection" => name} = ch <- definition["channels"],
+          problem = connection_problem(account_id, agent, name),
+          do: "channel #{ch["name"]}: #{problem}"
+
+    if problems == [], do: :ok, else: {:error, %{channels: problems}}
+  end
+
+  defp connection_problem(account_id, agent, name) do
+    case Norns.Connections.get_connection(account_id, name) do
+      nil -> "no connection named #{name}"
+      connection -> if Norns.Connections.bindable?(connection, agent.id), do: nil, else: "connection #{name} belongs to another agent"
     end
   end
 

@@ -1911,6 +1911,9 @@ defmodule Norns.Subagents.Process do
     # Run webhooks hear the same moments the channel does, from the same
     # call, so there is no second account of what a run is doing.
     Norns.Runs.RunWebhooks.notify(state.account_id, state.run, event, payload)
+
+    # A run that came in through a connection answers there.
+    Norns.Connections.Outbound.notify(state.account_id, state.run, event, payload)
   end
 
   # Each task says what it is, set where it was dispatched. This used to be a

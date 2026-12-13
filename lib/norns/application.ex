@@ -14,6 +14,8 @@ defmodule Norns.Application do
       {Oban, Application.fetch_env!(:norns, Oban)},
       {Phoenix.PubSub, name: Norns.PubSub},
       {Registry, keys: :unique, name: Norns.SubagentRegistry},
+      {Registry, keys: :unique, name: Norns.ConnectionOwners},
+      {Registry, keys: :duplicate, name: Norns.ConnectorGateways},
       {DynamicSupervisor, name: Norns.SubagentSupervisor, strategy: :one_for_one},
       Norns.Workers.WorkerRegistry,
       Norns.Workers.TaskQueue,
