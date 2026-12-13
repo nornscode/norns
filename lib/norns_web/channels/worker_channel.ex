@@ -6,6 +6,8 @@ defmodule NornsWeb.WorkerChannel do
   alias Norns.Gards.Gard
   alias Norns.Accounts.ApiKey
   alias Norns.Workers.{ServerlessWorker, ServerlessWorkers, WorkerRegistry}
+  alias Norns.Connections
+  alias Norns.Connections.{Connection, Gateways, Outbound, Router}
 
   @impl true
   def join("worker:lobby", params, socket) do
@@ -15,6 +17,7 @@ defmodule NornsWeb.WorkerChannel do
          :ok <- check_key_scope(socket.assigns[:api_key], capabilities, params),
          {:ok, agents} <- worker_agents(account_id, Map.get(socket.assigns, :agents, :all), params),
          {:ok, gard_id} <- claim_gard(account_id, params),
+         {:ok, connectors} <- parse_connectors(Map.get(params, "connectors")),
          :ok <- WorkerRegistry.register_worker(account_id, params["worker_id"], self(), params["tools"],
            capabilities: capabilities,
            features: parse_features(Map.get(params, "features")),
@@ -29,6 +32,8 @@ defmodule NornsWeb.WorkerChannel do
         |> assign(:worker_id, params["worker_id"])
         |> assign(:gard, gard_id)
         |> assign(:agents, agents)
+        |> assign(:connectors, connectors)
+        |> start_gateway(account_id, params["worker_id"], agents, connectors)
 
       {:ok, socket}
     else
@@ -49,6 +54,44 @@ defmodule NornsWeb.WorkerChannel do
   def handle_in("drain", _params, socket) do
     WorkerRegistry.drain_worker(socket.assigns.account_id, socket.assigns.worker_id)
     {:reply, :ok, socket}
+  end
+
+  # -- gateway: a worker that serves connectors (Norns.Connections) --
+
+  # One message a connection's listener heard. Only the gateway holding the
+  # connection may hand its messages in.
+  def handle_in("connection_inbound", %{"connection_id" => id, "message" => %{} = message}, socket) do
+    with true <- Gateways.owns?(id),
+         %Connection{} = connection <- Connections.get_connection(socket.assigns.account_id, id),
+         {:ok, result} <- Router.inbound(connection, message) do
+      {:reply, {:ok, result}, socket}
+    else
+      false -> {:reply, {:error, %{reason: "not_held"}}, socket}
+      nil -> {:reply, {:error, %{reason: "not_found"}}, socket}
+      {:error, reason} -> {:reply, {:error, %{reason: to_string(reason)}}, socket}
+    end
+  end
+
+  # The listener's state: "listening" or "error", with a line of detail and
+  # the identity it is listening as ("@mimir in Deeptree").
+  def handle_in("connection_status", %{"connection_id" => id, "status" => _} = params, socket) do
+    with true <- Gateways.owns?(id),
+         %Connection{} = connection <- Connections.get_connection(socket.assigns.account_id, id),
+         {:ok, _} <- Connections.set_status(connection, Map.take(params, ["status", "detail", "identity"]) |> rename_detail()) do
+      {:reply, :ok, socket}
+    else
+      _ -> {:reply, {:error, %{reason: "invalid_status"}}, socket}
+    end
+  end
+
+  # Whether an outbound message went.
+  def handle_in("connection_sent", %{"connection_id" => id, "message_id" => message_id} = params, socket) do
+    if Gateways.owns?(id) do
+      Outbound.delivered(id, message_id, Map.get(params, "ok", true) == true, params["detail"])
+      {:reply, :ok, socket}
+    else
+      {:reply, {:error, %{reason: "not_held"}}, socket}
+    end
   end
 
   # Ports arrive on the worker channel rather than a separate HTTP call —
@@ -83,6 +126,35 @@ defmodule NornsWeb.WorkerChannel do
     {:noreply, socket}
   end
 
+  def handle_info({:connection_deliver, payload}, socket) do
+    push(socket, "connection_deliver", payload)
+    {:noreply, socket}
+  end
+
+  def handle_info(:claim_connections, socket) do
+    {:noreply, claim_connections(socket)}
+  end
+
+  # A connection was created, changed or removed. If this gateway holds it,
+  # it stops it (the listener restarts with the new settings if it may
+  # still hold it); then it claims whatever it may.
+  def handle_info({:connection_changed, id}, socket) do
+    if Gateways.owns?(id) do
+      push(socket, "connection_stop", %{connection_id: id})
+      Gateways.release(id)
+      Gateways.broadcast_released(socket.assigns.account_id)
+    end
+
+    {:noreply, claim_connections(socket)}
+  end
+
+  def handle_info(:connections_released, socket) do
+    {:noreply, claim_connections(socket)}
+  end
+
+  def handle_info({:connection_message, _id}, socket), do: {:noreply, socket}
+  def handle_info({:connection_status, _id}, socket), do: {:noreply, socket}
+
   # The gard this worker claimed was destroyed — close the connection. This
   # runs terminate → unregister, which fails our in-flight tasks so waiting
   # subagents get an error instead of a timeout.
@@ -102,11 +174,75 @@ defmodule NornsWeb.WorkerChannel do
   @impl true
   def terminate(_reason, socket) do
     if worker_id = socket.assigns[:worker_id] do
+      release_connections(socket)
       WorkerRegistry.unregister_worker(socket.assigns.account_id, worker_id, self())
       Norns.Tools.WorkerTools.touch(socket.assigns.account_id, worker_id)
     end
 
     :ok
+  end
+
+  defp parse_connectors(connectors) do
+    case Gateways.parse_connectors(connectors) do
+      {:ok, parsed} -> {:ok, parsed}
+      {:error, _} -> {:error, %{reason: "invalid_registration", code: "invalid_connectors"}}
+    end
+  end
+
+  defp start_gateway(socket, _account_id, _worker_id, _agents, []), do: socket
+
+  defp start_gateway(socket, account_id, worker_id, agents, connectors) do
+    Gateways.register(account_id, %{worker_id: worker_id, agents: agents, connectors: connectors})
+    Phoenix.PubSub.subscribe(Norns.PubSub, Connections.topic(account_id))
+    send(self(), :claim_connections)
+    socket
+  end
+
+  # Claim each connection this gateway may hold and no one holds yet, and
+  # hand it the connection's settings and secrets, then anything it should
+  # have sent while no gateway held it.
+  defp claim_connections(socket) do
+    names = Enum.map(socket.assigns[:connectors] || [], & &1["name"])
+
+    if names != [] do
+      account_id = socket.assigns.account_id
+
+      for connection <- Connections.claimable(account_id, socket.assigns.agents, names),
+          not Gateways.owns?(connection.id),
+          Gateways.claim(connection.id, socket.assigns.worker_id) == :ok do
+        case Connections.start_payload(connection) do
+          {:ok, payload} ->
+            push(socket, "connection_start", payload)
+            Enum.each(Outbound.pending(connection.id), &push(socket, "connection_deliver", Outbound.payload(&1)))
+
+          {:error, reason} ->
+            Gateways.release(connection.id)
+            Connections.set_status(connection, %{"status" => "error", "status_detail" => "secrets unreadable: #{reason}"})
+        end
+      end
+    end
+
+    socket
+  end
+
+  defp release_connections(socket) do
+    if socket.assigns[:connectors] not in [nil, []] do
+      held = Registry.keys(Norns.ConnectionOwners, self())
+      Enum.each(held, &Gateways.release/1)
+
+      for id <- held, connection = Norns.Repo.get(Connection, id) do
+        Connections.set_status(connection, %{"status" => "waiting", "status_detail" => "gateway left"})
+      end
+
+      if held != [], do: Gateways.broadcast_released(socket.assigns.account_id)
+    end
+  end
+
+  defp rename_detail(params) do
+    case Map.pop(params, "detail") do
+      {nil, params} -> params
+      {detail, params} -> Map.put(params, "status_detail", detail)
+    end
   end
 
   defp validate_registration(%{"worker_id" => worker_id, "tools" => tools})

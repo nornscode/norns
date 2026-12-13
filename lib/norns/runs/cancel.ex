@@ -60,6 +60,7 @@ defmodule Norns.Runs.Cancel do
     Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.subagent_id}", {:error, notification})
     Norns.Runs.broadcast_activity(run, :error)
     RunWebhooks.notify(run.account_id, run, :error, notification)
+    Norns.Connections.Outbound.notify(run.account_id, run, :error, notification)
     {:ok, run}
   end
 end

@@ -31,6 +31,8 @@ defmodule NornsWeb.Router do
     live "/tools/:name", ToolsLive, :tool
     live "/workers", WorkersLive
     live "/gards", GardsLive
+    live "/connections", ConnectionsLive, :index
+    live "/connections/:id", ConnectionsLive, :show
     live "/keys", KeysLive
     live "/costs", CostsLive
     live "/costs/:subagent_id", CostsLive
@@ -80,6 +82,14 @@ defmodule NornsWeb.Router do
     # which is inbound.
     resources "/run_webhooks", RunWebhookController, only: [:create, :index, :show, :update, :delete] do
       post "/test", RunWebhookController, :test
+    end
+
+    # Connections: messaging identities (a Slack workspace, a Telegram bot)
+    # an Agent's channels route from. Secrets are write-only.
+    get "/connectors", ConnectionController, :connectors
+
+    resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
+      get "/messages", ConnectionController, :messages
     end
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do
