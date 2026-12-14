@@ -74,7 +74,11 @@ defmodule Norns.Connections.Catalog do
     first =
       Enum.map(
         @entries,
-        &Map.merge(&1, %{"served" => MapSet.member?(served, &1["name"]), "first_party" => true})
+        &Map.merge(&1, %{
+          "served" => MapSet.member?(served, &1["name"]),
+          "hosted" => Norns.Connections.Host.hosts?(&1["name"]),
+          "first_party" => true
+        })
       )
 
     own =
@@ -87,6 +91,7 @@ defmodule Norns.Connections.Catalog do
       |> Enum.map(
         &Map.merge(&1, %{
           "served" => true,
+          "hosted" => false,
           "first_party" => false,
           "title" => &1["title"] || &1["name"]
         })

@@ -114,9 +114,22 @@ when the connection changes or is removed, `connection_stop` followed by a
 fresh `connection_start` if it still may hold it. It reports
 `connection_status` (`listening` or `error`, `detail`, `identity`).
 
+## Hosted connections
+
+The app Norns runs in can hold connections itself, so no worker gateway
+is needed: Norns Cloud hosts Slack over its Events API. It names a module
+implementing `Norns.Connections.Host` in `config :norns,
+:connection_host` (title, connectors it hosts, their secrets, setup steps
+for the page). A connection created with `"hosted": true` is never
+claimed by a worker gateway; the host claims it and does a gateway's job
+in-process (`Gateways.claim/2`, `Router.inbound/2`,
+`{:connection_deliver, payload}`, `Outbound.delivered/4`, `set_status/2`),
+hearing every account's changes on `Connections.changes_topic/0`. A
+self-hosted Norns has no host, and `hosted` is refused.
+
 ## Not yet
 
-- Norns Cloud's hosted gateway and its own Slack app (Add to Slack).
+- Norns Cloud's own Slack app (Add to Slack).
 - Forward mode: hand the event to the Agent's own worker instead of
   routing (for pls's richer channel).
 - A `send_to` built-in for messages the agent starts itself.

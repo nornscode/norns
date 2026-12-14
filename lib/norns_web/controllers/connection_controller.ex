@@ -32,7 +32,7 @@ defmodule NornsWeb.ConnectionController do
     with {:ok, agent_id} <- connection_agent(conn, params) do
       attrs =
         params
-        |> Map.take(["name", "connector", "config", "enabled"])
+        |> Map.take(["name", "connector", "config", "enabled", "hosted"])
         |> Map.merge(%{"account_id" => account.id, "agent_id" => agent_id})
 
       case Connections.create_connection(attrs, Map.get(params, "secrets")) do
@@ -74,7 +74,7 @@ defmodule NornsWeb.ConnectionController do
   # `agent` (or `agent_id`) given changes who may use the connection: an
   # Agent within the key's scope, or empty for any Agent (an all-agent key).
   defp update_attrs(conn, params) do
-    attrs = Map.take(params, ["name", "config", "enabled"])
+    attrs = Map.take(params, ["name", "config", "enabled", "hosted"])
 
     if Map.has_key?(params, "agent") or Map.has_key?(params, "agent_id") do
       case connection_agent(conn, params) do
@@ -159,6 +159,7 @@ defmodule NornsWeb.ConnectionController do
       config: connection.config,
       secrets_set: connection.secret_names,
       enabled: connection.enabled,
+      hosted: connection.hosted,
       status: connection.status,
       status_detail: connection.status_detail,
       status_at: connection.status_at,

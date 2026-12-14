@@ -8,7 +8,7 @@ defmodule NornsWeb.ConnectionsLive do
   use NornsWeb, :live_view
 
   alias Norns.Connections
-  alias Norns.Connections.{Catalog, Gateways}
+  alias Norns.Connections.{Catalog, Gateways, Host}
 
   @impl true
   def mount(_params, session, socket) do
@@ -22,6 +22,7 @@ defmodule NornsWeb.ConnectionsLive do
            account: account,
            current_account: account,
            connecting: nil,
+           connect_hosted: false,
            form_error: nil
          )}
 
@@ -48,7 +49,12 @@ defmodule NornsWeb.ConnectionsLive do
   def handle_params(params, _uri, socket) do
     {:noreply,
      socket
-     |> assign(page_title: "Connections", connection: nil, connecting: params["connect"])
+     |> assign(
+       page_title: "Connections",
+       connection: nil,
+       connecting: params["connect"],
+       connect_hosted: Host.hosts?(params["connect"])
+     )
      |> load_index()}
   end
 
@@ -56,7 +62,16 @@ defmodule NornsWeb.ConnectionsLive do
 
   @impl true
   def handle_event("connect", %{"connector" => connector}, socket) do
-    {:noreply, assign(socket, connecting: connector, form_error: nil)}
+    {:noreply,
+     assign(socket,
+       connecting: connector,
+       connect_hosted: Host.hosts?(connector),
+       form_error: nil
+     )}
+  end
+
+  def handle_event("connect_form", params, socket) do
+    {:noreply, assign(socket, connect_hosted: params["hosted"] == "true")}
   end
 
   def handle_event("cancel_connect", _params, socket) do
@@ -71,7 +86,8 @@ defmodule NornsWeb.ConnectionsLive do
       "name" => String.trim(params["name"] || ""),
       "connector" => params["connector"],
       "config" => Map.reject(params["config"] || %{}, fn {_k, v} -> v == "" end),
-      "agent_id" => if(params["agent_id"] in [nil, ""], do: nil, else: params["agent_id"])
+      "agent_id" => if(params["agent_id"] in [nil, ""], do: nil, else: params["agent_id"]),
+      "hosted" => params["hosted"] == "true"
     }
 
     case Connections.create_connection(attrs, params["secrets"] || %{}) do
@@ -156,6 +172,7 @@ defmodule NornsWeb.ConnectionsLive do
     assign(socket,
       connections: connections,
       directory: Catalog.directory(Gateways.declared(account.id)),
+      host_title: Host.title(),
       agents: Norns.Agents.list_agents(account.id)
     )
   end
@@ -176,7 +193,14 @@ defmodule NornsWeb.ConnectionsLive do
           %{"title" => connection.connector, "secrets" => connection.secret_names},
       agent_names: slugs,
       agents: Norns.Agents.list_agents(socket.assigns.account.id),
-      unheld: Gateways.unheld_reason(connection, slugs)
+      unheld: Gateways.unheld_reason(connection, slugs),
+      host_title: Host.title(),
+      setup: Host.setup(connection),
+      secret_fields:
+        if(connection.hosted,
+          do: Host.secrets(connection.connector),
+          else: (Catalog.get(connection.connector) || %{})["secrets"] || []
+        )
     )
   end
 
@@ -202,11 +226,34 @@ defmodule NornsWeb.ConnectionsLive do
     </div>
     <p class="text-xs text-gray-500 mb-6">
       <%= if @connection.identity do %><%= @connection.identity %> · <% end %>
-      <%= if @gateway do %>held by <%= @gateway %><% else %>no gateway holds it<% end %>
+      <%= cond do %>
+        <% @connection.hosted and @gateway -> %>hosted by <%= @host_title %>
+        <% @gateway -> %>held by <%= @gateway %>
+        <% @connection.hosted -> %>hosted by <%= @host_title || "the host" %>, not running
+        <% true -> %>no gateway holds it
+      <% end %>
       <%= if @connection.status_detail do %> · <%= @connection.status_detail %><% end %>
     </p>
     <%= if @unheld do %>
       <p class="text-xs text-amber-700 dark:text-amber-500 -mt-4 mb-6"><%= @unheld %></p>
+    <% end %>
+
+    <%= if @setup != [] do %>
+      <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Setup</h2>
+      <ol class="list-decimal ml-5 mb-6 space-y-1.5 text-sm text-gray-700 dark:text-gray-300">
+        <%= for step <- @setup do %>
+          <li>
+            <%= if step["href"] do %>
+              <a href={step["href"]} target="_blank" rel="noopener" class="text-blue-700 dark:text-blue-500 hover:underline"><%= step["text"] %></a>
+            <% else %>
+              <%= step["text"] %>
+            <% end %>
+            <%= if step["value"] do %>
+              <code class="ml-1 text-xs bg-gray-100 dark:bg-gray-900 px-1.5 py-0.5 rounded select-all"><%= step["value"] %></code>
+            <% end %>
+          </li>
+        <% end %>
+      </ol>
     <% end %>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Routes to</h2>
@@ -278,7 +325,7 @@ defmodule NornsWeb.ConnectionsLive do
       </form>
       <%= if @form_error do %><p class="text-xs text-red-600"><%= @form_error %></p><% end %>
       <form phx-submit="rotate" class="flex flex-wrap items-end gap-3">
-        <%= for name <- Enum.uniq((@entry["secrets"] || []) ++ @connection.secret_names) do %>
+        <%= for name <- Enum.uniq(@secret_fields ++ @connection.secret_names) do %>
           <div>
             <label class="text-xs text-gray-500 block mb-1"><%= name %></label>
             <input type="password" name={"secrets[#{name}]"} autocomplete="off" placeholder="unchanged"
@@ -350,16 +397,29 @@ defmodule NornsWeb.ConnectionsLive do
           <div class="flex items-center gap-2 mb-1">
             <span class="text-sm font-medium text-gray-900 dark:text-white"><%= entry["title"] %></span>
             <%= if not entry["first_party"] do %><span class="text-xs text-gray-500">your connector</span><% end %>
-            <span class={["ml-auto text-xs", if(entry["served"], do: "text-green-600", else: "text-gray-500")]}>
-              <%= if entry["served"], do: "gateway connected", else: "no gateway" %>
+            <span class={["ml-auto text-xs", if(entry["served"] or entry["hosted"], do: "text-green-600", else: "text-gray-500")]}>
+              <%= cond do %>
+                <% entry["hosted"] -> %><%= @host_title %> hosts it
+                <% entry["served"] -> %>gateway connected
+                <% true -> %>no gateway
+              <% end %>
             </span>
           </div>
           <p class="text-xs text-gray-600 dark:text-gray-400 mb-2"><%= entry["summary"] %></p>
           <p class="text-xs text-gray-500 mb-3 flex-1">Needs: <%= entry["needs"] %></p>
 
           <%= if @connecting == entry["name"] do %>
-            <form phx-submit="create" class="space-y-2">
+            <form phx-submit="create" phx-change="connect_form" class="space-y-2">
               <input type="hidden" name="connector" value={entry["name"]} />
+              <%= if entry["hosted"] do %>
+                <div>
+                  <label class="text-xs text-gray-500 block mb-1">Who listens</label>
+                  <select name="hosted" class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+                    <option value="true" selected={@connect_hosted}><%= @host_title %> (no process of yours)</option>
+                    <option value="false" selected={not @connect_hosted}>A gateway worker you run</option>
+                  </select>
+                </div>
+              <% end %>
               <div>
                 <label class="text-xs text-gray-500 block mb-1">Name</label>
                 <input type="text" name="name" required placeholder={"#{entry["name"]}-main"}
@@ -372,7 +432,10 @@ defmodule NornsWeb.ConnectionsLive do
                     class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
                 </div>
               <% end %>
-              <%= for field <- entry["secrets"] || [] do %>
+              <%= if @connect_hosted do %>
+                <p class="text-xs text-gray-500">Setup steps and secrets are on the next page.</p>
+              <% end %>
+              <%= for field <- if(@connect_hosted, do: [], else: entry["secrets"] || []) do %>
                 <div>
                   <label class="text-xs text-gray-500 block mb-1"><%= field %> (secret)</label>
                   <input type="password" name={"secrets[#{field}]"} autocomplete="off"
@@ -422,6 +485,7 @@ defmodule NornsWeb.ConnectionsLive do
   # The stored status is the holding gateway's last word; with no gateway
   # holding the connection now, nothing is listening, whatever it said.
   defp status_label(%{enabled: false}, _gateway), do: "paused"
+  defp status_label(%{hosted: true}, nil), do: "not running"
   defp status_label(_connection, nil), do: "waiting for a gateway"
   defp status_label(%{status: "listening"}, _gateway), do: "listening"
   defp status_label(%{status: "error"}, _gateway), do: "error"

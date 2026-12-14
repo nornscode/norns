@@ -709,6 +709,7 @@ paths:
                 config: {type: object}
                 secrets: {type: object, additionalProperties: {type: string}}
                 agent: {type: string, description: "Keep it to one Agent (id or slug). Left out, any Agent may bind it."}
+                hosted: {type: boolean, description: "Let the app Norns runs in hold it (Norns Cloud). Refused where nothing hosts the connector."}
       responses:
         "201":
           description: Created
@@ -1294,6 +1295,7 @@ components:
         config: {type: object}
         secrets_set: {type: array, items: {type: string}}
         enabled: {type: boolean}
+        hosted: {type: boolean, description: "Held by the app Norns runs in (Norns Cloud), not a worker gateway."}
         status: {type: string, enum: [waiting, listening, error]}
         status_detail: {type: string, nullable: true}
         identity: {type: string, nullable: true}
