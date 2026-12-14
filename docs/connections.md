@@ -39,7 +39,9 @@ else derived from `SECRET_KEY_BASE`; changing it makes stored secrets
 unreadable) and never returned: responses list `secrets_set`. A `PATCH`
 with `secrets` sets the ones given and keeps the rest; an empty string
 removes one. `agent` keeps a connection to one Agent; without it any Agent
-of the Account may bind it.
+of the Account may bind it. A `PATCH` with `agent` changes that (`""`
+opens it to any Agent, which takes a key over every Agent), and a gateway
+that may now hold it picks it up at once.
 
 ## Binding it in an Agent
 
@@ -103,7 +105,9 @@ A worker joins `worker:lobby` with `"connectors": ["slack"]` (or maps with
 connectors, which then appear in the directory). It may hold a connection
 when the connection is enabled, its connector is served, and the
 connection's scope is within the worker's agents (an unscoped connection
-needs `"agents": "all"`). One gateway holds a connection at a time; the
+needs `"agents": "all"`). When no gateway holds a connection, its page
+says why: nothing serves the connector, or the gateways that do have keys
+that don't cover it. One gateway holds a connection at a time; the
 others take over when it leaves. Holding one, the gateway gets
 `connection_start` (`id`, `name`, `connector`, `config`, `secrets`) and,
 when the connection changes or is removed, `connection_stop` followed by a

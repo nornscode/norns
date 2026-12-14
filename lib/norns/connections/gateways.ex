@@ -57,6 +57,57 @@ defmodule Norns.Connections.Gateways do
     |> Enum.uniq_by(& &1["name"])
   end
 
+  @doc "The account's live gateways serving `connector`: worker id and agent scope."
+  def serving(account_id, connector) do
+    Norns.ConnectorGateways
+    |> Registry.lookup(account_id)
+    |> Enum.map(fn {_pid, info} -> info end)
+    |> Enum.filter(fn info -> Enum.any?(info.connectors, &(&1["name"] == connector)) end)
+    |> Enum.map(&Map.take(&1, [:worker_id, :agents]))
+  end
+
+  @doc """
+  Why no gateway holds `connection`, in a sentence, or nil when one does.
+  `slugs` maps agent ids to slugs, for naming a gateway's scope.
+  """
+  def unheld_reason(connection, slugs \\ %{}) do
+    cond do
+      owner_worker(connection.id) ->
+        nil
+
+      not connection.enabled ->
+        "It is paused."
+
+      true ->
+        case serving(connection.account_id, connection.connector) do
+          [] ->
+            "No connected worker serves the #{connection.connector} connector."
+
+          gateways ->
+            scope = Norns.Connections.agent_scope(connection)
+
+            if Enum.any?(gateways, &Norns.Agents.subset?(scope, &1.agents)) do
+              "A gateway may hold it and is starting it."
+            else
+              names = Enum.map_join(gateways, ", ", &gateway_name(&1, slugs))
+
+              needs =
+                if scope == :all,
+                  do:
+                    "it is open to any Agent, so only a gateway whose key covers every Agent may hold it",
+                  else: "none of their keys covers #{slugs[connection.agent_id] || "its Agent"}"
+
+              "#{names} serve#{if length(gateways) == 1, do: "s"} #{connection.connector}, but #{needs}."
+            end
+        end
+    end
+  end
+
+  defp gateway_name(%{worker_id: id, agents: :all}, _slugs), do: "#{id} (every Agent)"
+
+  defp gateway_name(%{worker_id: id, agents: agents}, slugs),
+    do: "#{id} (#{Enum.map_join(agents, ", ", &(slugs[&1] || &1))})"
+
   @doc "Tell an account's gateways that connections were let go, so they claim again."
   def broadcast_released(account_id) do
     Phoenix.PubSub.broadcast(

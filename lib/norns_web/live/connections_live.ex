@@ -109,6 +109,18 @@ defmodule NornsWeb.ConnectionsLive do
     end
   end
 
+  def handle_event("set_agent", params, %{assigns: %{connection: connection}} = socket) do
+    agent_id = if params["agent_id"] in [nil, ""], do: nil, else: params["agent_id"]
+
+    case Connections.update_connection(connection, %{"agent_id" => agent_id}) do
+      {:ok, connection} ->
+        {:noreply, socket |> assign(connection: connection, form_error: nil) |> load_show()}
+
+      _ ->
+        {:noreply, assign(socket, form_error: "Could not change who may use it.")}
+    end
+  end
+
   def handle_event("delete", _params, %{assigns: %{connection: connection}} = socket) do
     {:ok, _} = Connections.delete_connection(connection)
     {:noreply, push_navigate(socket, to: "/connections")}
@@ -151,6 +163,9 @@ defmodule NornsWeb.ConnectionsLive do
   defp load_show(socket) do
     connection = socket.assigns.connection
 
+    slugs =
+      socket.assigns.account.id |> Norns.Agents.list_all_agents() |> Map.new(&{&1.id, &1.slug})
+
     assign(socket,
       bindings: Connections.bindings(connection),
       messages: Connections.list_messages(connection.id, 50),
@@ -159,8 +174,9 @@ defmodule NornsWeb.ConnectionsLive do
       entry:
         Catalog.get(connection.connector) ||
           %{"title" => connection.connector, "secrets" => connection.secret_names},
-      agent_names:
-        socket.assigns.account.id |> Norns.Agents.list_all_agents() |> Map.new(&{&1.id, &1.slug})
+      agent_names: slugs,
+      agents: Norns.Agents.list_agents(socket.assigns.account.id),
+      unheld: Gateways.unheld_reason(connection, slugs)
     )
   end
 
@@ -189,6 +205,9 @@ defmodule NornsWeb.ConnectionsLive do
       <%= if @gateway do %>held by <%= @gateway %><% else %>no gateway holds it<% end %>
       <%= if @connection.status_detail do %> · <%= @connection.status_detail %><% end %>
     </p>
+    <%= if @unheld do %>
+      <p class="text-xs text-amber-700 dark:text-amber-500 -mt-4 mb-6"><%= @unheld %></p>
+    <% end %>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Routes to</h2>
     <%= if @bindings == [] do %>
@@ -246,8 +265,18 @@ defmodule NornsWeb.ConnectionsLive do
       <p class="text-xs text-gray-500">
         Secrets set: <%= if @connection.secret_names == [], do: "none", else: Enum.join(@connection.secret_names, ", ") %>.
         They are encrypted and never shown again; enter a new value to replace one.
-        <%= if @connection.agent_id do %>Only <%= @agent_names[@connection.agent_id] %> may use it.<% else %>Any Agent in the account may use it.<% end %>
       </p>
+      <form phx-submit="set_agent" class="flex flex-wrap items-end gap-3">
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Who may use it</label>
+          <select name="agent_id" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+            <option value="" selected={is_nil(@connection.agent_id)}>Any Agent in the account</option>
+            <%= for agent <- @agents do %><option value={agent.id} selected={agent.id == @connection.agent_id}>Only <%= agent.slug %></option><% end %>
+          </select>
+        </div>
+        <button type="submit" class="text-xs border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white px-3 py-2 rounded">Save</button>
+      </form>
+      <%= if @form_error do %><p class="text-xs text-red-600"><%= @form_error %></p><% end %>
       <form phx-submit="rotate" class="flex flex-wrap items-end gap-3">
         <%= for name <- Enum.uniq((@entry["secrets"] || []) ++ @connection.secret_names) do %>
           <div>
