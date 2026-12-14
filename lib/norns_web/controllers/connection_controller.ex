@@ -53,18 +53,36 @@ defmodule NornsWeb.ConnectionController do
         |> Map.put(:bindings, Enum.map(Connections.bindings(connection), &binding_json/1))
 
       json(conn, %{data: data})
+    else
+      error -> fail(conn, error)
     end
   end
 
   def update(conn, %{"id" => id} = params) do
-    with {:ok, connection} <- fetch(conn, id) do
-      attrs = Map.take(params, ["name", "config", "enabled"])
-
+    with {:ok, connection} <- fetch(conn, id),
+         {:ok, attrs} <- update_attrs(conn, params) do
       case Connections.update_connection(connection, attrs, Map.get(params, "secrets")) do
         {:ok, connection} -> json(conn, %{data: connection_json(connection)})
         {:error, :invalid_secrets} -> secrets_error(conn)
         {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
+    else
+      error -> fail(conn, error)
+    end
+  end
+
+  # `agent` (or `agent_id`) given changes who may use the connection: an
+  # Agent within the key's scope, or empty for any Agent (an all-agent key).
+  defp update_attrs(conn, params) do
+    attrs = Map.take(params, ["name", "config", "enabled"])
+
+    if Map.has_key?(params, "agent") or Map.has_key?(params, "agent_id") do
+      case connection_agent(conn, params) do
+        {:ok, agent_id} -> {:ok, Map.put(attrs, "agent_id", agent_id)}
+        {:error, message} -> {:error, {:agent, message}}
+      end
+    else
+      {:ok, attrs}
     end
   end
 
@@ -72,6 +90,8 @@ defmodule NornsWeb.ConnectionController do
     with {:ok, connection} <- fetch(conn, id) do
       {:ok, _} = Connections.delete_connection(connection)
       send_resp(conn, 204, "")
+    else
+      error -> fail(conn, error)
     end
   end
 
@@ -89,8 +109,16 @@ defmodule NornsWeb.ConnectionController do
 
       data = Enum.map(Connections.list_messages(connection.id, limit), &message_json/1)
       json(conn, %{data: data})
+    else
+      error -> fail(conn, error)
     end
   end
+
+  defp fail(conn, {:error, :not_found}),
+    do: conn |> put_status(404) |> json(%{error: "not found"})
+
+  defp fail(conn, {:error, {:agent, message}}),
+    do: conn |> put_status(422) |> json(%{error: %{agent: [message]}})
 
   defp secrets_error(conn) do
     conn

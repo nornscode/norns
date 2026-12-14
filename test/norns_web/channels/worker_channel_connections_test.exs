@@ -110,4 +110,40 @@ defmodule NornsWeb.WorkerChannelConnectionsTest do
 
     assert_reply(ref, :error, %{reason: "not_held"})
   end
+
+  test "a gateway over one Agent can't hold a connection open to any; keeping it to that Agent hands it over",
+       %{account: account, slack: slack} do
+    {:ok, mimir} = Norns.Agents.create_agent(account.id, %{name: "mimir", slug: "mimir"})
+
+    {:ok, key} =
+      Norns.Accounts.create_api_key(account.id, %{
+        name: "mimir",
+        scope: %{"kind" => "api", "agents" => [mimir.id]}
+      })
+
+    {:ok, socket} = connect(WorkerSocket, %{"token" => key.token})
+
+    {:ok, _, _socket} =
+      subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
+        "worker_id" => "mimir",
+        "tools" => [],
+        "connectors" => ["slack"]
+      })
+
+    refute_push("connection_start", _)
+    assert Gateways.owner_worker(slack.id) == nil
+
+    reason = Gateways.unheld_reason(slack, %{mimir.id => "mimir"})
+    assert reason =~ "mimir (mimir) serves slack"
+    assert reason =~ "open to any Agent"
+
+    {:ok, slack} = Connections.update_connection(slack, %{"agent_id" => mimir.id})
+    assert_push("connection_start", %{secrets: %{"bot_token" => "xoxb-1"}})
+    assert Gateways.owner_worker(slack.id) == "mimir"
+    assert Gateways.unheld_reason(slack) == nil
+  end
+
+  test "no gateway serving the connector is the reason given", %{slack: slack} do
+    assert Gateways.unheld_reason(slack) == "No connected worker serves the slack connector."
+  end
 end

@@ -748,6 +748,7 @@ paths:
                 name: {type: string}
                 config: {type: object}
                 enabled: {type: boolean}
+                agent: {type: string, description: "Keep it to this Agent (id or slug); empty opens it to any Agent."}
                 secrets: {type: object, additionalProperties: {type: string}}
       responses:
         "200":
