@@ -20,11 +20,11 @@ signing scheme, same HTTP shape, a different trigger point.
 POST /api/v1/run_webhooks
 {
   "url": "https://channel.example.com/norns/events",
-  "events": ["run.waiting", "run.completed", "run.failed"]
+  "events": ["run.waiting", "run.completed", "run.failed", "run.superseded"]
 }
 ```
 
-`events` defaults to all three. The response carries a server-generated
+`events` defaults to all four. A webhook created before `run.superseded` existed keeps the list it was saved with; add the event to hear it. The response carries a server-generated
 `secret`, shown once; every delivery is signed with it. `GET`, `PATCH`
 (`enabled: false` silences it without deleting it), `DELETE`, and
 `POST /api/v1/run_webhooks/:id/test`, which delivers a `run.test` event
@@ -50,7 +50,10 @@ X-Norns-Signature: t=1760572800,v1=<hex hmac-sha256>
 `run.completed` carries `output` in place of the question; `run.failed`
 carries `error`. A run stopped through `POST /runs/:id/cancel` (or the
 dashboard) is a `run.failed` with `error: "Cancelled by user"`; the run's
-`failure_metadata.error_code` is `cancelled`. The envelope fields are the ones `GET /runs/:id` returns,
+`failure_metadata.error_code` is `cancelled`. `run.superseded` means a newer
+message took over under the `steer` or `interrupt` input policy
+(`docs/architecture.md`): it carries `superseded_by_run_id` (nil under
+interrupt) and `input_policy`, and the run never sends `run.completed`. The envelope fields are the ones `GET /runs/:id` returns,
 so a receiver that wants more can fetch the run. The signature is the
 Stripe scheme over `"<t>.<raw body>"` under the secret — the same one
 `Norns.Workers.HttpSignature` produces for wakes and `Norns.Hooks.Signature`

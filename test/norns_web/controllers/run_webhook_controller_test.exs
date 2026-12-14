@@ -16,7 +16,7 @@ defmodule NornsWeb.RunWebhookControllerTest do
   test "create returns the secret once; later reads omit it", %{conn: conn} do
     data = create(conn)
     assert String.length(data["secret"]) == 43
-    assert data["events"] == ["run.waiting", "run.completed", "run.failed"]
+    assert data["events"] == ["run.waiting", "run.completed", "run.failed", "run.superseded"]
     assert data["enabled"] == true
 
     shown = json_response(get(conn, "/api/v2/run_webhooks/#{data["id"]}"), 200)["data"]

@@ -11,8 +11,9 @@ defmodule Norns.Runs.RunWebhooks do
        "trigger_type": "message", "status": "waiting",
        "question": "Proceed?", "tool_call_id": "toolu_..."}
 
-  with `output` in place of the question for `run.completed` and `error` for
-  `run.failed`. Nothing is read from the response beyond its status. Each
+  with `output` in place of the question for `run.completed`, `error` for
+  `run.failed`, and `superseded_by_run_id` and `input_policy` for
+  `run.superseded`. Nothing is read from the response beyond its status. Each
   delivery runs in its own task under `Norns.TaskSupervisor`; a transport
   failure or a 5xx is retried a few times with backoff, since a receiver that
   sleeps between events can look refused while it starts.
@@ -114,6 +115,7 @@ defmodule Norns.Runs.RunWebhooks do
   defp event_type(:waiting_for_user), do: "run.waiting"
   defp event_type(:completed), do: "run.completed"
   defp event_type(:error), do: "run.failed"
+  defp event_type(:superseded), do: "run.superseded"
   defp event_type(_), do: nil
 
   defp body(type, run, payload) do
@@ -139,12 +141,21 @@ defmodule Norns.Runs.RunWebhooks do
         base
         |> Map.put(:error, payload[:error])
         |> Map.put(:error_code, get_in(Map.get(run, :failure_metadata) || %{}, ["error_code"]))
+
+      # A newer message took over (input policy steer or interrupt). Nothing
+      # the run said is delivered; `superseded_by_run_id` is the run that
+      # will answer, nil under interrupt.
+      "run.superseded" ->
+        base
+        |> Map.put(:superseded_by_run_id, payload[:superseded_by_run_id])
+        |> Map.put(:input_policy, payload[:input_policy] && to_string(payload[:input_policy]))
     end
   end
 
   defp status("run.waiting"), do: "waiting"
   defp status("run.completed"), do: "completed"
   defp status("run.failed"), do: "failed"
+  defp status("run.superseded"), do: "superseded"
 
   defp deliver_all_async(webhooks, type, body) do
     Enum.each(webhooks, fn webhook ->

@@ -31,6 +31,8 @@ defmodule Norns.Runtime.Events do
   def retry(attrs), do: build("retry", attrs)
   def user_message(attrs), do: build("user_message", attrs)
   def context_compacted(attrs), do: build("context_compacted", attrs)
+  def run_superseded(attrs), do: build("run_superseded", attrs)
+  def supersede_failed(attrs), do: build("supersede_failed", attrs)
 
   def build(event_type, payload, opts \\ []) do
     EventValidator.validate(%Event{

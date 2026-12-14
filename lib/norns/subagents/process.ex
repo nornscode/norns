@@ -15,6 +15,9 @@ defmodule Norns.Subagents.Process do
   alias Norns.Workers.WorkerRegistry
   alias Norns.Tools.{Catalog, Idempotency, Tool}
   @task_timeout_ms 300_000  # 5 minutes
+  # A burst keeps the debounce window open at most this many windows long.
+  @burst_cap 4
+  @superseded_message "Superseded by a newer message"
 
   # -- Public API --
 
@@ -46,6 +49,39 @@ defmodule Norns.Subagents.Process do
       call; if the run ends first, it starts the next run. Ignored for a
       launch or a scheduled message, and while parked on `ask_human`,
       where a message is the answer.
+    * `:input_policy` — `"queue"`, `"steer"` or `"interrupt"`, for this
+      message only; otherwise the subagent's `model_config` decides. See
+      "Input policy" below.
+
+  ## Input policy
+
+  What a person's message does when the conversation is already working.
+  Launches and scheduled messages are never steered: they are refused as
+  busy, as before.
+
+    * `queue` (default) — as above: taken in with `:interject`, else busy.
+    * `steer` — the run under way is superseded: it ends with status
+      `superseded`, a `run_superseded` event and a `:superseded` broadcast
+      (`run.superseded` for run webhooks), and nothing it would have said is
+      delivered. A new run starts with every message it left unanswered.
+      The reply names the new run.
+    * `interrupt` — the run is superseded the same way and nothing starts;
+      the message stays in the conversation for its next run. The reply
+      names the superseded run.
+
+  A run waiting on tool calls is not cut off mid-call: the message is taken
+  in and the run is superseded once the calls are back, so a side effect a
+  worker carried out is recorded, not lost. An LLM call in flight is
+  abandoned at once; when its answer arrives its usage is logged on the
+  superseded run (cost stays honest) and the answer goes nowhere. If the
+  supersede fails, the message falls back to `queue`: it joins the run
+  under way, and a `supersede_failed` event says why.
+
+  `debounce_ms` (in `model_config`; default 1500 under steer and
+  interrupt, 0 under queue) holds a new run that long before its first LLM
+  call, and every message in that window joins it, so a burst of messages
+  becomes one run. Each message restarts the window, up to
+  #{@burst_cap}x it in all.
 
   `content` is whatever the caller's client and worker agree it is — a
   string, an opaque block, or a list of blocks when a turn carries a
@@ -56,7 +92,7 @@ defmodule Norns.Subagents.Process do
   def send_message(pid, content, opts \\ []) when not is_nil(content) do
     lineage =
       opts
-      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin])
+      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
       |> Keyword.put_new(:depth, 0)
 
     GenServer.call(pid, {:send_message, content, lineage}, 10_000)
@@ -147,7 +183,15 @@ defmodule Norns.Subagents.Process do
       pending_compaction: nil,
       # Messages taken in while the run worked (`:interject`), oldest first,
       # waiting for the next LLM call or the next run.
-      interjections: []
+      interjections: [],
+      # Input policy (see moduledoc): a supersede waiting for the step's tool
+      # calls to come back (`%{policy, opts}`), the debounce window of a run
+      # not yet sent to the model (`%{ms, deadline}`), and LLM calls of
+      # superseded runs whose answers have not come back (task id ->
+      # {run id, step}), so their usage is still logged.
+      steer: nil,
+      debounce: nil,
+      abandoned_llm: %{}
     }
 
     state = load_conversation_state(state)
@@ -162,7 +206,22 @@ defmodule Norns.Subagents.Process do
   @impl true
   def handle_call({:send_message, content, opts}, _from, %{status: :idle} = state) do
     state = start_run(state, content, opts)
-    {:reply, {:ok, state.run.id}, state, {:continue, :llm_loop}}
+
+    case debounce_ms(state, opts) do
+      0 -> {:reply, {:ok, state.run.id}, state, {:continue, :llm_loop}}
+      ms -> {:reply, {:ok, state.run.id}, begin_debounce(state, ms)}
+    end
+  end
+
+  # A run still in its debounce window has not asked the model anything:
+  # whatever a person says now is part of the same burst, under any policy.
+  def handle_call({:send_message, content, opts}, _from, %{status: :debouncing, run: run} = state) do
+    if person?(opts) do
+      {:reply, {:ok, run.id}, state |> take_in(content) |> rearm_debounce()}
+    else
+      Logger.warning("Agent #{state.subagent_id} received message while debouncing, ignoring")
+      {:reply, {:error, :busy}, state}
+    end
   end
 
   # A message arriving while parked on ask_human is the answer. Conversational
@@ -202,13 +261,18 @@ defmodule Norns.Subagents.Process do
   # where the last step's tool results are complete, or starts the next run
   # if this one ends first (`finish_run`). The reply names the run under way.
   def handle_call({:send_message, content, opts}, _from, %{run: %{} = run} = state) do
-    if Keyword.get(opts, :interject, false) and not launch?(opts) and not scheduled?(opts) do
-      append(run, Events.user_message(%{"content" => content, "step" => state.step}))
-      broadcast(state, :user_message, %{run_id: run.id, content: content})
-      {:reply, {:ok, run.id}, %{state | interjections: state.interjections ++ [content]}}
-    else
-      Logger.warning("Agent #{state.subagent_id} received message while #{state.status}, ignoring")
-      {:reply, {:error, :busy}, state}
+    policy = input_policy(state, opts)
+
+    cond do
+      policy in [:steer, :interrupt] and person?(opts) ->
+        steer(state, content, opts, policy)
+
+      Keyword.get(opts, :interject, false) and person?(opts) ->
+        {:reply, {:ok, run.id}, take_in(state, content)}
+
+      true ->
+        Logger.warning("Agent #{state.subagent_id} received message while #{state.status}, ignoring")
+        {:reply, {:error, :busy}, state}
     end
   end
 
@@ -247,7 +311,9 @@ defmodule Norns.Subagents.Process do
         pending_compaction: nil,
         # A cancel is the person's word on the run; what they said into it
         # goes with it rather than starting another.
-        interjections: []
+        interjections: [],
+        steer: nil,
+        debounce: nil
     }
 
     # A tool call still queued for a worker that is not here would otherwise
@@ -275,6 +341,9 @@ defmodule Norns.Subagents.Process do
 
     {:reply, reply, state}
   end
+
+  # Not a sub-agent launch and not a trigger: someone talking.
+  defp person?(opts), do: not launch?(opts) and not scheduled?(opts)
 
   # Lineage is only ever set by launch_subagent; depth covers a launch whose
   # parent run id was somehow nil.
@@ -1053,7 +1122,23 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # The answer to an LLM call of a run that was superseded while it was out.
+  # It was paid for, so its usage goes on that run's log; it was not asked
+  # for any more, so it goes nowhere else.
   @impl true
+  def handle_info({:task_result, task_id, result}, %{abandoned_llm: abandoned} = state)
+      when is_map_key(abandoned, task_id) do
+    {{run_id, step}, abandoned} = Map.pop(abandoned, task_id)
+    record_abandoned_llm(run_id, step, result)
+    {:noreply, %{state | abandoned_llm: abandoned}}
+  end
+
+  def handle_info({:debounce_done, run_id}, %{status: :debouncing, run: %{id: run_id}} = state) do
+    {:noreply, %{state | status: :running, task_timer: nil, debounce: nil}, {:continue, :llm_loop}}
+  end
+
+  def handle_info({:debounce_done, _run_id}, state), do: {:noreply, state}
+
   def handle_info(
         {:task_result, task_id, result},
         %{status: :awaiting_llm, pending_llm_task: task_id, pending_compaction: %{} = compaction} = state
@@ -1184,13 +1269,25 @@ defmodule Norns.Subagents.Process do
 
           state = %{state | pending_tool_tasks: nil, task_timer: nil}
 
-          handle_pause_or_continue(
-            state,
-            pending.wait_blocks || [],
-            pending.ask_blocks || [],
-            all_results,
-            pending.log_calls?
-          )
+          # A steer that waited for these calls goes ahead now that their
+          # results are in the history. If it cannot, the run carries on
+          # with the message folded in, as `queue` would.
+          with %{policy: policy, opts: opts} <- state.steer,
+               {:ok, _run_id, new_state, continue} <-
+                 supersede(%{state | messages: state.messages ++ all_results}, policy, [], opts) do
+            noreply(new_state, continue)
+          else
+            other ->
+              state = note_supersede_failure(state, other)
+
+              handle_pause_or_continue(
+                state,
+                pending.wait_blocks || [],
+                pending.ask_blocks || [],
+                all_results,
+                pending.log_calls?
+              )
+          end
         else
           # Still waiting for more tools
           updated_pending = %{pending | tasks: remaining_tasks, results: results}
@@ -1687,8 +1784,214 @@ defmodule Norns.Subagents.Process do
     # return state, not a continue; a message that slips in first starts its
     # own run, and these join it instead (`:start_interjected`).
     if state.interjections != [], do: send(self(), :start_interjected)
-    %{state | status: :idle, retry_count: 0, llm_cache: nil}
+    %{state | status: :idle, retry_count: 0, llm_cache: nil, steer: nil, debounce: nil}
   end
+
+  # -- Input policy --
+
+  defp input_policy(state, opts) do
+    SubagentDef.input_policy(Keyword.get(opts, :input_policy)) || state.subagent_def.input_policy
+  end
+
+  # A person's message under a policy with a window; launches and triggers
+  # start at once, as they always have. Read fresh, so a policy changed
+  # between runs applies to the next message.
+  defp debounce_ms(state, opts) do
+    if person?(opts) do
+      state = refresh_subagent_def(state)
+      SubagentDef.debounce_ms(state.subagent.model_config || %{}, input_policy(state, opts))
+    else
+      0
+    end
+  end
+
+  defp begin_debounce(state, ms) do
+    now = System.monotonic_time(:millisecond)
+    timer = Process.send_after(self(), {:debounce_done, state.run.id}, ms)
+    %{state | status: :debouncing, task_timer: timer, debounce: %{ms: ms, deadline: now + ms * @burst_cap}}
+  end
+
+  # Each message restarts the window, but a steady stream cannot hold the
+  # run back past the deadline.
+  defp rearm_debounce(%{debounce: %{ms: ms, deadline: deadline}} = state) do
+    cancel_timer(state.task_timer)
+    delay = min(ms, max(deadline - System.monotonic_time(:millisecond), 0))
+    %{state | task_timer: Process.send_after(self(), {:debounce_done, state.run.id}, delay)}
+  end
+
+  # A message taken into the run under way: logged now, so a resume finds
+  # it, and folded into the history before the next LLM call.
+  defp take_in(%{run: run} = state, content) do
+    append(run, Events.user_message(%{"content" => content, "step" => state.step}))
+    broadcast(state, :user_message, %{run_id: run.id, content: content})
+    %{state | interjections: state.interjections ++ [content]}
+  end
+
+  # A steer while tool calls are out waits for them (see the tool-result
+  # clause), so a side effect a worker carried out lands in the history;
+  # anywhere else the run is superseded now.
+  defp steer(%{status: :awaiting_tools, run: run} = state, content, opts, policy) do
+    {:reply, {:ok, run.id}, %{take_in(state, content) | steer: %{policy: policy, opts: opts}}}
+  end
+
+  defp steer(%{run: run} = state, content, opts, policy) do
+    case supersede(state, policy, [content], opts) do
+      {:ok, run_id, state, continue} ->
+        case continue do
+          nil -> {:reply, {:ok, run_id}, state}
+          continue -> {:reply, {:ok, run_id}, state, continue}
+        end
+
+      error ->
+        state = note_supersede_failure(%{state | steer: %{policy: policy, opts: opts}}, error)
+        {:reply, {:ok, run.id}, take_in(state, content)}
+    end
+  end
+
+  defp noreply(state, nil), do: {:noreply, state}
+  defp noreply(state, continue), do: {:noreply, state, continue}
+
+  defp note_supersede_failure(%{steer: %{policy: policy}} = state, {:error, reason}) do
+    Logger.warning("Run #{state.run.id}: #{policy} fell back to queue: #{reason}")
+
+    append(state.run, Events.supersede_failed(%{
+      "input_policy" => Atom.to_string(policy),
+      "reason" => to_string(reason),
+      "step" => state.step
+    }))
+
+    %{state | steer: nil}
+  end
+
+  defp note_supersede_failure(state, _other), do: %{state | steer: nil}
+
+  # End the run under way as superseded and, under steer, start the next
+  # with every message it left unanswered: those taken in and not yet read
+  # (`interjections`) and `said`. Returns `{:ok, run id for the reply,
+  # state, continue | nil}` or `{:error, reason}`, having changed nothing.
+  defp supersede(%{run: old_run} = state, policy, said, opts) do
+    with :ok <- supersede_allowed(state) do
+      cancel_timer(state.task_timer)
+
+      abandoned =
+        case state.pending_llm_task do
+          nil -> state.abandoned_llm
+          task_id -> state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {old_run.id, state.step})
+        end
+
+      # Calls left open get an error result, so the history stays valid for
+      # the next turn; results already in hand are kept.
+      state = settle_open_tool_calls(state, @superseded_message)
+      Norns.Workers.TaskQueue.drop(state.account_id, self())
+
+      unanswered = state.interjections ++ said
+
+      state = %{
+        state
+        | pending_llm_task: nil,
+          pending_tool_tasks: nil,
+          task_timer: nil,
+          pending_human: nil,
+          pending_wait: nil,
+          pending_subagents: %{},
+          pending_compaction: nil,
+          interjections: [],
+          steer: nil,
+          debounce: nil,
+          llm_cache: nil,
+          retry_count: 0,
+          abandoned_llm: abandoned
+      }
+
+      case policy do
+        :interrupt ->
+          # Nothing starts; what was said waits in the conversation for its
+          # next run.
+          Enum.each(said, &append(old_run, Events.user_message(%{"content" => &1, "step" => state.step})))
+          state = %{state | messages: state.messages ++ Enum.map(unanswered, &%{role: "user", content: &1})}
+          state = persist_conversation_messages(state)
+          state = mark_superseded(state, policy, nil)
+          {:ok, old_run.id, %{state | status: :idle}, nil}
+
+        :steer ->
+          state = persist_conversation_messages(state)
+          [first | rest] = unanswered
+
+          run_opts =
+            opts
+            |> Keyword.put_new(:trigger_type, "message")
+            |> Keyword.put_new(:gard_id, state.gard_id)
+            |> Keyword.put(:supersedes_run_id, old_run.id)
+
+          new_state = start_run(state, first, run_opts)
+          Enum.each(rest, &append(new_state.run, Events.user_message(%{"content" => &1, "step" => 0})))
+          new_state = %{new_state | interjections: rest}
+
+          mark_superseded(state, policy, new_state.run.id)
+
+          case debounce_ms(new_state, opts) do
+            0 -> {:ok, new_state.run.id, new_state, {:continue, :llm_loop}}
+            ms -> {:ok, new_state.run.id, begin_debounce(new_state, ms), nil}
+          end
+      end
+    end
+  end
+
+  # Only a run this process still holds in the database can be superseded:
+  # one finished behind its back (an orphan cancel) is left to fail over to
+  # queue. Tests can force the failure.
+  defp supersede_allowed(%{run: run} = state) do
+    case maybe_invoke_test_hook(state, :supersede, %{run_id: run.id}) do
+      {:fail, reason} ->
+        {:error, reason}
+
+      _ ->
+        case Runs.get_run!(run.id) do
+          %{status: status} when status in ["running", "waiting"] -> :ok
+          %{status: status} -> {:error, "run is already #{status}"}
+        end
+    end
+  end
+
+  defp mark_superseded(%{run: run} = state, policy, successor_id) do
+    payload = %{"input_policy" => Atom.to_string(policy), "step" => state.step}
+    payload = if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
+    append(run, Events.run_superseded(payload))
+
+    {:ok, run} = Runs.update_run(run, %{status: "superseded", superseded_by_run_id: successor_id})
+    state = %{state | run: run}
+    broadcast(state, :superseded, %{superseded_by_run_id: successor_id, input_policy: policy})
+    state
+  end
+
+  # A worker that never answers would leave its entry forever.
+  defp prune_abandoned(abandoned) when map_size(abandoned) >= 32, do: %{}
+  defp prune_abandoned(abandoned), do: abandoned
+
+  defp record_abandoned_llm(run_id, step, {:ok, %{} = resp}) do
+    usage = worker_usage(resp["usage"])
+
+    with %Runs.Run{} = run <- Runs.get_run(run_id) do
+      append(run, Events.llm_response(%{
+        "content" => resp["content"] || "",
+        "tool_calls" => resp["tool_calls"] || [],
+        "finish_reason" => resp["finish_reason"],
+        "usage" => usage,
+        "model" => resp["model"],
+        "step" => step,
+        "superseded" => true
+      }))
+
+      Runs.update_run(run, %{
+        input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
+        output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
+      })
+    end
+
+    :ok
+  end
+
+  defp record_abandoned_llm(_run_id, _step, _result), do: :ok
 
   # Before an LLM call the history ends on a user message or on a complete
   # set of tool results, so a person's words can follow either. Replay folds
@@ -1708,6 +2011,12 @@ defmodule Norns.Subagents.Process do
 
     input = %{"user_message" => content}
     input = if context, do: Map.put(input, "context", context), else: input
+
+    input =
+      case Keyword.get(opts, :supersedes_run_id) do
+        nil -> input
+        id -> Map.put(input, "supersedes_run_id", id)
+      end
 
     {:ok, run} =
       Runs.create_run(%{
@@ -1975,6 +2284,7 @@ defmodule Norns.Subagents.Process do
 
     receive do
       {:runtime_hook_reply, ^hook, :crash} -> exit({:test_crash, hook})
+      {:runtime_hook_reply, ^hook, {:fail, reason}} -> {:fail, reason}
     after
       100 -> :ok
     end

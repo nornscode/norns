@@ -9,6 +9,9 @@ defmodule Norns.Connections.Outbound do
       run came from; the person's next message there answers it.
     * `:completed` — the run's output goes there.
     * `:error` — a short apology goes there, unless the run was cancelled.
+    * `:superseded` — nothing: a newer message took over (input policy
+      `steer` or `interrupt`), and whatever the run would have said is
+      stale. The run that took over answers instead.
 
   Each is stored as an outbound `Message` and pushed to the gateway that
   holds the connection (`connection_deliver`). With no gateway connected it
@@ -63,6 +66,12 @@ defmodule Norns.Connections.Outbound do
     end
 
     after_run(connection, run)
+  end
+
+  # Under interrupt nothing took over, so the conversation is free for what
+  # is queued on it.
+  defp handle(connection, _origin, run, :superseded, payload) do
+    if is_nil(payload[:superseded_by_run_id]), do: after_run(connection, run), else: :ok
   end
 
   defp handle(_connection, _origin, _run, _event, _payload), do: :ok

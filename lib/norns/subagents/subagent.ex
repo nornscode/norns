@@ -34,10 +34,45 @@ defmodule Norns.Subagents.Subagent do
     |> cast(attrs, [:name, :purpose, :system_prompt, :model, :model_config, :tools_config, :max_steps, :role, :family, :definition_version, :account_id, :agent_id, :archived_at])
     |> validate_required([:name, :system_prompt, :account_id, :agent_id])
     |> validate_inclusion(:role, ["entry_point", "subagent"], message: "must be entry_point, subagent or null")
+    |> validate_input_policy()
     |> unique_constraint([:account_id, :name])
     |> foreign_key_constraint(:account_id)
     |> foreign_key_constraint(:agent_id)
     |> validate_agent_in_account()
+  end
+
+  # `input_policy` and `debounce_ms` ride in model_config beside the other
+  # runtime knobs; a typo there would silently mean `queue`, so refuse it.
+  defp validate_input_policy(changeset) do
+    config = get_field(changeset, :model_config) || %{}
+    alias Norns.Subagents.SubagentDef
+
+    changeset =
+      case Map.fetch(config, "input_policy") do
+        {:ok, value} when not is_nil(value) ->
+          if SubagentDef.input_policy(value),
+            do: changeset,
+            else: add_error(changeset, :model_config, "input_policy must be one of: #{Enum.join(SubagentDef.input_policies(), ", ")}")
+
+        _ ->
+          changeset
+      end
+
+    case Map.fetch(config, "debounce_ms") do
+      {:ok, ms} when is_integer(ms) and ms >= 0 ->
+        if ms <= SubagentDef.max_debounce_ms(),
+          do: changeset,
+          else: add_error(changeset, :model_config, "debounce_ms must be at most #{SubagentDef.max_debounce_ms()}")
+
+      {:ok, nil} ->
+        changeset
+
+      {:ok, _} ->
+        add_error(changeset, :model_config, "debounce_ms must be a non-negative integer")
+
+      :error ->
+        changeset
+    end
   end
 
   # The foreign key only proves the agent exists, in any account.

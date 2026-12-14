@@ -206,6 +206,24 @@ alone (a fourth language to draw text).
 
 ## Implemented
 
+### Steer mode: input policy per conversation (decided 2026-12-14)
+
+A person who sends three messages in a row got three runs, each answering
+one message, often with replies stale by the time they landed. GoodHype
+worked around it in the app: batch messages that arrive together, cancel
+the in-flight run through the cancel endpoint, drop replies from runs that
+were superseded. That belongs in core, beside the conversation's one process.
+
+`queue` (refuse or interject, as before) stays the default. `steer`
+supersedes the run under way and starts one with everything unanswered;
+`interrupt` supersedes it and starts nothing. `superseded` is a run status of
+its own, not a `failed` with a code, because nothing went wrong and a client
+waiting on the run should not report an error. Safety mid-step: tool calls
+already with a worker are waited for (a booking that happened must be in the
+history), an LLM call in flight is abandoned and its usage logged when it
+returns (paid for once, delivered never). A debounce window turns a burst
+into one run. See `docs/architecture.md`.
+
 ### Realms and realm-scoped keys (decided 2026-12-08)
 
 A tenant was the only isolation boundary, so every new agent shared

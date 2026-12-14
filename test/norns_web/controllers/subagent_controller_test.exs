@@ -25,6 +25,25 @@ defmodule NornsWeb.SubagentControllerTest do
       conn = post(conn, "/api/v2/subagents", %{"name" => ""})
       assert %{"error" => _} = json_response(conn, 422)
     end
+
+    test "takes an input policy in model_config and refuses a typo", %{conn: conn} do
+      params = %{"name" => "steered", "system_prompt" => "You are helpful."}
+
+      assert %{"data" => %{"id" => _}} =
+               conn
+               |> post("/api/v2/subagents", Map.put(params, "model_config", %{"input_policy" => "steer", "debounce_ms" => 1000}))
+               |> json_response(201)
+
+      assert %{"error" => _} =
+               conn
+               |> post("/api/v2/subagents", %{params | "name" => "typo"} |> Map.put("model_config", %{"input_policy" => "steering"}))
+               |> json_response(422)
+
+      assert %{"error" => _} =
+               conn
+               |> post("/api/v2/subagents", %{params | "name" => "slow"} |> Map.put("model_config", %{"debounce_ms" => 60_000}))
+               |> json_response(422)
+    end
   end
 
   describe "agent roles" do
@@ -216,6 +235,15 @@ defmodule NornsWeb.SubagentControllerTest do
       assert %{"error" => %{"origin_run_id" => _}} =
                conn
                |> post("/api/v2/subagents/#{subagent.id}/messages", %{"content" => "hi", "origin_run_id" => run.id})
+               |> json_response(422)
+    end
+
+    test "refuses an unknown input_policy", %{conn: conn, account: account} do
+      subagent = create_subagent(account)
+
+      assert %{"error" => %{"input_policy" => [_]}} =
+               conn
+               |> post("/api/v2/subagents/#{subagent.id}/messages", %{"content" => "hi", "input_policy" => "shout"})
                |> json_response(422)
     end
 

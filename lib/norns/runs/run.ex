@@ -29,6 +29,9 @@ defmodule Norns.Runs.Run do
     # started it through the API. Not lineage; see `origin`.
     belongs_to :origin_run, Norns.Runs.Run, foreign_key: :origin_run_id
     belongs_to :gard, Norns.Gards.Gard
+    # Set when a newer message superseded this run (status "superseded"): the
+    # run that took over, or nil when the input policy started none.
+    belongs_to :superseded_by_run, Norns.Runs.Run, foreign_key: :superseded_by_run_id
     has_many :events, Norns.Runs.RunEvent
 
     timestamps(type: :utc_datetime_usec)
@@ -36,10 +39,10 @@ defmodule Norns.Runs.Run do
 
   def changeset(run, attrs) do
     run
-    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin])
+    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :superseded_by_run_id])
     |> validate_required([:account_id, :subagent_id, :status, :trigger_type])
     |> put_agent_from_subagent()
-    |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed"])
+    |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed", "superseded"])
     |> validate_number(:depth, greater_than_or_equal_to: 0)
     |> foreign_key_constraint(:subagent_id)
     |> foreign_key_constraint(:gard_id)

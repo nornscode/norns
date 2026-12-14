@@ -121,7 +121,8 @@ defmodule NornsWeb.SubagentController do
     opts = if is_map(context), do: Keyword.put(opts, :context, context), else: opts
     opts = if Map.get(params, "interject") == true, do: Keyword.put(opts, :interject, true), else: opts
 
-    with {:ok, subagent} <- fetch_subagent(conn, subagent_id),
+    with {:ok, opts} <- put_input_policy_opt(opts, Map.get(params, "input_policy")),
+         {:ok, subagent} <- fetch_subagent(conn, subagent_id),
          {:ok, opts} <- put_gard_opt(opts, subagent, Map.get(params, "gard_id")),
          {:ok, origin} <- origin(conn, subagent, params) do
       case Registry.send_message(account.id, subagent.id, content, Keyword.put(opts, :origin, origin)) do
@@ -132,6 +133,11 @@ defmodule NornsWeb.SubagentController do
     else
       {:error, :origin_run_not_found} ->
         conn |> put_status(422) |> json(%{error: %{origin_run_id: ["is not a run of this subagent's agent"]}})
+
+      {:error, :bad_input_policy} ->
+        conn
+        |> put_status(422)
+        |> json(%{error: %{input_policy: ["must be one of: #{Enum.join(Norns.Subagents.SubagentDef.input_policies(), ", ")}"]}})
 
       other ->
         other
@@ -175,6 +181,16 @@ defmodule NornsWeb.SubagentController do
           _ ->
             {:error, :origin_run_not_found}
         end
+    end
+  end
+
+  # This message only; the subagent's model_config decides otherwise.
+  defp put_input_policy_opt(opts, nil), do: {:ok, opts}
+
+  defp put_input_policy_opt(opts, value) do
+    case Norns.Subagents.SubagentDef.input_policy(value) do
+      nil -> {:error, :bad_input_policy}
+      policy -> {:ok, Keyword.put(opts, :input_policy, policy)}
     end
   end
 

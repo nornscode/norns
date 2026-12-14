@@ -27,7 +27,7 @@ defmodule Norns.Runs.Cancel do
   Cancel `run`. `{:ok, run}` with the run as it now stands; `{:error, :finished}`
   if it had already completed or failed.
   """
-  def cancel(%Runs.Run{status: status}) when status in ["completed", "failed"], do: {:error, :finished}
+  def cancel(%Runs.Run{status: status}) when status in ["completed", "failed", "superseded"], do: {:error, :finished}
 
   def cancel(%Runs.Run{} = run) do
     case Norns.Subagents.Registry.cancel_run(run.account_id, run) do
