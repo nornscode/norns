@@ -26,10 +26,6 @@ Every run is backed by a durable event log. A run can last for months, wait for 
 
 My personal agent runs on Norns. It triages my email and message inboxes on a schedule, reminds me of commitments, and waits for my answer when a message needs a decision.
 
-https://github.com/user-attachments/assets/b300b164-dc0c-44ea-a794-1de00b4f01a7
-
-<p align="center"><sub>I kill the worker twice mid-run. Each time a new worker connects and the run resumes from the event log.</sub></p>
-
 ## Get started
 
 ```bash
