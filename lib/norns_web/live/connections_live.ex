@@ -415,8 +415,8 @@ defmodule NornsWeb.ConnectionsLive do
                 <div>
                   <label class="text-xs text-gray-500 block mb-1">Who listens</label>
                   <select name="hosted" class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
-                    <option value="true" selected={@connect_hosted}><%= @host_title %> (no process of yours)</option>
-                    <option value="false" selected={not @connect_hosted}>A gateway worker you run</option>
+                    <option value="true" selected={@connect_hosted}><%= @host_title %></option>
+                    <option value="false" selected={not @connect_hosted}>Your own gateway worker</option>
                   </select>
                 </div>
               <% end %>
