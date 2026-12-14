@@ -26,19 +26,6 @@ Every run is backed by a durable event log. A run can last for months, wait for 
 
 My personal agent runs on Norns. It triages my email and message inboxes on a schedule, reminds me of commitments, and waits for my answer when a message needs a decision.
 
-## Get started
-
-```bash
-brew install nornscode/tap/nornsctl
-nornsctl dev
-nornsctl new my-agent
-cd my-agent
-uv sync
-uv run my-agent-worker
-```
-
-That gives you a Norns server and a worker connected to it. The [hello agent](https://github.com/nornscode/norns-hello-agent) walks through the rest.
-
 ## Orchestrator and workers
 
 Norns is an orchestrator. It never calls a model or runs a tool. Your workers run in your own infrastructure, connect to Norns over WebSocket, and hold the API keys.
@@ -88,6 +75,19 @@ bin/norns eval 'Norns.Release.create_account("Acme")'
 ```
 
 It prints the account's API key once. Use it to sign in to the dashboard.
+
+## Get started
+
+```bash
+brew install nornscode/tap/nornsctl
+nornsctl dev
+nornsctl new my-agent
+cd my-agent
+uv sync
+uv run my-agent-worker
+```
+
+That gives you a Norns server and a worker connected to it. The [hello agent](https://github.com/nornscode/norns-hello-agent) walks through the rest.
 
 ## SDKs and examples
 
