@@ -18,7 +18,9 @@ defmodule Norns.Subagents.SubagentDef do
     on_failure: :stop,
     subagents: %Norns.Subagents.SubagentPolicy{},
     subagent_conversation: :per_launch,
-    tool_policy: %Norns.Subagents.ToolPolicy{}
+    tool_policy: %Norns.Subagents.ToolPolicy{},
+    input_policy: :queue,
+    debounce_ms: 0
   ]
 
   @type context_strategy :: :sliding_window | :none
@@ -26,6 +28,14 @@ defmodule Norns.Subagents.SubagentDef do
   @type context_policy :: nil | %{compact_at: pos_integer(), keep: pos_integer()}
   @type checkpoint_policy :: :every_step | :on_tool_call | :manual
   @type failure_policy :: :stop | :retry_last_step
+  @typedoc """
+  What a person's message does when it lands on a conversation that is
+  already working: `:queue` waits its turn (taken in as an interjection, or
+  refused as busy), `:steer` supersedes the run under way with a new one that
+  answers everything unanswered, `:interrupt` supersedes it and starts
+  nothing. See `Norns.Subagents.Process`.
+  """
+  @type input_policy :: :queue | :steer | :interrupt
 
   @type t :: %__MODULE__{
           model: String.t(),
@@ -40,7 +50,9 @@ defmodule Norns.Subagents.SubagentDef do
           on_failure: failure_policy(),
           subagents: Norns.Subagents.SubagentPolicy.t(),
           subagent_conversation: Norns.Subagents.SubagentConversation.t(),
-          tool_policy: Norns.Subagents.ToolPolicy.t()
+          tool_policy: Norns.Subagents.ToolPolicy.t(),
+          input_policy: input_policy(),
+          debounce_ms: non_neg_integer()
         }
 
   @current_version 1
@@ -105,8 +117,43 @@ defmodule Norns.Subagents.SubagentDef do
       on_failure: parse_failure_policy(config),
       subagents: Norns.Subagents.SubagentPolicy.from_config(config),
       subagent_conversation: Norns.Subagents.SubagentConversation.from_config(config),
-      tool_policy: Norns.Subagents.ToolPolicy.from_config(config)
+      tool_policy: Norns.Subagents.ToolPolicy.from_config(config),
+      input_policy: parse_input_policy(config),
+      debounce_ms: parse_debounce_ms(config)
     }
+  end
+
+  @input_policies %{"queue" => :queue, "steer" => :steer, "interrupt" => :interrupt}
+  @default_debounce_ms 1500
+  @max_debounce_ms 10_000
+
+  @doc "The input policy named by `value`, or nil when it names none."
+  def input_policy(value) when is_atom(value) and value in [:queue, :steer, :interrupt], do: value
+  def input_policy(value) when is_binary(value), do: Map.get(@input_policies, value)
+  def input_policy(_value), do: nil
+
+  @doc "The input policy names `model_config` accepts."
+  def input_policies, do: @input_policies |> Map.keys() |> Enum.sort()
+
+  @doc "The longest debounce window `model_config` accepts, in ms."
+  def max_debounce_ms, do: @max_debounce_ms
+
+  defp parse_input_policy(config), do: input_policy(Map.get(config, "input_policy")) || :queue
+
+  defp parse_debounce_ms(config), do: debounce_ms(config, parse_input_policy(config))
+
+  @doc """
+  The debounce window for a message under `policy`, given the subagent's
+  `model_config`: its `debounce_ms` when set, else #{@default_debounce_ms} ms
+  under steer and interrupt and none under queue, which keeps today's
+  behaviour exactly unless told otherwise.
+  """
+  def debounce_ms(config, policy) do
+    case Map.get(config, "debounce_ms") do
+      ms when is_integer(ms) and ms >= 0 -> min(ms, @max_debounce_ms)
+      _ when policy in [:steer, :interrupt] -> @default_debounce_ms
+      _ -> 0
+    end
   end
 
   defp parse_context_strategy(%{"context_strategy" => "none"}), do: :none

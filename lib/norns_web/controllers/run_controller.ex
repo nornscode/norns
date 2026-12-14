@@ -4,7 +4,7 @@ defmodule NornsWeb.RunController do
   alias Norns.Runs
   alias Norns.Subagents.Registry
 
-  @statuses ["pending", "running", "waiting", "completed", "failed"]
+  @statuses ["pending", "running", "waiting", "completed", "failed", "superseded"]
 
   def index(conn, params) do
     account = conn.assigns.current_account

@@ -44,6 +44,28 @@ before the run's next LLM call, or, if the run ends first, sent as the
 message of the next run in that conversation. A cancel drops it with the
 run. A launch or a cron firing is never taken this way.
 
+That is the `queue` input policy, the default. A subagent can choose another
+in `model_config` (`"input_policy"`), or a message can carry one for itself
+(`"input_policy"` on `POST .../messages`):
+
+- `steer` — the run under way is superseded: status `superseded`, a
+  `run_superseded` event, a `superseded` broadcast and a `run.superseded`
+  webhook, and nothing it would have said is delivered. A new run starts with
+  every message it left unanswered; its `input.supersedes_run_id` and the old
+  run's `superseded_by_run_id` link the two. The response names the new run.
+- `interrupt` — superseded the same way, and nothing starts. The message stays
+  in the conversation for its next run.
+
+Tool calls out with a worker are not cut off: the message is taken in, and the
+run is superseded once their results are back, so a side effect lands in the
+history. An LLM call in flight is abandoned at once; when its answer arrives
+its usage is logged on the superseded run and the answer goes nowhere. If a
+supersede fails the message falls back to `queue` (a `supersede_failed` event
+says why). Under `steer` and `interrupt` a new run waits `debounce_ms`
+(default 1500, max 10000) before its first LLM call, and messages in that
+window join it, so a burst becomes one run. Launches and triggers are never
+steered or debounced.
+
 A run parked in `:waiting` stays parked indefinitely. There are two ways to
 answer it:
 

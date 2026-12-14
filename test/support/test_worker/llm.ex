@@ -65,6 +65,17 @@ defmodule Norns.TestWorker.LLM do
     # to handle that, so the test worker must be able to meet it.
     case next_response() do
       {:error, reason} -> {:error, reason}
+      # Script `{:hold, test_pid}` to keep the call open until the test sends
+      # `{:release, response}` to the pid it is told about (`{:llm_held, pid}`).
+      {:hold, test_pid} ->
+        send(test_pid, {:llm_held, self()})
+
+        receive do
+          {:release, response} -> {:ok, Map.put_new(response, :usage, %{input_tokens: 10, output_tokens: 20})}
+        after
+          10_000 -> {:error, "never released"}
+        end
+
       response -> {:ok, Map.put_new(response, :usage, %{input_tokens: 10, output_tokens: 20})}
     end
   end

@@ -13,7 +13,7 @@ defmodule NornsWeb.RunsLive do
 
   @refresh_ms 5_000
   @limit 100
-  @statuses ~w(pending running waiting completed failed)
+  @statuses ~w(pending running waiting completed failed superseded)
 
   @impl true
   def mount(_params, session, socket) do

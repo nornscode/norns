@@ -37,6 +37,7 @@ defmodule NornsWeb.JSON do
       conversation_id: run.conversation_id,
       parent_run_id: run.parent_run_id,
       origin_run_id: run.origin_run_id,
+      superseded_by_run_id: run.superseded_by_run_id,
       origin: run.origin || %{},
       definition_version: run.definition_version,
       depth: run.depth,

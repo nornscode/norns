@@ -102,7 +102,7 @@ defmodule Norns.Tools.Builtins do
           "agent_name" => %{"type" => "string", "description" => "Only runs of this agent"},
           "status" => %{
             "type" => "string",
-            "enum" => ["pending", "running", "waiting", "completed", "failed"],
+            "enum" => ["pending", "running", "waiting", "completed", "failed", "superseded"],
             "description" => "Only runs in this status. \"waiting\" means parked on a question for a human."
           },
           "limit" => %{"type" => "integer", "description" => "How many runs to return (default 20, max 50)"}

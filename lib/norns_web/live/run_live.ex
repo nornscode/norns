@@ -80,6 +80,12 @@ defmodule NornsWeb.RunLive do
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
       <span class="text-xs text-gray-500"><%= @run.status %></span>
+      <%= if @run.superseded_by_run_id do %>
+        <.link id="run-superseded-by" navigate={run_path(@socket, %{@run | id: @run.superseded_by_run_id})} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">by run #<%= @run.superseded_by_run_id %></.link>
+      <% end %>
+      <%= if supersedes = @run.input["supersedes_run_id"] do %>
+        <.link id="run-supersedes" navigate={run_path(@socket, %{@run | id: supersedes})} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">took over from run #<%= supersedes %></.link>
+      <% end %>
       <%= unless @from_subagent? do %>
         <.link id="run-subagent" navigate={"/subagents/#{@run.subagent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">subagent <%= subagent_label(@subagent) %></.link>
       <% end %>

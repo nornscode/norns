@@ -9,8 +9,10 @@ defmodule Norns.Runs.RunWebhook do
   into a push: Norns POSTs a signed event to the URL at each of those
   moments, and the receiver can be a function that sleeps in between.
 
-  `events` is the subset of `run.waiting`, `run.completed` and `run.failed`
-  the URL wants. `secret` is server-generated and shown once, on create;
+  `events` is the subset of `run.waiting`, `run.completed`, `run.failed` and
+  `run.superseded` (a newer message took over; see the input policy in
+  `Norns.Subagents.Process`) the URL wants. A webhook saved before
+  `run.superseded` existed keeps the list it was saved with. `secret` is server-generated and shown once, on create;
   every delivery carries an HMAC under it (`Norns.Workers.HttpSignature`,
   the same scheme as serverless-worker wakes), so the URL can refuse anything
   that is not Norns.
@@ -24,7 +26,7 @@ defmodule Norns.Runs.RunWebhook do
   use Ecto.Schema
   import Ecto.Changeset
 
-  @events ~w(run.waiting run.completed run.failed)
+  @events ~w(run.waiting run.completed run.failed run.superseded)
 
   schema "run_webhooks" do
     field :url, :string

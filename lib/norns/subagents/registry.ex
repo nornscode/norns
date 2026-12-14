@@ -41,7 +41,7 @@ defmodule Norns.Subagents.Registry do
         SubagentProcess.send_message(
           pid,
           content,
-          Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin])
+          Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
         )
 
       {:error, reason} ->

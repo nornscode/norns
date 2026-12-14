@@ -100,6 +100,8 @@ defmodule Norns.Runtime.EventValidator do
       "context_compacted" -> [schema_version_validator(), required_integer("step"), required_integer("dropped"), required_integer("kept"), required_content("summary"), optional_map("usage"), optional_string("model")]
       "run_failed" -> [schema_version_validator(), required_content("error"), required_string("error_class"), required_string("error_code"), required_string("retry_decision")]
       "run_completed" -> [schema_version_validator(), required_content("output")]
+      "run_superseded" -> [schema_version_validator(), required_string("input_policy"), required_integer("step"), optional_integer("superseded_by_run_id")]
+      "supersede_failed" -> [schema_version_validator(), required_string("input_policy"), required_string("reason"), required_integer("step")]
       "subagent_launched" -> [schema_version_validator(), required_string("tool_call_id"), required_string("child_agent_name"), required_string("child_run_id"), required_integer("step"), content("context")]
       decision when decision in ["subagent_launch_allowed", "subagent_launch_denied", "subagent_list_allowed", "subagent_list_denied", "subagent_inspect_denied"] ->
         [schema_version_validator(), required_integer("requesting_agent_id"), required_string("mode"), required_integer("step")]

@@ -147,4 +147,20 @@ defmodule Norns.Subagents.SubagentDefTest do
     end
   end
 
+  describe "input policy" do
+    alias Norns.Subagents.SubagentDef
+
+    test "queue with no window by default; steer and interrupt default to 1500 ms" do
+      subagent = %Norns.Subagents.Subagent{model: "m", system_prompt: "p", model_config: %{}}
+      assert %{input_policy: :queue, debounce_ms: 0} = SubagentDef.from_subagent(subagent)
+
+      steer = %{subagent | model_config: %{"input_policy" => "steer"}}
+      assert %{input_policy: :steer, debounce_ms: 1500} = SubagentDef.from_subagent(steer)
+
+      tuned = %{subagent | model_config: %{"input_policy" => "interrupt", "debounce_ms" => 0}}
+      assert %{input_policy: :interrupt, debounce_ms: 0} = SubagentDef.from_subagent(tuned)
+
+      assert %{input_policy: :queue} = SubagentDef.from_subagent(%{subagent | model_config: %{"input_policy" => "??"}})
+    end
+  end
 end
