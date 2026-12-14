@@ -90,7 +90,9 @@ defmodule Norns.Subagents do
   you can delete is not a log. Archiving frees the name for reuse.
 
   Refuses while a run is in flight unless `force: true`, so cleaning up a
-  stale subagent can never quietly kill work someone is waiting on.
+  stale subagent can never quietly kill work someone is waiting on. With
+  `force: true` those runs are cancelled (`Norns.Runs.Cancel`), so none is
+  left waiting forever on a subagent nobody can reach.
   """
   def archive(account_id, subagent_id, opts \\ []) do
     force = Keyword.get(opts, :force, false)
@@ -104,6 +106,7 @@ defmodule Norns.Subagents do
 
       case Repo.update_all(query, set: [archived_at: DateTime.utc_now()]) do
         {1, _} ->
+          cancel_active_runs(subagent_id)
           Norns.Subagents.Registry.stop_all(account_id, subagent_id)
           :ok
 
@@ -150,6 +153,12 @@ defmodule Norns.Subagents do
         where: a.account_id == ^account_id and a.agent_id == ^agent_id and not is_nil(a.archived_at),
         order_by: [desc: a.archived_at]
     )
+  end
+
+  defp cancel_active_runs(subagent_id) do
+    from(r in Norns.Runs.Run, where: r.subagent_id == ^subagent_id and r.status in ["pending", "running", "waiting"])
+    |> Repo.all()
+    |> Enum.each(&Norns.Runs.Cancel.cancel/1)
   end
 
   defp has_active_run?(subagent_id) do

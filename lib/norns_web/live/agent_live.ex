@@ -237,28 +237,30 @@ defmodule NornsWeb.AgentLive do
         Tools <.link navigate={"/tools?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">where they come from &rarr;</.link>
       </h2>
       <p :if={@tools.open != []} id="open-subagents" class="text-xs text-gray-500 mb-2">
-        No allowlist, so offered every tool this agent's workers serve: <span class="text-gray-700 dark:text-gray-300"><%= Enum.join(@tools.open, ", ") %></span>
+        <span class="text-gray-700 dark:text-gray-300"><%= Enum.join(@tools.open, ", ") %></span>
+        <%= if length(@tools.open) == 1, do: "has no tool allowlist, so it is", else: "have no tool allowlist, so they are" %>
+        offered every tool this agent's workers serve.
       </p>
-      <div class="overflow-x-auto">
-        <table class="w-full min-w-[40rem] table-fixed text-xs text-left">
-          <thead class="text-gray-500 border-b border-gray-200 dark:border-gray-800">
+      <div class="sm:overflow-x-auto">
+        <table class="block sm:table w-full sm:min-w-[40rem] sm:table-fixed text-xs text-left">
+          <thead class="hidden sm:table-header-group text-gray-500 border-b border-gray-200 dark:border-gray-800">
             <tr>
               <th class="py-1 pr-4 font-normal w-52">Pack</th>
               <th class="py-1 pr-4 font-normal">Tools</th>
               <th class="py-1 font-normal w-56">Offered to</th>
             </tr>
           </thead>
-          <tbody class="text-gray-900 dark:text-white">
-            <tr :for={p <- @tools.packs} id={"agent-pack-#{p.pack || "none"}"} class="border-b border-gray-100 dark:border-gray-900 align-top">
-              <td class="py-1.5 pr-4">
+          <tbody class="block sm:table-row-group text-gray-900 dark:text-white">
+            <tr :for={p <- @tools.packs} id={"agent-pack-#{p.pack || "none"}"} class="block sm:table-row py-1.5 sm:py-0 border-b border-gray-100 dark:border-gray-900 align-top">
+              <td class="block sm:table-cell sm:py-1.5 sm:pr-4">
                 <.link navigate={"/tools/packs/#{p.pack || "_none"}?agent_id=#{@agent.id}"} class="font-medium hover:underline"><%= p.pack || "no pack" %></.link>
                 <span :if={p.missing?} class="block mt-0.5 text-red-700 dark:text-red-500">no worker serves this pack</span>
                 <span :if={not_live(p.tools) > 0} class="block mt-0.5 text-yellow-700 dark:text-yellow-500"><%= not_live(p.tools) %> without a live worker</span>
               </td>
-              <td class="py-1.5 pr-4 leading-5">
-                <span :for={{t, i} <- Enum.with_index(p.tools)} class="whitespace-nowrap" title={tool_title(t)}><span :if={i > 0} class="text-gray-400">, </span><span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{tool_dot(t.status)}"}></span><%= if t.status == :missing do %><span class="text-red-700 dark:text-red-500"><%= t.name %></span><% else %><.link navigate={"/tools/#{t.name}?agent_id=#{@agent.id}"} class="hover:underline"><%= t.name %></.link><% end %></span>
+              <td class="block sm:table-cell mt-1 sm:mt-0 sm:py-1.5 sm:pr-4 leading-5">
+                <span :for={{t, i} <- Enum.with_index(p.tools)} class="inline-block whitespace-nowrap mr-1" title={tool_title(t)}><span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{tool_dot(t.status)}"}></span><%= if t.status == :missing do %><span class="text-red-700 dark:text-red-500"><%= t.name %></span><% else %><.link navigate={"/tools/#{t.name}?agent_id=#{@agent.id}"} class="hover:underline"><%= t.name %></.link><% end %><span :if={i < length(p.tools) - 1} class="text-gray-400">,</span></span>
               </td>
-              <td class="py-1.5 text-gray-600 dark:text-gray-400"><%= Enum.join(p.subagents, ", ") %></td>
+              <td class="block sm:table-cell mt-1 sm:mt-0 sm:py-1.5 text-gray-600 dark:text-gray-400"><span class="sm:hidden text-gray-500">offered to </span><%= Enum.join(p.subagents, ", ") %></td>
             </tr>
           </tbody>
         </table>

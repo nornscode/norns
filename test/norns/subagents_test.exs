@@ -69,6 +69,19 @@ defmodule Norns.SubagentsTest do
       end
     end
 
+    test "forcing it cancels the runs in flight, so none is left waiting" do
+      account = create_account()
+      subagent = create_subagent(account)
+      {:ok, run} = Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "waiting"})
+
+      assert :ok = Subagents.archive(account.id, subagent.id, force: true)
+
+      run = Norns.Runs.get_run!(run.id)
+      assert run.status == "failed"
+      assert run.failure_metadata["error_code"] == "cancelled"
+      assert Norns.Runs.active_runs(account.id, subagent.agent_id) == []
+    end
+
     test "a finished run does not hold an agent open" do
       account = create_account()
       subagent = create_subagent(account)
