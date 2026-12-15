@@ -21,6 +21,41 @@ defmodule NornsWeb.RunLiveTest do
     %{conn: conn, account: account, subagent: subagent, run: run}
   end
 
+  defp llm_response(run, model, step) do
+    {:ok, _} =
+      Norns.Runs.append_event(run, %{
+        event_type: "llm_response",
+        source: "system",
+        payload: %{"content" => "ok", "step" => step, "model" => model, "usage" => %{"input_tokens" => 10, "output_tokens" => 1}}
+      })
+  end
+
+  test "shows the model the run used", %{conn: conn, run: run} do
+    llm_response(run, "claude-opus-5-5", 1)
+    llm_response(run, "claude-opus-5-5", 2)
+
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+
+    assert has_element?(view, "#run-model", "Model")
+    assert has_element?(view, "#run-model", "claude-opus-5-5")
+  end
+
+  test "lists every model when a run used several", %{conn: conn, run: run} do
+    llm_response(run, "claude-opus-5-5", 1)
+    llm_response(run, "claude-haiku-5-5", 2)
+
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+
+    assert has_element?(view, "#run-model", "Models")
+    assert has_element?(view, "#run-model", "claude-opus-5-5")
+    assert has_element?(view, "#run-model", "claude-haiku-5-5")
+  end
+
+  test "a run with no LLM call yet says so", %{conn: conn, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+    assert has_element?(view, "#run-model", "none yet")
+  end
+
   test "from /runs, back goes to all runs and the agent is still linked", %{conn: conn, subagent: subagent, run: run} do
     {:ok, view, _html} = live(conn, "/runs/#{run.id}")
 

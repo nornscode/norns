@@ -105,7 +105,7 @@ defmodule NornsWeb.RunLive do
     <% end %>
 
     <%!-- Run info --%>
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="text-xs text-gray-500">Trigger</div>
         <div class="text-sm">
@@ -117,6 +117,14 @@ defmodule NornsWeb.RunLive do
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="text-xs text-gray-500">Started</div>
         <div class="text-sm"><.local_time id="run-started-at" at={@run.inserted_at} /></div>
+      </div>
+      <div id="run-model" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
+        <div class="text-xs text-gray-500"><%= if length(@models) > 1, do: "Models", else: "Model" %></div>
+        <%= if @models == [] do %>
+          <div class="text-sm text-gray-500">none yet</div>
+        <% else %>
+          <div :for={model <- @models} class="text-sm"><%= model %></div>
+        <% end %>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="text-xs text-gray-500">Events</div>
@@ -332,6 +340,7 @@ defmodule NornsWeb.RunLive do
     assign(socket,
       run: run,
       events: events,
+      models: Runs.models_in(events),
       total_cost: Runs.cost(run, subagents: true),
       story: Story.for_run(run)
     )
