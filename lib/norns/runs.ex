@@ -225,6 +225,36 @@ defmodule Norns.Runs do
     |> select([t], %{id: t.id})
   end
 
+  @doc """
+  The models each run called, by run id, in the order each was first used.
+  Read from `llm_request` and `llm_response` events; a run that made no LLM
+  call is absent from the map.
+  """
+  def models_by_run([]), do: %{}
+
+  def models_by_run(run_ids) when is_list(run_ids) do
+    RunEvent
+    |> where([e], e.run_id in ^run_ids)
+    |> where([e], e.event_type in ["llm_request", "llm_response"])
+    |> where([e], fragment("?->>'model' IS NOT NULL", e.payload))
+    |> group_by([e], [e.run_id, fragment("?->>'model'", e.payload)])
+    |> select([e], {e.run_id, fragment("?->>'model'", e.payload), min(e.sequence)})
+    |> Repo.all()
+    |> Enum.sort_by(fn {run_id, _model, first} -> {run_id, first} end)
+    |> Enum.group_by(fn {run_id, _, _} -> run_id end, fn {_, model, _} -> model end)
+  end
+
+  @doc """
+  The models a run's events name, in the order each was first used.
+  """
+  def models_in(events) do
+    events
+    |> Enum.filter(&(&1.event_type in ["llm_request", "llm_response"]))
+    |> Enum.map(& &1.payload["model"])
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
   def list_events(run_id) do
     RunEvent
     |> where([e], e.run_id == ^run_id)

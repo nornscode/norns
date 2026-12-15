@@ -39,6 +39,26 @@ defmodule NornsWeb.RunsLiveTest do
     assert has_element?(view, "#run-#{b.id}", "beta")
   end
 
+  test "shows the models each run used", %{conn: conn, account: account} do
+    alpha = create_subagent(account, %{name: "alpha"})
+    used = create_run(account, alpha)
+    idle = create_run(account, alpha)
+
+    for {model, step} <- [{"claude-opus-5-5", 1}, {"claude-haiku-5-5", 2}, {"claude-opus-5-5", 3}] do
+      {:ok, _} =
+        Norns.Runs.append_event(used, %{
+          event_type: "llm_response",
+          source: "system",
+          payload: %{"content" => "ok", "step" => step, "model" => model, "usage" => %{}}
+        })
+    end
+
+    {:ok, view, _html} = live(conn, "/runs")
+
+    assert has_element?(view, "#run-#{used.id}-models", "claude-opus-5-5, claude-haiku-5-5")
+    refute has_element?(view, "#run-#{idle.id}-models")
+  end
+
   test "does not show another tenant's runs", %{conn: conn} do
     other = create_account()
     run = create_run(other, create_subagent(other))

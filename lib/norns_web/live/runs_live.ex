@@ -72,7 +72,7 @@ defmodule NornsWeb.RunsLive do
         preload: [:subagent]
       )
 
-    assign(socket, runs: runs)
+    assign(socket, runs: runs, models: Runs.models_by_run(Enum.map(runs, & &1.id)))
   end
 
   @impl true
@@ -112,6 +112,9 @@ defmodule NornsWeb.RunsLive do
               <span class="text-xs text-gray-900 dark:text-gray-200 shrink-0"><%= subagent_name(run) %></span>
               <span class="text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.status %></span>
               <span class="hidden sm:inline text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.trigger_type %></span>
+              <%= if models = @models[run.id] do %>
+                <span id={"run-#{run.id}-models"} class="hidden sm:inline text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= Enum.join(models, ", ") %></span>
+              <% end %>
               <%= if preview = input_preview(run) do %>
                 <span class="text-xs text-gray-500 truncate"><%= preview %></span>
               <% end %>
