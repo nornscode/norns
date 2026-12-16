@@ -87,6 +87,17 @@ defmodule Norns.Subagents.ToolPolicyTest do
       assert ToolPolicy.authorize(policy, "wait") == {:error, "builtin_withheld"}
     end
 
+    test "ask_agent is opt-in: leaving builtins out does not offer it" do
+      open = %ToolPolicy{}
+      assert ToolPolicy.authorize(open, "ask_agent") == {:error, "builtin_withheld"}
+      assert ToolPolicy.authorize(open, "launch_agent") == :ok
+      refute "ask_agent" in Enum.map(ToolPolicy.filter(open, Norns.Tools.Builtins.all()), & &1.name)
+
+      named = %ToolPolicy{builtins: ["ask_agent"]}
+      assert ToolPolicy.authorize(named, "ask_agent") == :ok
+      assert ["ask_agent"] == Enum.map(ToolPolicy.filter(named, Norns.Tools.Builtins.all()), & &1.name)
+    end
+
     test "every built-in can be withheld, inspect_run and history included" do
       policy = %ToolPolicy{builtins: []}
 

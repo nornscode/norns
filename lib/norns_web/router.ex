@@ -76,6 +76,12 @@ defmodule NornsWeb.Router do
     post "/agents/:agent/resume", AgentController, :resume
     get "/agents/:agent/spend", AgentController, :spend
 
+    # Grants: which other Agents may ask this one (ask_agent), and at which
+    # of its doors. A key that can see the Agent manages who may ask it.
+    get "/agents/:agent/grants", AgentController, :grants
+    post "/agents/:agent/grants", AgentController, :create_grant
+    delete "/agents/:agent/grants/:id", AgentController, :revoke_grant
+
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message
       post "/restore", SubagentController, :restore

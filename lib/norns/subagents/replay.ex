@@ -324,9 +324,18 @@ defmodule Norns.Subagents.Replay do
 
       Enum.any?(pending_calls, &(&1["id"] == tool_call_id)) ->
         Enum.map(pending_calls, fn
-          %{"id" => ^tool_call_id} = tc -> Map.put(tc, "child_run_id", child_run_id)
+          %{"id" => ^tool_call_id} = tc -> Map.merge(tc, launch_tags(payload, child_run_id))
           tc -> tc
         end)
+
+      payload["tool"] == "ask_agent" ->
+        pending_calls ++
+          [
+            Map.merge(
+              %{"id" => tool_call_id, "name" => "ask_agent", "arguments" => %{"agent" => payload["agent"], "door" => payload["door"]}},
+              launch_tags(payload, child_run_id)
+            )
+          ]
 
       true ->
         pending_calls ++
@@ -340,6 +349,18 @@ defmodule Norns.Subagents.Replay do
           ]
     end
   end
+
+  # An ask_agent launch also carries who was asked, where, and the deadline,
+  # so a resume keeps the deadline the first dispatch set.
+  defp launch_tags(%{"tool" => "ask_agent"} = payload, child_run_id) do
+    %{
+      "child_run_id" => child_run_id,
+      "ask" => %{"agent" => payload["agent"], "door" => payload["door"]},
+      "deadline_at" => payload["deadline_at"]
+    }
+  end
+
+  defp launch_tags(_payload, child_run_id), do: %{"child_run_id" => child_run_id}
 
   # Event payloads stringify the id; a value that doesn't parse means we have no
   # child to reattach to, and the caller falls back to a fresh launch.

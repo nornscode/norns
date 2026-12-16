@@ -3,11 +3,18 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule)
+  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent)
+
+  # Offered only to a subagent whose `builtins` names them; leaving `builtins`
+  # out (every built-in) does not include these.
+  @opt_in ~w(ask_agent)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent()]
   end
+
+  @doc "Built-ins a subagent gets only by naming them in `builtins`."
+  def opt_in_names, do: @opt_in
 
   @doc "Built-ins that manage the subagent's own schedules (`Norns.Schedules`)."
   def schedule_names, do: ~w(schedule list_schedules cancel_schedule)
@@ -80,6 +87,24 @@ defmodule Norns.Tools.Builtins do
           }
         },
         "required" => ["agent_name", "message"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp ask_agent do
+    %Tool{
+      name: "ask_agent",
+      description: "Ask another agent a question and wait for its answer. The other agent must have granted this agent access at one of its doors. Its owner's agent answers with what it is allowed to share, and may decline. The result says how it ended: answered (with the answer), declined, no_grant (no permission to ask that agent), timed_out (no answer by the deadline) or failed.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "agent" => %{"type" => "string", "description" => "The agent to ask, by its slug"},
+          "door" => %{"type" => "string", "description" => "Which of its doors to ask at. Optional when this agent is granted only one."},
+          "message" => %{"type" => "string", "description" => "The question or request, with the context the other agent needs to answer it"},
+          "deadline_minutes" => %{"type" => "integer", "description" => "How long to wait for an answer before giving up (default 240, max 10080)"}
+        },
+        "required" => ["agent", "message"]
       },
       source: :builtin
     }

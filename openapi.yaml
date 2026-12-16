@@ -1162,6 +1162,17 @@ paths:
                           mention: {type: boolean}
                           chats: {type: array, items: {type: string}}
                           senders: {type: array, items: {type: string}}
+                doors:
+                  type: array
+                  description: >-
+                    The ways in for other Agents (`ask_agent`): each names the declared subagent that
+                    answers asks at it. Only a declared door can be granted (see /agents/{agent}/grants).
+                  items:
+                    type: object
+                    required: [name, subagent]
+                    properties:
+                      name: {type: string}
+                      subagent: {type: string}
       responses:
         "200":
           description: The version now live, what changed, and the agent's subagents
@@ -1246,6 +1257,77 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /agents/{agent}/grants:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema:
+          type: string
+    get:
+      operationId: listAgentGrants
+      summary: The agent's doors, who may ask it (incoming) and whom it may ask (outgoing)
+      tags: [Agents]
+      responses:
+        "200":
+          description: Doors and grants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      doors: {type: array, items: {type: object}}
+                      incoming: {type: array, items: {$ref: "#/components/schemas/AgentGrant"}}
+                      outgoing: {type: array, items: {$ref: "#/components/schemas/AgentGrant"}}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createAgentGrant
+      summary: Let another agent of the account ask this one at one of its doors
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, door]
+              properties:
+                from: {type: string, description: "The asking agent's slug or id"}
+                door: {type: string, description: "A door this agent's definition declares"}
+                expires_at: {type: string, format: date-time}
+      responses:
+        "201":
+          description: The grant
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Not a declared door, unknown or same agent, or already granted
+  /agents/{agent}/grants/{id}:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    delete:
+      operationId: revokeAgentGrant
+      summary: Revoke a grant on this agent
+      tags: [Agents]
+      responses:
+        "204":
+          description: Revoked
+        "404":
+          $ref: "#/components/responses/NotFound"
   /agents/{agent}/definition:
     parameters:
       - name: agent
@@ -1347,6 +1429,17 @@ components:
         error:
           type: string
 
+    AgentGrant:
+      type: object
+      description: Lets `from` ask `to` at one of `to`'s doors.
+      properties:
+        id: {type: integer}
+        from: {type: object, properties: {id: {type: integer}, slug: {type: string}, name: {type: string}}}
+        to: {type: object, properties: {id: {type: integer}, slug: {type: string}, name: {type: string}}}
+        door: {type: string}
+        created_by: {type: string}
+        expires_at: {type: string, format: date-time, nullable: true}
+        inserted_at: {type: string, format: date-time}
     Agent:
       type: object
       description: >-

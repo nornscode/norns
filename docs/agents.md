@@ -21,6 +21,29 @@ family, e.g. `default` for Fulla and `goodhype` for GoodHype.
   serves, so a tool name served in one agent never reaches another agent's
   run. See *Workers* below.
 
+## Asking another Agent
+
+Agents don't see each other, with one exception: an Agent may ask another
+at a **door**, if the other Agent granted it.
+
+- **Doors** are declared in the definition: `"doors": [{"name": "family",
+  "subagent": "sam-family"}]`. The subagent answers asks at that door.
+- **Grants** are made by the Agent being asked: `POST
+  /api/v2/agents/:agent/grants {"from": "family", "door": "family",
+  "expires_at": ...}`, listed with `GET .../grants` (incoming, outgoing,
+  doors) and revoked with `DELETE .../grants/:id`; or on the Agent's page.
+- **`ask_agent`** (`agent`, `door`, `message`, `deadline_minutes`) is a
+  built-in a subagent gets only by naming it in `builtins`. The asking run
+  parks until the door's run ends. Results: `ask_answered`, `ask_declined`
+  (the door's run was cancelled), `ask_no_grant`, `ask_door_required`
+  (several doors granted, none named), `ask_timed_out` (default 4 hours, max
+  7 days; the door's run is cancelled) and `ask_failed`.
+- The door's run carries caller kind `agent`, via `ask`, with the asking
+  Agent's slug, acting for whoever the asking run acted for. Its own tool
+  list and `caller_rules` decide what it may answer.
+
+Same account only, for now.
+
 ## What it does not isolate
 
 The tool catalog page shows every agent's workers. Subagent names stay unique

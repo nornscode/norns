@@ -19,6 +19,7 @@ defmodule NornsWeb.AgentLive do
 
   alias Norns.Subagents.Graph
   alias Norns.Agents
+  alias Norns.Agents.{Definition, Grants}
   alias Norns.Runs
   alias Norns.Runs.{Run, Story}
 
@@ -35,7 +36,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil, grant_error: nil)
        |> assign(tools: Norns.Tools.Catalog.allowed(account.id, agent.id))
        |> load()}
     else
@@ -128,6 +129,8 @@ defmodule NornsWeb.AgentLive do
 
     <.spend_section agent={@agent} usage={@usage} editing={@editing_caps} error={@caps_error} />
 
+    <.asks_section :if={@doors != [] or @incoming != [] or @outgoing != []} doors={@doors} incoming={@incoming} outgoing={@outgoing} others={@others} error={@grant_error} />
+
     <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
 
     <%= if @archived != [] do %>
@@ -215,12 +218,28 @@ defmodule NornsWeb.AgentLive do
 
     case socket.assigns.agent |> Agents.Agent.caps_changeset(attrs) |> Norns.Repo.update() do
       {:ok, agent} ->
-        {:noreply, socket |> assign(agent: agent, editing_caps: false, caps_error: nil) |> load()}
+        {:noreply, socket |> assign(agent: agent, editing_caps: false, caps_error: nil, grant_error: nil) |> load()}
 
       {:error, cs} ->
         msg = cs |> Ecto.Changeset.traverse_errors(fn {m, _} -> m end) |> Enum.map_join("; ", fn {k, v} -> "#{cap_label(k)} #{Enum.join(v, ", ")}" end)
         {:noreply, assign(socket, caps_error: msg)}
     end
+  end
+
+  def handle_event("add_grant", %{"from" => from, "door" => door}, socket) do
+    case Grants.create(socket.assigns.agent, from, door, %{created_by: "dashboard"}) do
+      {:ok, _grant} ->
+        {:noreply, socket |> assign(grant_error: nil) |> load()}
+
+      {:error, errors} ->
+        msg = Enum.map_join(errors, "; ", fn {_k, v} -> Enum.join(List.wrap(v), ", ") end)
+        {:noreply, assign(socket, grant_error: msg)}
+    end
+  end
+
+  def handle_event("revoke_grant", %{"id" => id}, socket) do
+    Grants.revoke(socket.assigns.agent, id)
+    {:noreply, load(socket)}
   end
 
   def handle_event("restore", _params, socket) do
@@ -269,6 +288,10 @@ defmodule NornsWeb.AgentLive do
       graph: graph,
       entry_points: Enum.count(graph.nodes, &(&1.role == "entry_point")),
       subagents: Enum.count(graph.nodes, &(&1.role == "subagent")),
+      doors: Definition.doors(agent.id),
+      incoming: Grants.list_incoming(agent),
+      outgoing: Grants.list_outgoing(agent),
+      others: Enum.reject(Agents.list_agents(account.id), &(&1.id == agent.id)),
       active_runs: active,
       activity: activity(active),
       live_edges: live_edges(active)
@@ -361,6 +384,68 @@ defmodule NornsWeb.AgentLive do
   defp cap_label(:hourly_cap_usd), do: "hourly cap"
   defp cap_label(:daily_cap_usd), do: "daily cap"
   defp cap_label(other), do: to_string(other)
+
+  attr :doors, :list, required: true
+  attr :incoming, :list, required: true
+  attr :outgoing, :list, required: true
+  attr :others, :list, required: true
+  attr :error, :string, default: nil
+
+  # Doors: the subagents other Agents' ask_agent reaches. Who may ask (each
+  # grant names the asking Agent and one door), and whom this Agent may ask.
+  defp asks_section(assigns) do
+    ~H"""
+    <div id="agent-asks" class="mt-8">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Asks from other agents</h2>
+      <p class="text-xs text-gray-500 mb-2">
+        <%= if @doors == [] do %>
+          No doors. Declare <code>doors</code> in the definition to let other agents ask this one.
+        <% else %>
+          Doors:
+          <span :for={{d, i} <- Enum.with_index(@doors)} class="whitespace-nowrap"><span class="text-gray-900 dark:text-white font-medium"><%= d["name"] %></span> &rarr; <%= d["subagent"] %><span :if={i < length(@doors) - 1}>, </span></span>
+        <% end %>
+      </p>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
+        <div id="grants-in" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
+          <div class="text-xs text-gray-500 mb-1">May ask this agent</div>
+          <p :if={@incoming == []} class="text-xs text-gray-500">Nobody yet.</p>
+          <div :for={g <- @incoming} id={"grant-#{g.id}"} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
+            <.link navigate={"/agents/#{g.from_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.from_agent.name %></.link>
+            <span class="text-xs text-gray-500">at <%= g.door %></span>
+            <span :if={g.expires_at} class="text-xs text-gray-500">until <.local_time id={"grant-#{g.id}-exp"} at={g.expires_at} /></span>
+            <button phx-click="revoke_grant" phx-value-id={g.id} data-confirm={"Stop #{g.from_agent.name} asking at #{g.door}?"}
+              class="ml-auto text-xs text-red-600 hover:text-red-700">revoke</button>
+          </div>
+          <form :if={@doors != [] and @others != []} id="grant-form" phx-submit="add_grant" class="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-gray-200 dark:border-gray-800">
+            <select name="from" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white">
+              <option :for={a <- @others} value={a.slug}><%= a.name %></option>
+            </select>
+            <span class="text-xs text-gray-500">at</span>
+            <select name="door" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white">
+              <option :for={d <- @doors} value={d["name"]}><%= d["name"] %></option>
+            </select>
+            <button type="submit" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-1 rounded">Grant</button>
+          </form>
+        </div>
+
+        <div id="grants-out" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
+          <div class="text-xs text-gray-500 mb-1">This agent may ask</div>
+          <p :if={@outgoing == []} class="text-xs text-gray-500">No other agent has granted it access.</p>
+          <div :for={g <- @outgoing} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
+            <.link navigate={"/agents/#{g.to_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.to_agent.name %></.link>
+            <span class="text-xs text-gray-500">at <%= g.door %></span>
+            <span :if={g.expires_at} class="text-xs text-gray-500">until <.local_time id={"grant-out-#{g.id}-exp"} at={g.expires_at} /></span>
+          </div>
+        </div>
+      </div>
+      <div :if={@error} class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mt-2 text-xs max-w-3xl"><%= @error %></div>
+      <p class="text-xs text-gray-500 mt-2">
+        A subagent asks with the <code>ask_agent</code> built-in, which it gets only by naming it in <code>builtins</code>. The door's run acts for whoever the asking run acts for.
+      </p>
+    </div>
+    """
+  end
 
   attr :tools, :map, required: true
   attr :agent, :map, required: true

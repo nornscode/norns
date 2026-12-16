@@ -70,7 +70,7 @@ defmodule NornsWeb.RunLive do
       <% end %>
       <%= if @run.parent_run_id do %>
         <span class="text-gray-400 dark:text-gray-700">/</span>
-        <.link navigate={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400">launched by run #<%= @run.parent_run_id %></.link>
+        <.link navigate={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= if (@run.origin || %{})["kind"] == "ask", do: "asked by", else: "launched by" %> run #<%= @run.parent_run_id %></.link>
       <% end %>
       <span class="text-gray-400 dark:text-gray-700">/</span>
       <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
@@ -436,6 +436,7 @@ defmodule NornsWeb.RunLive do
 
   defp caller_agent_label(%{"id" => "subagent:" <> id} = caller, names) do
     name = Map.get(names, id) || "subagent ##{id}"
+    name = if caller["agent"], do: "#{caller["agent"]} / #{name}", else: name
     if caller["run_id"], do: "#{name} (run ##{caller["run_id"]})", else: name
   end
 
@@ -448,6 +449,7 @@ defmodule NornsWeb.RunLive do
 
     case origin["kind"] do
       "launch" -> "launched"
+      "ask" -> "asked by #{origin["agent"]}"
       "run" -> "started by a tool"
       "api" -> if origin["source"], do: "via #{origin["source"]}", else: "API"
       "schedule" -> if origin["self_scheduled"], do: "follow-up", else: "schedule"

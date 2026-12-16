@@ -84,7 +84,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 ## Conventions
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
-- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, and the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`, and the opt-in `ask_agent` for asking another Agent through a grant) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `account_id` — multi-tenancy enforced at the data model level
@@ -98,7 +98,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - **Workers** connect via `/worker` WebSocket, register capabilities `[:llm, :tools]`, receive task pushes
 - **Conversations:** persistent chat history, keyed by external ID (auto-generated if not provided)
 - **Events:** versioned (`schema_version: 1`), validated, provider-neutral format
-- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` reattaches to its in-flight child run instead of relaunching
+- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` or `ask_agent` reattaches to its in-flight child run instead of relaunching
 - **Idempotency:** deterministic keys for side-effecting tools; core issues and records them, the worker skips the repeat and reports `tool_duplicate`
 
 ## Design docs

@@ -130,6 +130,21 @@ defmodule NornsWeb.JSON do
     }
   end
 
+  def grant(grant) do
+    %{
+      id: grant.id,
+      from: agent_ref(grant.from_agent),
+      to: agent_ref(grant.to_agent),
+      door: grant.door,
+      created_by: grant.created_by,
+      expires_at: grant.expires_at,
+      inserted_at: grant.inserted_at
+    }
+  end
+
+  defp agent_ref(%Norns.Agents.Agent{} = agent), do: %{id: agent.id, slug: agent.slug, name: agent.name}
+  defp agent_ref(_), do: nil
+
   defp usd(nil), do: nil
   defp usd(%Decimal{} = d), do: Decimal.to_string(d, :normal)
 

@@ -46,7 +46,9 @@ defmodule Norns.Subagents.ToolPolicy do
   authorized, so a tool the worker adds to the pack later is allowed without
   changing the subagent.
 
-  Leaving `builtins` out offers all of them; `[]` withholds all of them. An
+  Leaving `builtins` out offers all of them except the opt-in ones
+  (`Norns.Tools.Builtins.opt_in_names/0`: `ask_agent`), which a subagent
+  gets only by naming them; `[]` withholds all of them. An
   subagent that answers in a shared conversation should not `wait`, and one a
   waiting parent calls should not `ask_human` — the definition says so here
   rather than a worker stripping the tools before the model sees them.
@@ -112,7 +114,9 @@ defmodule Norns.Subagents.ToolPolicy do
       else: authorize_regular(policy, tool_name, pack)
   end
 
-  defp authorize_builtin(%__MODULE__{builtins: :all}, _name), do: :ok
+  defp authorize_builtin(%__MODULE__{builtins: :all}, name) do
+    if name in Builtins.opt_in_names(), do: {:error, "builtin_withheld"}, else: :ok
+  end
 
   defp authorize_builtin(%__MODULE__{builtins: offered}, name) do
     if name in offered, do: :ok, else: {:error, "builtin_withheld"}
@@ -128,7 +132,10 @@ defmodule Norns.Subagents.ToolPolicy do
 
   @doc "Filter a tool list down to those the policy allows. Accepts `Norns.Tools.Tool` structs or map-shaped tool defs."
   @spec filter(t(), [Norns.Tools.Tool.t() | map()]) :: [Norns.Tools.Tool.t() | map()]
-  def filter(%__MODULE__{mode: :open, builtins: :all}, tools), do: tools
+  def filter(%__MODULE__{mode: :open, builtins: :all}, tools) do
+    opt_in = Builtins.opt_in_names()
+    Enum.reject(tools, &(tool_name(&1) in opt_in))
+  end
 
   def filter(%__MODULE__{} = policy, tools) do
     Enum.filter(tools, fn tool -> authorize(policy, tool_name(tool), tool_pack(tool)) == :ok end)
