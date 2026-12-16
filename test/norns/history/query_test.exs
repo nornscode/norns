@@ -92,6 +92,27 @@ defmodule Norns.History.QueryTest do
     assert Enum.all?(rows, &(&1["day"] =~ ~r/^\d{4}-\d{2}-\d{2}$/))
   end
 
+  test "a waiting run's row carries its question and its parent", %{account: account, scope: scope, r1: r1} do
+    subagent = Norns.Subagents.get_subagent_by_name(account.id, "steward", scope)
+    waiting = run(account, subagent, %{status: "waiting", parent_run_id: r1.id})
+
+    {:ok, _} =
+      Runs.append_event(waiting, %{
+        event_type: "waiting_for_user",
+        payload: %{"question" => "ship it?", "tool_call_id" => "q1", "step" => 1}
+      })
+
+    assert {:ok, %{"rows" => [row]}} =
+             Query.run(account.id, %{"from" => "runs", "where" => %{"status" => "waiting"}}, scope)
+
+    assert row["run_id"] == waiting.id
+    assert row["question"] == "ship it?"
+    assert row["parent_run_id"] == r1.id
+
+    {:ok, %{"rows" => rows}} = Query.run(account.id, %{"from" => "runs", "where" => %{"status" => "completed"}}, scope)
+    refute Enum.any?(rows, &Map.has_key?(&1, "question"))
+  end
+
   test "never sees another account", %{scope: scope} do
     other = create_account()
     assert {:ok, %{"rows" => []}} = Query.run(other.id, %{"from" => "events"}, scope)

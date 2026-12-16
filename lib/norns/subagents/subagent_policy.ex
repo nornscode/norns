@@ -1,8 +1,8 @@
 defmodule Norns.Subagents.SubagentPolicy do
   @moduledoc """
   Authorization policy for a subagent's use of the `launch_agent` and
-  `list_agents` built-ins, and of `list_runs` and `inspect_run`, which let it
-  read other subagents' runs.
+  `list_agents` built-ins, and of `inspect_run` and the history built-ins,
+  which let it read other subagents' runs.
 
   Parsed from a subagent's `model_config` under the `"subagents"` key:
 
@@ -24,7 +24,7 @@ defmodule Norns.Subagents.SubagentPolicy do
     * `:disabled` — may not launch sub-agents at all
 
   `allow_list_agents` controls whether `list_agents` is permitted, and
-  `allow_inspect_runs` whether `list_runs`, `inspect_run` and the history
+  `allow_inspect_runs` whether `inspect_run` and the history
   built-ins (`history_describe`, `history_search`, `history_query`) are. All
   read only within the subagent's account and Agent.
 
@@ -106,8 +106,8 @@ defmodule Norns.Subagents.SubagentPolicy do
   def authorize_list(%__MODULE__{}), do: {:error, "list_agents_disabled"}
 
   @doc """
-  Whether this subagent may read the account's runs with `list_runs` and
-  `inspect_run`.
+  Whether this subagent may read the account's runs with `inspect_run`
+  and the history built-ins.
 
   Returns `:ok` or `{:error, "inspect_runs_disabled"}`.
   """

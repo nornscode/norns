@@ -521,7 +521,7 @@ defmodule Norns.Subagents.Process do
       Enum.split_with(remaining, fn block -> block["name"] == "list_agents" end)
 
     {inspect_blocks, remaining} =
-      Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()] end)
+      Enum.split_with(remaining, fn block -> block["name"] in ["inspect_run" | Norns.Tools.Builtins.history_names()] end)
 
     {schedule_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.schedule_names() end)
@@ -534,7 +534,7 @@ defmodule Norns.Subagents.Process do
     # Resolve list_subagents synchronously — results go into the pool immediately
     list_subagents_results = resolve_list_subagents(state, list_subagents_blocks, log_calls?)
 
-    # list_runs / inspect_run / history_* read the event log, so they resolve here too
+    # inspect_run / history_* read the event log, so they resolve here too
     inspect_results = resolve_inspect_runs(state, inspect_blocks, log_calls?)
 
     # schedule / list_schedules / cancel_schedule write and read triggers
@@ -736,10 +736,6 @@ defmodule Norns.Subagents.Process do
       result =
         with :ok <- authorize_inspect(state, policy, name) do
           case name do
-            "list_runs" ->
-              with {:ok, runs} <- Introspection.list_runs(state.account_id, args, agent_scope(state)),
-                   do: {:ok, %{"runs" => runs}}
-
             "inspect_run" ->
               Introspection.inspect_run(state.account_id, args["run_id"], agent_scope(state))
 

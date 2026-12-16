@@ -8,8 +8,8 @@ family, e.g. `default` for Fulla and `goodhype` for GoodHype.
 
 - **Subagents and runs.** Every subagent belongs to one agent; its runs carry the
   same `agent_id`.
-- **Sub-subagents.** `list_agents`, `launch_agent`, `list_runs` and
-  `inspect_run` only see the calling subagent's agent. A name in another agent
+- **Sub-subagents.** `list_agents`, `launch_agent`, `inspect_run` and
+  the history tools only see the calling subagent's agent. A name in another agent
   reads as not found. `SubagentPolicy` still applies on top.
 - **Run webhooks.** A webhook with a `agent_id` hears only that agent. One
   with no agent hears every agent, and only an all-agent key can see it.

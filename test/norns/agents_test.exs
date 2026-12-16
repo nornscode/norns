@@ -63,9 +63,9 @@ defmodule Norns.AgentsTest do
     assert {:error, :not_found} = Runs.fetch_run(account.id, run_a.id, [agent.id])
 
     # The subagent-facing built-ins: an agent's subagent cannot read another agent's runs.
-    assert {:ok, [%{"run_id" => id}]} = Introspection.list_runs(account.id, %{}, [agent.id])
+    assert {:ok, %{"rows" => [%{"run_id" => id}]}} = Norns.History.Query.run(account.id, %{"from" => "runs"}, [agent.id])
     assert id == run_b.id
-    assert {:error, "unknown_agent"} = Introspection.list_runs(account.id, %{"agent_name" => "fulla"}, [agent.id])
+    assert {:ok, %{"rows" => []}} = Norns.History.Query.run(account.id, %{"from" => "runs", "where" => %{"agent_name" => "fulla"}}, [agent.id])
     assert {:error, "run_not_found"} = Introspection.inspect_run(account.id, run_a.id, [agent.id])
   end
 

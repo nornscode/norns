@@ -71,7 +71,7 @@ defmodule Norns.Subagents.ProcessSubagentTest do
     end
   end
 
-  describe "list_runs and inspect_run tools" do
+  describe "run-reading tools" do
     defp tool_use(id, name, input) do
       %{content: [%{"type" => "tool_use", "id" => id, "name" => name, "input" => input}], stop_reason: "tool_use"}
     end
@@ -95,7 +95,7 @@ defmodule Norns.Subagents.ProcessSubagentTest do
         })
 
       LLM.set_responses([
-        tool_use("call_runs", "list_runs", %{"agent_name" => "busy-agent"}),
+        tool_use("call_runs", "history_query", %{"from" => "runs", "where" => %{"agent_name" => "busy-agent"}}),
         tool_use("call_inspect", "inspect_run", %{"run_id" => other_run.id}),
         %{content: [%{"type" => "text", "text" => "busy-agent fixed the build."}], stop_reason: "end_turn"}
       ])
@@ -104,9 +104,9 @@ defmodule Norns.Subagents.ProcessSubagentTest do
       subscribe_and_send(pid, subagent.id, "what is busy-agent up to?")
       wait_for(:completed)
 
-      listed = tool_result(pid, "list_runs")
+      listed = tool_result(pid, "history_query")
       assert listed.payload["is_error"] == false
-      assert [%{"run_id" => run_id, "task" => "fix the build", "output" => "fixed"}] = listed.payload["data"]["runs"]
+      assert [%{"run_id" => run_id, "task" => "fix the build", "output" => "fixed"}] = listed.payload["data"]["rows"]
       assert run_id == other_run.id
 
       inspected = tool_result(pid, "inspect_run")
@@ -175,7 +175,7 @@ defmodule Norns.Subagents.ProcessSubagentTest do
         })
 
       LLM.set_responses([
-        tool_use("call_runs", "list_runs", %{}),
+        tool_use("call_runs", "inspect_run", %{"run_id" => 1}),
         %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}
       ])
 
@@ -183,21 +183,21 @@ defmodule Norns.Subagents.ProcessSubagentTest do
       subscribe_and_send(pid, subagent.id, "look around")
       wait_for(:completed)
 
-      result = tool_result(pid, "list_runs")
+      result = tool_result(pid, "inspect_run")
       assert result.payload["is_error"] == true
       assert result.payload["data"]["error"] == "inspect_runs_disabled"
-      refute Map.has_key?(result.payload["data"], "runs")
+      refute Map.has_key?(result.payload["data"], "run_id")
 
       state = SubagentProcess.get_state(pid)
       denied = Enum.find(Runs.list_events(state.run_id), &(&1.event_type == "subagent_inspect_denied"))
       assert denied.payload["requesting_agent_id"] == subagent.id
-      assert denied.payload["tool_name"] == "list_runs"
+      assert denied.payload["tool_name"] == "inspect_run"
       assert denied.payload["reason"] == "inspect_runs_disabled"
     end
 
     test "allowed reads are not audited as decisions", %{account: account, subagent: subagent} do
       LLM.set_responses([
-        tool_use("call_runs", "list_runs", %{}),
+        tool_use("call_runs", "inspect_run", %{"run_id" => 1}),
         %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}
       ])
 

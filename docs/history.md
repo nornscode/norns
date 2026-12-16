@@ -20,7 +20,8 @@ it would go. Encrypted content (`$enc` blocks) is opaque to
 core, so it is neither indexed nor matched. The history tools' own calls and
 results are left out of the index so a search never finds earlier searches.
 The tools answer to `allow_inspect_runs` in the subagent policy, like
-`list_runs` and `inspect_run`.
+`inspect_run`. (`history_query` with `from: "runs"` replaced the old
+`list_runs` built-in.)
 
 ## Search
 
