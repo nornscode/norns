@@ -32,20 +32,23 @@ defmodule Norns.Subagents.Registry do
     DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
   end
 
-  @doc "Send a message to a running subagent."
+  @doc """
+  Send a message to a running subagent. `{:error, :agent_paused}` while its
+  Agent is paused (`Norns.Agents.Control`): nothing new starts then.
+  """
   def send_message(account_id, subagent_id, content, opts \\ []) do
     conversation_key = Keyword.get(opts, :conversation_key) || "run_#{System.unique_integer([:positive])}"
 
-    case ensure_started(subagent_id, account_id, conversation_key, opts) do
-      {:ok, pid} ->
-        SubagentProcess.send_message(
-          pid,
-          content,
-          Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
-        )
-
-      {:error, reason} ->
-        {:error, reason}
+    with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
+         {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
+      SubagentProcess.send_message(
+        pid,
+        content,
+        Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
+      )
+    else
+      %Norns.Agents.Agent{} -> {:error, :agent_paused}
+      {:error, reason} -> {:error, reason}
     end
   end
 

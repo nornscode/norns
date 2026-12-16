@@ -65,6 +65,13 @@ defmodule NornsWeb.Router do
     get "/agents/:agent/definition", AgentController, :show_definition
     get "/agents/:agent/versions", AgentController, :versions
 
+    # Stop everything an Agent is doing and will do; resume delivers what
+    # arrived meanwhile. GET .../spend is this hour's and today's spend
+    # against its caps.
+    post "/agents/:agent/pause", AgentController, :pause
+    post "/agents/:agent/resume", AgentController, :resume
+    get "/agents/:agent/spend", AgentController, :spend
+
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message
       post "/restore", SubagentController, :restore

@@ -128,6 +128,7 @@ defmodule NornsWeb.SubagentController do
       case Registry.send_message(account.id, subagent.id, content, Keyword.put(opts, :origin, origin)) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
         {:error, :busy} -> conn |> put_status(409) |> json(%{error: "subagent is busy"})
+        {:error, :agent_paused} -> conn |> put_status(409) |> json(%{error: "agent_paused", message: "its Agent is paused"})
         {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
       end
     else

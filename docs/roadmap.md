@@ -413,8 +413,8 @@ Carried forward, deliberately unscheduled:
   Code mode is that workflow (`plan-code-mode.md`): first a worker-only
   `run_code` tool in the SDK, then a step where the program pauses at each
   inner tool call and hands the call to core.
-- **Fan-out / descendant budget.** `max_depth` bounds recursion, not cost; a
-  real spend ceiling is a different mechanism.
+- **Fan-out / descendant budget.** Replaced by per-Agent spend caps
+  (hourly and daily, in dollars) with auto-pause; see the decision log.
 
 ---
 

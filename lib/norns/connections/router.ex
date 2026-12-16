@@ -120,7 +120,9 @@ defmodule Norns.Connections.Router do
           {:ok, run_id} ->
             finish(message, Map.merge(attrs, %{status: "started", run_id: run_id}))
 
-          {:error, :busy} ->
+          # Busy: sent when the conversation's run ends (Outbound). Paused:
+          # sent when the Agent resumes (Norns.Agents.Control).
+          {:error, reason} when reason in [:busy, :agent_paused] ->
             finish(message, Map.put(attrs, :status, "queued"))
 
           {:error, reason} ->

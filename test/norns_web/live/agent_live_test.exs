@@ -105,4 +105,55 @@ defmodule NornsWeb.AgentLiveTest do
     assert has_element?(view, ~s(#agent-graph a[data-subagent="lead"][data-active]), "1 waiting")
     refute has_element?(view, "#agent-graph path[data-live-edge]")
   end
+
+  describe "pause and spend caps" do
+    test "pause and resume from the Agent page", %{conn: conn, account: account} do
+      create_subagent(account, %{name: "lead"})
+      agent = Agents.default_agent!(account.id)
+
+      {:ok, view, _html} = live(conn, "/agents/#{agent.slug}")
+      refute has_element?(view, "#paused-badge")
+
+      view |> element("#pause-agent") |> render_click()
+      assert has_element?(view, "#paused-badge")
+      assert has_element?(view, "#paused-banner")
+      assert Norns.Agents.Control.paused?(Agents.get_agent(account.id, agent.id))
+
+      {:ok, list, _} = live(conn, "/")
+      assert has_element?(list, "#paused-#{agent.id}")
+
+      view |> element("#resume-agent") |> render_click()
+      refute has_element?(view, "#paused-badge")
+    end
+
+    test "set caps and see spend against them", %{conn: conn, account: account} do
+      create_subagent(account, %{name: "lead"})
+      agent = Agents.default_agent!(account.id)
+
+      {:ok, view, _html} = live(conn, "/agents/#{agent.slug}")
+      assert view |> element("#spend-hourly") |> render() =~ "no cap"
+
+      view |> element("#edit-caps") |> render_click()
+      view |> form("#caps-form", %{"hourly" => "1.5", "daily" => ""}) |> render_submit()
+
+      assert view |> element("#spend-hourly") |> render() =~ "of $1.50 cap"
+      assert view |> element("#spend-daily") |> render() =~ "no cap"
+      assert Decimal.equal?(Agents.get_agent(account.id, agent.id).hourly_cap_usd, Decimal.new("1.5"))
+
+      view |> element("#edit-caps") |> render_click()
+      html = view |> form("#caps-form", %{"hourly" => "-2"}) |> render_submit()
+      assert html =~ "hourly cap must be more than 0"
+    end
+
+    test "a spend-cap pause says when it lifts", %{conn: conn, account: account} do
+      create_subagent(account, %{name: "lead"})
+      agent = Agents.default_agent!(account.id)
+      until = DateTime.add(DateTime.utc_now(), 1800, :second)
+      {:ok, _} = Norns.Agents.Control.pause(agent, reason: "budget_exceeded", until: until)
+
+      {:ok, view, _html} = live(conn, "/agents/#{agent.slug}")
+      assert view |> element("#paused-banner") |> render() =~ "reached a spend cap"
+      assert has_element?(view, "#paused-until")
+    end
+  end
 end

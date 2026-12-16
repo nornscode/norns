@@ -85,7 +85,17 @@ defmodule Norns.Hooks do
           opts
       end
 
-    Registry.send_message(hook.account_id, hook.subagent_id, message, opts)
+    case Registry.send_message(hook.account_id, hook.subagent_id, message, opts) do
+      # The Agent is paused: accept the delivery and keep it for resume, so
+      # a sender that never retries loses nothing.
+      {:error, :agent_paused} ->
+        agent = Norns.Agents.Control.paused_agent_of(hook.subagent_id)
+        :ok = Norns.Agents.Control.hold(agent, hook.subagent_id, message, opts)
+        {:ok, :held}
+
+      result ->
+        result
+    end
   end
 
   defp extract_message(hook, payload) do

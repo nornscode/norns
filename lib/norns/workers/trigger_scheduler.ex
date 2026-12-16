@@ -1,6 +1,7 @@
 defmodule Norns.Workers.TriggerScheduler do
   @moduledoc """
-  Minutely Oban job that fires due cron triggers.
+  Minutely Oban job that fires due cron triggers, and resumes Agents whose
+  spend-cap pause has run out (`Norns.Agents.Control.resume_expired/0`).
 
   The Cron plugin enqueues this every minute (`config.exs`); the actual
   per-trigger dedupe lives in `Norns.Triggers.fire_due/1`, so an overlapping
@@ -15,6 +16,8 @@ defmodule Norns.Workers.TriggerScheduler do
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     minute = %{DateTime.utc_now() | second: 0, microsecond: {0, 6}}
+    # First, so an Agent whose spend-cap pause ends this minute fires too.
+    Norns.Agents.Control.resume_expired()
     {_fired, _skipped} = Triggers.fire_due(minute)
     :ok
   end

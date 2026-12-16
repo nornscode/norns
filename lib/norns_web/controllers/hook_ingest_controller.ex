@@ -6,7 +6,8 @@ defmodule NornsWeb.HookIngestController do
   provider retry semantics: 202 on success, 409 when the mapped conversation
   is busy (providers retry non-2xx, which is exactly what we want), 401 on a
   failed signature, 404 for unknown-or-disabled tokens (indistinguishable on
-  purpose).
+  purpose). While the hook's Agent is paused a delivery is accepted (202,
+  status `held`) and starts its run when the Agent resumes.
   """
 
   use NornsWeb, :controller
@@ -18,6 +19,9 @@ defmodule NornsWeb.HookIngestController do
     raw_body = IO.iodata_to_binary(conn.assigns[:raw_body] || [])
 
     case Hooks.handle_delivery(token, payload, raw_body, conn.req_headers) do
+      {:ok, :held} ->
+        conn |> put_status(202) |> json(%{status: "held", run_id: nil})
+
       {:ok, run_id} ->
         conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
 
