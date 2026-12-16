@@ -20,9 +20,9 @@
   <a href="https://cloud.nornscode.com">Norns Cloud</a>
 </p>
 
-Norns is an open source runtime for persistent agents, built on Elixir/BEAM and PostgreSQL. It has client SDKs for Python, TypeScript and Elixir. A hosted version, [Norns Cloud](https://cloud.nornscode.com), is in early access.
+Norns is an open-source runtime for persistent agents. It works with any model provider, runs your tools on your own workers, and keeps each agent's history as a durable event log.
 
-Every run is backed by a durable event log. A run can last for months, wait for a timer or a reply without using compute, and resume after a restart or a crash.
+A run can last for months, wait for a timer or a reply without using compute, and resume after a restart or a crash. Norns is built on Elixir/BEAM and PostgreSQL, with client SDKs for Python, TypeScript and Elixir. A hosted version, [Norns Cloud](https://cloud.nornscode.com), is in early access.
 
 My personal agent runs on Norns. It triages my email and message inboxes on a schedule, reminds me of commitments, and waits for my answer when a message needs a decision.
 
