@@ -3,10 +3,10 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule)
+  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule()]
   end
 
   @doc "Built-ins that manage the subagent's own schedules (`Norns.Schedules`)."
@@ -98,31 +98,10 @@ defmodule Norns.Tools.Builtins do
     }
   end
 
-  defp list_runs do
-    %Tool{
-      name: "list_runs",
-      description: "List recent runs across all agents, newest first: who ran, their status, the task they were given, and their output, error, or pending question. Use this to see what other agents are doing or have done.",
-      input_schema: %{
-        "type" => "object",
-        "properties" => %{
-          "agent_name" => %{"type" => "string", "description" => "Only runs of this agent"},
-          "status" => %{
-            "type" => "string",
-            "enum" => ["pending", "running", "waiting", "completed", "failed", "superseded"],
-            "description" => "Only runs in this status. \"waiting\" means parked on a question for a human."
-          },
-          "limit" => %{"type" => "integer", "description" => "How many runs to return (default 20, max 50)"}
-        },
-        "required" => []
-      },
-      source: :builtin
-    }
-  end
-
   defp inspect_run do
     %Tool{
       name: "inspect_run",
-      description: "Inspect one run in detail: its task, outcome, the tool calls it made, and detected problems such as loops or failing tools. Get run ids from list_runs or launch_agent results.",
+      description: "Inspect one run in detail: its task, outcome, the tool calls it made, and detected problems such as loops or failing tools. Get run ids from history_query (from: runs), history_search or launch_agent results.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
@@ -172,7 +151,7 @@ defmodule Norns.Tools.Builtins do
   defp history_query do
     %Tool{
       name: "history_query",
-      description: "Query this agent's history with filters, for questions search can't answer: counts, timelines, every call to a tool, or a run's events in order. Without group_by it returns rows; with group_by it returns one row per group with a count. history_describe lists every field.",
+      description: "Query this agent's history with filters, for questions search can't answer: recent runs and what they are doing (from: runs, where: {status: \"waiting\"} for runs parked on a question), counts, timelines, every call to a tool, or a run's events in order. Without group_by it returns rows; with group_by it returns one row per group with a count. history_describe lists every field.",
       input_schema: %{
         "type" => "object",
         "properties" => %{

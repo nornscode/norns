@@ -215,12 +215,12 @@ defmodule Norns.Subagents.ProcessToolPolicyTest do
       assert "list_agents" in offered
       assert "worker_tool" in offered
 
-      for withheld <- ["wait", "ask_human", "launch_agent", "list_runs", "inspect_run"] do
+      for withheld <- ["wait", "ask_human", "launch_agent", "inspect_run", "history_query"] do
         refute withheld in offered
       end
     end
 
-    for name <- ["wait", "ask_human", "launch_agent", "list_agents", "list_runs", "inspect_run"] do
+    for name <- ["wait", "ask_human", "launch_agent", "list_agents", "inspect_run", "history_query"] do
       test "a call to a withheld #{name} is denied, not executed", %{account: account} do
         name = unquote(name)
         subagent = builtins_subagent(account, [])

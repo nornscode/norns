@@ -81,7 +81,7 @@ defmodule Norns.Tools.CatalogTest do
     assert "search" in names
     assert "mine" in names
 
-    for withheld <- ["wait", "ask_human", "launch_agent", "list_runs", "inspect_run"] do
+    for withheld <- ["wait", "ask_human", "launch_agent", "inspect_run", "history_query"] do
       refute withheld in names
     end
 

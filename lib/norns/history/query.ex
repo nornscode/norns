@@ -41,13 +41,16 @@ defmodule Norns.History.Query do
   @latest_label "(SELECT o.payload ->> 'label' FROM run_events o WHERE o.run_id = ? AND o.event_type = 'outcome' ORDER BY o.sequence DESC LIMIT 1)"
   @latest_score "(SELECT (o.payload ->> 'score')::float FROM run_events o WHERE o.run_id = ? AND o.event_type = 'outcome' AND jsonb_typeof(o.payload -> 'score') = 'number' ORDER BY o.sequence DESC LIMIT 1)"
 
+  # What a waiting run is parked on: its newest `ask_human` question.
+  @pending_question "CASE WHEN ? = 'waiting' THEN (SELECT q.payload ->> 'question' FROM run_events q WHERE q.run_id = ? AND q.event_type = 'waiting_for_user' ORDER BY q.sequence DESC LIMIT 1) END"
+
   @doc "What `history_describe` tells the model about this tool."
   def describe do
     %{
       "tool" => "history_query",
       "from" => %{
         "events" => "one row per event: run_id, sequence, event_type, tool, is_error, outcome, score, at, agent, conversation, text",
-        "runs" => "one row per run: run_id, agent, status, trigger, conversation, task, output, error, outcome, score, started_at, tokens"
+        "runs" => "one row per run: run_id, agent, status, trigger, conversation, parent_run_id, task, output, error, question (what a waiting run asked), outcome, score, started_at, tokens"
       },
       "where" => @where_keys,
       "group_by" => @group_fields,
@@ -246,6 +249,8 @@ defmodule Norns.History.Query do
       "task" => fragment("left(? ->> 'user_message', ?)", r.input, @text_chars),
       "output" => fragment("left(?, ?)", r.output, @text_chars),
       "error" => fragment("left(? ->> 'error', ?)", r.failure_metadata, @text_chars),
+      "question" => fragment(@pending_question, r.status, r.id),
+      "parent_run_id" => r.parent_run_id,
       "outcome" => fragment(@latest_label, r.id),
       "score" => fragment(@latest_score, r.id),
       "started_at" => r.inserted_at,

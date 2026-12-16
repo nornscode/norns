@@ -49,8 +49,8 @@ defmodule Norns.Subagents.ToolPolicyTest do
     end
 
     test "a list names the built-ins offered, dropping unknown names" do
-      policy = ToolPolicy.from_config(%{"tools" => %{"builtins" => ["list_runs", "post_to_slack", 3]}})
-      assert policy.builtins == ["list_runs"]
+      policy = ToolPolicy.from_config(%{"tools" => %{"builtins" => ["inspect_run", "list_runs", "post_to_slack", 3]}})
+      assert policy.builtins == ["inspect_run"]
     end
 
     test "an empty list withholds all of them" do
@@ -87,7 +87,7 @@ defmodule Norns.Subagents.ToolPolicyTest do
       assert ToolPolicy.authorize(policy, "wait") == {:error, "builtin_withheld"}
     end
 
-    test "every built-in can be withheld, list_runs and inspect_run included" do
+    test "every built-in can be withheld, inspect_run and history included" do
       policy = %ToolPolicy{builtins: []}
 
       for name <- Norns.Tools.Builtins.names() do
