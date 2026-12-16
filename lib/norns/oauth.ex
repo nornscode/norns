@@ -1,0 +1,457 @@
+defmodule Norns.OAuth do
+  @moduledoc """
+  Personal sign-ins: each person signs their own account (Gmail, Calendar,
+  GitHub) in from a conversation, and a tool that needs it gets that
+  person's token when a run acts for them. See `docs/user-oauth.md`.
+
+    * `Norns.OAuth.Provider` — an OAuth app the Account registers.
+    * `Norns.OAuth.Grant` — one person's tokens for one app on one Agent,
+      keyed by the run's verified principal (`Norns.Runs.Caller`).
+    * `sign_in_link/5` → `/oauth/start/:token` → the provider →
+      `/oauth/callback` (`complete/2`).
+    * `token_for/4` — the access token for a person, refreshed when close to
+      expiry. The refresh token never leaves here. The credential gateway
+      resolves per-person tokens through this function too.
+
+  Core makes these HTTP calls itself (code exchange, refresh, userinfo):
+  the refresh token is what must not reach a worker, so the one party that
+  holds it does the refreshing.
+  """
+
+  import Ecto.Query
+  require Logger
+
+  alias Norns.Repo
+  alias Norns.Connections.Vault
+  alias Norns.OAuth.{Grant, Presets, Provider}
+  alias Norns.Runs.Caller
+
+  @link_max_age 15 * 60
+  @refresh_margin_s 60
+
+  # ------------------------------------------------------------ providers
+
+  def list_providers(account_id, agents \\ :all) do
+    from(p in Provider, where: p.account_id == ^account_id, order_by: p.name)
+    |> scope(agents)
+    |> Repo.all()
+  end
+
+  def get_provider(account_id, ref, agents \\ :all) do
+    query = from(p in Provider, where: p.account_id == ^account_id) |> scope(agents)
+
+    case Integer.parse(to_string(ref)) do
+      {id, ""} -> Repo.one(where(query, [p], p.id == ^id))
+      _ -> Repo.one(where(query, [p], p.name == ^to_string(ref)))
+    end
+  end
+
+  # An app open to every Agent is seen only by an all-agent scope.
+  defp scope(query, :all), do: query
+  defp scope(query, ids) when is_list(ids), do: where(query, [p], p.agent_id in ^ids)
+
+  @doc "The app named `name` that `agent_id` may use: its own, else the Account's."
+  def provider_for(account_id, agent_id, name) do
+    from(p in Provider,
+      where: p.account_id == ^account_id and p.name == ^name,
+      where: is_nil(p.agent_id) or p.agent_id == ^agent_id
+    )
+    |> Repo.one()
+  end
+
+  @doc "Register an app. `client_secret` is encrypted; it is never read back."
+  def create_provider(attrs, client_secret \\ nil) do
+    %Provider{}
+    |> Provider.changeset(attrs)
+    |> put_secret(client_secret)
+    |> Repo.insert()
+  end
+
+  def update_provider(%Provider{} = provider, attrs, client_secret \\ nil) do
+    provider
+    |> Provider.changeset(Map.drop(attrs, ["account_id", :account_id]))
+    |> put_secret(client_secret)
+    |> Repo.update()
+  end
+
+  def delete_provider(%Provider{} = provider), do: Repo.delete(provider)
+
+  defp put_secret(changeset, secret) when is_binary(secret) and secret != "",
+    do:
+      Ecto.Changeset.put_change(
+        changeset,
+        :client_secret,
+        Vault.encrypt(%{"client_secret" => secret})
+      )
+
+  defp put_secret(changeset, _), do: changeset
+
+  defp client_secret(%Provider{client_secret: blob}) do
+    case Vault.decrypt(blob) do
+      {:ok, %{"client_secret" => secret}} -> secret
+      _ -> nil
+    end
+  end
+
+  # ------------------------------------------------------------ grants
+
+  def list_grants(account_id, agents \\ :all) do
+    from(g in Grant,
+      where: g.account_id == ^account_id,
+      order_by: [asc: g.person_id, asc: g.id],
+      preload: [:provider, :agent]
+    )
+    |> then(fn q ->
+      case agents do
+        :all -> q
+        ids -> where(q, [g], g.agent_id in ^ids)
+      end
+    end)
+    |> Repo.all()
+  end
+
+  def get_grant(account_id, id, agents \\ :all) do
+    list_grants(account_id, agents) |> Enum.find(&(to_string(&1.id) == to_string(id)))
+  end
+
+  @doc "Forget a grant: its tokens are deleted. The person signs in again to use it."
+  def revoke_grant(%Grant{} = grant), do: Repo.delete(grant)
+
+  @doc """
+  Who a run's tool calls act as, for personal sign-ins: the run's principal
+  when it is a person; for a run with no person behind it, the first
+  `person:` owner of the subagent. Nil when neither.
+  """
+  @spec person_for(map() | nil, [String.t()]) :: %{required(String.t()) => String.t()} | nil
+  def person_for(caller, owners \\ []) do
+    case Caller.principal(caller) do
+      %{"kind" => "person", "id" => id} = p ->
+        %{"id" => id, "name" => p["name"]}
+
+      _ ->
+        Enum.find_value(owners || [], fn
+          "person:" <> id -> %{"id" => id, "name" => nil, "owner" => true}
+          _ -> nil
+        end)
+    end
+  end
+
+  @doc """
+  The access token `person_id` granted for app `provider_name` on
+  `agent_id`, refreshed first when it expires within a minute.
+
+  `{:error, :no_provider}` when no such app is registered for the Agent,
+  `:not_connected` when the person has not signed in, `:expired` when a
+  refresh failed (they must sign in again).
+  """
+  @spec token_for(integer(), integer(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, atom()}
+  def token_for(account_id, agent_id, provider_name, person_id) do
+    case credential_for(account_id, agent_id, provider_name, person_id) do
+      {:ok, %{"access_token" => token}} -> {:ok, token}
+      error -> error
+    end
+  end
+
+  @doc """
+  As `token_for/4`, with what a tool may want beside the token:
+  `%{"access_token", "expires_at", "identity", "scopes"}`.
+  """
+  def credential_for(account_id, agent_id, provider_name, person_id) do
+    with %Provider{} = provider <-
+           provider_for(account_id, agent_id, provider_name) || {:error, :no_provider},
+         %Grant{} = grant <-
+           find_grant(agent_id, provider.id, person_id) || {:error, :not_connected},
+         {:ok, grant, tokens} <- fresh(provider, grant) do
+      {:ok, _} = grant |> Grant.changeset(%{last_used_at: now()}) |> Repo.update()
+
+      {:ok,
+       %{
+         "access_token" => tokens["access_token"],
+         "expires_at" => grant.expires_at && DateTime.to_iso8601(grant.expires_at),
+         "identity" => grant.identity,
+         "scopes" => grant.scopes
+       }}
+    end
+  end
+
+  defp find_grant(nil, _provider_id, _person_id), do: nil
+
+  defp find_grant(agent_id, provider_id, person_id) do
+    Repo.get_by(Grant, agent_id: agent_id, provider_id: provider_id, person_id: person_id)
+  end
+
+  defp fresh(_provider, %Grant{status: "active"} = grant) when is_nil(grant.expires_at),
+    do: with_tokens(grant)
+
+  defp fresh(provider, %Grant{status: "active"} = grant) do
+    if DateTime.diff(grant.expires_at, now()) > @refresh_margin_s,
+      do: with_tokens(grant),
+      else: refresh(provider, grant)
+  end
+
+  defp fresh(_provider, %Grant{}), do: {:error, :expired}
+
+  defp with_tokens(grant) do
+    case Vault.decrypt(grant.tokens) do
+      {:ok, %{"access_token" => _} = tokens} -> {:ok, grant, tokens}
+      _ -> {:error, :expired}
+    end
+  end
+
+  # Under a row lock, so two tool calls at once refresh once: the second
+  # finds the first's new token.
+  defp refresh(provider, grant) do
+    Repo.transaction(fn ->
+      grant = Repo.one!(from(g in Grant, where: g.id == ^grant.id, lock: "FOR UPDATE"))
+
+      with {:ok, old} <- Vault.decrypt(grant.tokens) do
+        cond do
+          grant.expires_at && DateTime.diff(grant.expires_at, now()) > @refresh_margin_s ->
+            {grant, old}
+
+          is_nil(old["refresh_token"]) ->
+            mark_expired(grant, "no refresh token; sign in again")
+
+          true ->
+            case token_request(provider, %{
+                   "grant_type" => "refresh_token",
+                   "refresh_token" => old["refresh_token"]
+                 }) do
+              {:ok, body} ->
+                tokens = Map.merge(old, Map.take(body, ["access_token", "refresh_token"]))
+
+                {:ok, grant} =
+                  grant |> Grant.changeset(token_attrs(tokens, body)) |> Repo.update()
+
+                {grant, tokens}
+
+              {:error, reason} ->
+                mark_expired(grant, "refresh failed: #{reason}")
+            end
+        end
+      else
+        _ -> mark_expired(grant, "tokens unreadable; sign in again")
+      end
+    end)
+    |> case do
+      {:ok, {grant, tokens}} ->
+        {:ok, grant, tokens}
+
+      # Marked outside the transaction, which the failure rolled back.
+      {:error, {:expired, detail}} ->
+        grant |> Grant.changeset(%{status: "error", status_detail: detail}) |> Repo.update!()
+        {:error, :expired}
+    end
+  end
+
+  defp mark_expired(_grant, detail), do: Repo.rollback({:expired, detail})
+
+  # ------------------------------------------------------------ sign-in
+
+  @doc """
+  A link the person opens to sign `provider` in for `agent_id`. Signed,
+  valid for 15 minutes, bound to the person and, when given, the run parked
+  waiting for it.
+  """
+  def sign_in_link(
+        account_id,
+        agent_id,
+        %Provider{} = provider,
+        %{"id" => person_id} = person,
+        run_id \\ nil
+      ) do
+    token =
+      Phoenix.Token.sign(endpoint(), "oauth link", %{
+        "a" => account_id,
+        "g" => agent_id,
+        "p" => provider.id,
+        "i" => person_id,
+        "n" => person["name"],
+        "r" => run_id,
+        "x" => Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+      })
+
+    base_url() <> "/oauth/start/" <> token
+  end
+
+  @doc "What a sign-in link is for: `{:ok, link, provider, agent}` or `{:error, :invalid | :expired}`."
+  def verify_link(token) do
+    with {:ok, link} <-
+           Phoenix.Token.verify(endpoint(), "oauth link", token, max_age: @link_max_age),
+         %Provider{} = provider <-
+           Repo.get_by(Provider, id: link["p"], account_id: link["a"]) || {:error, :invalid},
+         %{} = agent <- Norns.Agents.get_agent(link["a"], link["g"]) || {:error, :invalid} do
+      {:ok, link, provider, agent}
+    end
+  end
+
+  @doc "Where to send the browser for a verified link: the provider's consent page."
+  def authorize_url(link, %Provider{} = provider) do
+    state = Phoenix.Token.sign(endpoint(), "oauth state", link)
+
+    query =
+      %{
+        "response_type" => "code",
+        "client_id" => provider.client_id,
+        "redirect_uri" => redirect_uri(),
+        "scope" => Enum.join(provider.scopes || [], " "),
+        "state" => state,
+        "code_challenge" => pkce_challenge(link["x"]),
+        "code_challenge_method" => "S256"
+      }
+      |> Map.merge(provider.auth_params || %{})
+
+    provider.authorize_url <> sep(provider.authorize_url) <> URI.encode_query(query)
+  end
+
+  defp sep(url), do: if(String.contains?(url, "?"), do: "&", else: "?")
+
+  @doc """
+  Finish a sign-in from the provider's redirect: exchange the code, read who
+  signed in, keep the tokens. Returns the grant and the link it came from.
+  """
+  def complete(state, code) when is_binary(state) and is_binary(code) do
+    with {:ok, link} <-
+           Phoenix.Token.verify(endpoint(), "oauth state", state, max_age: @link_max_age),
+         %Provider{} = provider <-
+           Repo.get_by(Provider, id: link["p"], account_id: link["a"]) || {:error, :invalid},
+         {:ok, body} <-
+           token_request(provider, %{
+             "grant_type" => "authorization_code",
+             "code" => code,
+             "redirect_uri" => redirect_uri(),
+             "code_verifier" => pkce_verifier(link["x"])
+           }),
+         tokens = Map.take(body, ["access_token", "refresh_token"]),
+         {:ok, grant} <- upsert_grant(link, provider, tokens, body) do
+      {:ok, Repo.preload(grant, [:provider, :agent]), link}
+    end
+  end
+
+  def complete(_state, _code), do: {:error, :invalid}
+
+  defp upsert_grant(link, provider, tokens, body) do
+    attrs =
+      %{
+        account_id: link["a"],
+        agent_id: link["g"],
+        provider_id: provider.id,
+        person_id: link["i"],
+        person_name: link["n"],
+        identity: identity(provider, tokens["access_token"]),
+        status: "active",
+        status_detail: nil
+      }
+      |> Map.merge(token_attrs(tokens, body))
+
+    case find_grant(link["g"], provider.id, link["i"]) do
+      nil -> %Grant{} |> Grant.changeset(attrs) |> Repo.insert()
+      grant -> grant |> Grant.changeset(attrs) |> Repo.update()
+    end
+  end
+
+  defp token_attrs(tokens, body) do
+    %{
+      tokens: Vault.encrypt(tokens),
+      expires_at:
+        case body["expires_in"] do
+          n when is_integer(n) -> DateTime.add(now(), n, :second)
+          n when is_binary(n) -> DateTime.add(now(), String.to_integer(n), :second)
+          _ -> nil
+        end
+    }
+    |> then(fn attrs ->
+      case body["scope"] do
+        scope when is_binary(scope) ->
+          Map.put(attrs, :scopes, String.split(scope, ~r/[\s,]+/, trim: true))
+
+        _ ->
+          attrs
+      end
+    end)
+  end
+
+  @doc "A short line on why a credential is missing, for the model and the person."
+  def explain(:no_provider, name), do: "No #{name} sign-in is set up for this agent."
+
+  def explain(:needs_person, name),
+    do:
+      "This tool uses the #{name} account of the person the run acts for, and this run isn't acting for a person."
+
+  def explain(_, name), do: "#{name} isn't connected."
+
+  def label(%Provider{} = provider), do: Presets.label(provider)
+
+  # ------------------------------------------------------------ HTTP
+
+  defp token_request(provider, params) do
+    form =
+      Map.merge(params, %{
+        "client_id" => provider.client_id,
+        "client_secret" => client_secret(provider)
+      })
+
+    opts =
+      [
+        url: provider.token_url,
+        form: Enum.reject(form, fn {_, v} -> is_nil(v) end),
+        headers: [{"accept", "application/json"}],
+        retry: false
+      ]
+      |> Keyword.merge(Application.get_env(:norns, :oauth_req_options, []))
+
+    case Req.post(Req.new(opts)) do
+      {:ok, %Req.Response{status: 200, body: %{"access_token" => _} = body}} ->
+        {:ok, body}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        error = (is_map(body) && (body["error_description"] || body["error"])) || "HTTP #{status}"
+        Logger.warning("OAuth token request to #{provider.name} failed: #{inspect(error)}")
+        {:error, to_string(error)}
+
+      {:error, exception} ->
+        {:error, Exception.message(exception)}
+    end
+  end
+
+  # Who signed in: an email where the provider gives one, else a login or id.
+  defp identity(%Provider{userinfo_url: nil}, _token), do: nil
+
+  defp identity(%Provider{userinfo_url: url}, token) do
+    opts =
+      [url: url, auth: {:bearer, token}, retry: false]
+      |> Keyword.merge(Application.get_env(:norns, :oauth_req_options, []))
+
+    case Req.get(Req.new(opts)) do
+      {:ok, %Req.Response{status: 200, body: %{} = body}} ->
+        body["email"] || body["login"] || body["preferred_username"] || body["sub"] ||
+          (body["id"] && to_string(body["id"]))
+
+      _ ->
+        nil
+    end
+  end
+
+  # PKCE: the verifier is derived from the link's nonce and the server's
+  # secret, so it is never in the browser and needs no storage.
+  defp pkce_verifier(nonce) do
+    base = Application.fetch_env!(:norns, NornsWeb.Endpoint)[:secret_key_base]
+    Base.url_encode64(:crypto.mac(:hmac, :sha256, base, "oauth pkce " <> nonce), padding: false)
+  end
+
+  defp pkce_challenge(nonce),
+    do: Base.url_encode64(:crypto.hash(:sha256, pkce_verifier(nonce)), padding: false)
+
+  @doc "The URL people's browsers reach Norns on: `config :norns, :public_url`, `NORNS_PUBLIC_URL`, or the endpoint's."
+  def base_url do
+    (Application.get_env(:norns, :public_url) || System.get_env("NORNS_PUBLIC_URL") ||
+       NornsWeb.Endpoint.url())
+    |> String.trim_trailing("/")
+  end
+
+  def redirect_uri, do: base_url() <> "/oauth/callback"
+
+  defp endpoint, do: NornsWeb.Endpoint
+  defp now, do: DateTime.utc_now()
+end

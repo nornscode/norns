@@ -9,7 +9,7 @@ defmodule Norns.TestWorker.Tool do
   """
 
   @enforce_keys [:name, :handler]
-  defstruct [:name, :handler, description: "", input_schema: %{}, source: :local, side_effect?: false, pack: nil]
+  defstruct [:name, :handler, description: "", input_schema: %{}, source: :local, side_effect?: false, pack: nil, credentials: []]
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -30,5 +30,6 @@ defmodule Norns.TestWorker.Tool do
       "side_effect" => tool.side_effect?
     }
     |> then(fn d -> if tool.pack, do: Map.put(d, "pack", tool.pack), else: d end)
+    |> then(fn d -> if tool.credentials != [], do: Map.put(d, "credentials", tool.credentials), else: d end)
   end
 end

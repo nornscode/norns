@@ -1,0 +1,136 @@
+defmodule Norns.OAuthTest do
+  use Norns.DataCase, async: false
+
+  alias Norns.OAuth
+  alias Norns.OAuth.Grant
+
+  setup do
+    Norns.OAuthStub.install()
+    account = create_account()
+    agent = Norns.Agents.default_agent!(account.id)
+
+    {:ok, provider} =
+      OAuth.create_provider(
+        %{
+          account_id: account.id,
+          name: "google",
+          preset: "google",
+          client_id: "cid",
+          token_url: "http://localhost/token",
+          userinfo_url: "http://localhost/userinfo"
+        },
+        "shh"
+      )
+
+    %{account: account, agent: agent, provider: provider}
+  end
+
+  defp sign_in(ctx, person \\ %{"id" => "slack-acme:U1", "name" => "Dana"}) do
+    "https://norns.test/oauth/start/" <> token =
+      OAuth.sign_in_link(ctx.account.id, ctx.agent.id, ctx.provider, person, nil)
+
+    {:ok, link, provider, _agent} = OAuth.verify_link(token)
+    url = OAuth.authorize_url(link, provider)
+    state = url |> URI.parse() |> Map.get(:query) |> URI.decode_query() |> Map.fetch!("state")
+    {url, state}
+  end
+
+  test "a preset fills the endpoints; the client secret is stored encrypted", ctx do
+    assert ctx.provider.authorize_url == "https://accounts.google.com/o/oauth2/v2/auth"
+    assert ctx.provider.token_url == "http://localhost/token"
+    assert "email" in ctx.provider.scopes
+    refute ctx.provider.client_secret =~ "shh"
+
+    assert {:error, changeset} =
+             OAuth.create_provider(%{
+               account_id: ctx.account.id,
+               name: "x",
+               authorize_url: "ftp://x",
+               token_url: "https://t",
+               client_id: "c"
+             })
+
+    assert {"must be an https URL", _} = changeset.errors[:authorize_url]
+  end
+
+  test "signing in: consent URL, code exchange with PKCE, grant tied to the person", ctx do
+    {url, state} = sign_in(ctx)
+    query = url |> URI.parse() |> Map.get(:query) |> URI.decode_query()
+
+    assert query["client_id"] == ctx.provider.client_id
+    assert query["redirect_uri"] == "https://norns.test/oauth/callback"
+    assert query["code_challenge_method"] == "S256"
+    assert query["access_type"] == "offline"
+
+    assert {:ok, grant, _link} = OAuth.complete(state, "good")
+
+    assert_received {:oauth_request, "/token",
+                     %{"code" => "good", "client_secret" => "shh", "code_verifier" => verifier}}
+
+    assert Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false) ==
+             query["code_challenge"]
+
+    assert grant.person_id == "slack-acme:U1"
+    assert grant.identity == "dana@example.com"
+    refute grant.tokens =~ "access-1"
+
+    assert {:ok, "access-1"} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
+
+    assert {:error, :not_connected} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U2")
+
+    assert {:error, :no_provider} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "github", "slack-acme:U1")
+  end
+
+  test "a bad code or a forged state connects nothing", ctx do
+    {_url, state} = sign_in(ctx)
+    assert {:error, "invalid_grant"} = OAuth.complete(state, "bad")
+    assert {:error, :invalid} = OAuth.complete("forged", "good")
+    assert Repo.aggregate(Grant, :count) == 0
+  end
+
+  test "a token close to expiry is refreshed; a failed refresh asks for a new sign-in", ctx do
+    Norns.OAuthStub.install(expires_in: 30)
+    {_url, state} = sign_in(ctx)
+    {:ok, _grant, _} = OAuth.complete(state, "good")
+
+    assert {:ok, token} = OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
+    assert token =~ "access-"
+    refute token == "access-1"
+
+    assert_received {:oauth_request, "/token",
+                     %{"grant_type" => "refresh_token", "refresh_token" => "refresh-1"}}
+
+    Norns.OAuthStub.install(expires_in: 30, refresh_fails: true)
+
+    assert {:error, :expired} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
+
+    assert %Grant{status: "error"} = Repo.one(Grant)
+  end
+
+  test "an expired or tampered link is refused", ctx do
+    "https://norns.test/oauth/start/" <> token =
+      OAuth.sign_in_link(ctx.account.id, ctx.agent.id, ctx.provider, %{"id" => "p"}, nil)
+
+    assert {:error, :invalid} = OAuth.verify_link(token <> "x")
+  end
+
+  test "who a run's calls act as" do
+    person = %{"kind" => "person", "id" => "slack-acme:U1", "name" => "Dana"}
+    assert %{"id" => "slack-acme:U1"} = OAuth.person_for(person)
+
+    assert %{"id" => "slack-acme:U1"} =
+             OAuth.person_for(%{"kind" => "agent", "id" => "subagent:1", "for" => person})
+
+    assert %{"id" => "slack-acme:U9", "owner" => true} =
+             OAuth.person_for(%{"kind" => "trigger", "id" => "trigger:1"}, [
+               "api:x",
+               "person:slack-acme:U9"
+             ])
+
+    assert OAuth.person_for(%{"kind" => "api", "id" => "k"}) == nil
+  end
+end

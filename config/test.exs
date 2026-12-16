@@ -26,5 +26,8 @@ config :norns, :wake_req_options, plug: {Req.Test, Norns.Workers.Wake}
 config :norns, :wake_cooldown_ms, 150
 # Run webhook deliveries likewise (see Norns.RunWebhookStub).
 config :norns, :run_webhook_req_options, plug: {Req.Test, Norns.Runs.RunWebhooks}
+# Personal sign-in token and userinfo calls (see Norns.OAuthStub).
+config :norns, :oauth_req_options, plug: Norns.OAuthStub
+config :norns, :public_url, "https://norns.test"
 
 config :logger, level: :warning

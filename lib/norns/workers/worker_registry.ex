@@ -323,7 +323,8 @@ defmodule Norns.Workers.WorkerRegistry do
             source: {:remote, account_id},
             side_effect?: tool_def["side_effect"] || false,
             gard: g,
-            pack: tool_def["pack"]
+            pack: tool_def["pack"],
+            credentials: credential_names(tool_def["credentials"])
           }
         end)
       end)
@@ -437,6 +438,9 @@ defmodule Norns.Workers.WorkerRegistry do
       # A worker that has already done the side effect answers from what it
       # kept instead of doing it again.
       idempotency_key: Keyword.get(opts, :idempotency_key),
+      # Personal sign-in access tokens (Norns.OAuth), by app name. Only for
+      # tools that declared them; never persisted.
+      credentials: Keyword.get(opts, :credentials),
       attempts: 1
     }
 
@@ -780,6 +784,9 @@ defmodule Norns.Workers.WorkerRegistry do
 
   defp mark_gard_disconnected(_worker), do: :ok
 
+  defp credential_names(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
+  defp credential_names(_), do: []
+
   defp tool_name(%{"name" => name}), do: name
   defp tool_name(name) when is_binary(name), do: name
 
@@ -788,7 +795,9 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key])
+    task
+    |> Map.take([:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key, :credentials])
+    |> Map.reject(fn {k, v} -> k == :credentials and v in [nil, %{}] end)
   end
 
   defp llm_task_payload(task) do

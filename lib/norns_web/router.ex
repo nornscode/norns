@@ -39,6 +39,21 @@ defmodule NornsWeb.Router do
     post "/sign-out", SignOutController, :create
   end
 
+  # Personal sign-in pages (Norns.OAuth): public, the signed link is the
+  # credential. No session, no dashboard auth.
+  pipeline :public_html do
+    plug :accepts, ["html"]
+    plug :put_secure_browser_headers
+  end
+
+  scope "/oauth", NornsWeb do
+    pipe_through :public_html
+
+    get "/start/:token", OAuthController, :start
+    get "/start/:token/go", OAuthController, :go
+    get "/callback", OAuthController, :callback
+  end
+
   pipeline :api_public do
     plug :accepts, ["json"]
   end
@@ -98,6 +113,12 @@ defmodule NornsWeb.Router do
     resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
       get "/messages", ConnectionController, :messages
     end
+
+    # Personal sign-ins: OAuth apps people sign their own accounts in with,
+    # and the grants they made. Client secrets are write-only.
+    resources "/oauth/providers", OAuthProviderController, only: [:create, :index, :show, :update, :delete]
+    get "/oauth/grants", OAuthProviderController, :grants
+    delete "/oauth/grants/:id", OAuthProviderController, :revoke_grant
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do
       post "/fire", TriggerController, :fire

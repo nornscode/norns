@@ -107,6 +107,11 @@ defmodule Norns.Subagents.Process do
     GenServer.call(pid, {:reply_to_human, answer}, 10_000)
   end
 
+  @doc "Answer a call parked until the person signed `provider` in (`Norns.OAuth`)."
+  def credential_connected(pid, provider, answer) do
+    GenServer.call(pid, {:credential_connected, provider, answer}, 10_000)
+  end
+
   @doc """
   Stop the run under way, if it is `run_id`. The run fails with the policy
   code `cancelled`, the usual failure broadcast goes out (dashboard, subagent
@@ -286,6 +291,17 @@ defmodule Norns.Subagents.Process do
     deliver_human_answer(state, answer, :ok)
   end
 
+  # A person finished signing in for the call this run is parked on. Only
+  # answers a park on that same app: an open ask_human is not this.
+  def handle_call({:credential_connected, provider, answer}, _from, %{status: :waiting, pending_human: %{credential: provider}} = state)
+      when is_binary(provider) do
+    deliver_human_answer(state, answer, :ok)
+  end
+
+  def handle_call({:credential_connected, _provider, _answer}, _from, state) do
+    {:reply, {:error, :not_waiting}, state}
+  end
+
   def handle_call({:reply_to_human, _answer}, _from, state) do
     {:reply, {:error, :not_waiting}, state}
   end
@@ -357,9 +373,11 @@ defmodule Norns.Subagents.Process do
   # Shared by the dedicated reply call and by a plain message arriving while
   # the subagent is parked.
   defp deliver_human_answer(%{pending_human: pending} = state, answer, reply_value) do
+    name = Map.get(pending, :name) || "ask_human"
+
     append(state.run, Events.tool_result(%{
       "tool_call_id" => pending.tool_call_id,
-      "name" => "ask_human",
+      "name" => name,
       "content" => answer,
       "is_error" => false,
       "step" => state.step
@@ -367,14 +385,14 @@ defmodule Norns.Subagents.Process do
 
     broadcast(state, :tool_result, %{
       tool_call_id: pending.tool_call_id,
-      name: "ask_human",
+      name: name,
       content: answer
     })
 
     answer_result = %{
       role: "tool",
       tool_call_id: pending.tool_call_id,
-      name: "ask_human",
+      name: name,
       content: answer
     }
 
@@ -563,6 +581,14 @@ defmodule Norns.Subagents.Process do
       )
     keys = idempotency_keys(state, regular_blocks, offered)
 
+    # Personal sign-ins (Norns.OAuth): a tool that acts with the person's own
+    # account gets their access token, or the run parks on it and asks them
+    # to sign in, the way ask_human parks.
+    {regular_blocks, credential_results, ask_blocks, credentials} =
+      resolve_credentials(state, regular_blocks, offered, ask_blocks, log_calls?)
+
+    sync_results = sync_results ++ credential_results
+
     # Log tool_call events for regular (worker-dispatched) blocks
     if log_calls? do
       Enum.each(regular_blocks, fn tc ->
@@ -600,7 +626,8 @@ defmodule Norns.Subagents.Process do
               caller: state.run.caller,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
-              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
+              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key),
+              credentials: Map.get(credentials, tc["id"])
             )
 
           {task_id, {:worker, tc}}
@@ -628,6 +655,82 @@ defmodule Norns.Subagents.Process do
     else
       handle_pause_or_continue(state, wait_blocks, ask_blocks, sync_results, log_calls?)
     end
+  end
+
+  # Each call to a tool that declared `credentials` gets the access tokens of
+  # the person the run acts for. A call whose person has not signed in
+  # becomes the run's question (the first one only, and not beside an
+  # ask_human: one question at a time); any other such call, and a call with
+  # no person or no app set up, gets an error result the model can act on.
+  defp resolve_credentials(state, blocks, offered, ask_blocks, log_calls?) do
+    needs = Map.new(offered, &{&1.name, Map.get(&1, :credentials) || []})
+
+    if Enum.all?(blocks, &(Map.get(needs, &1["name"], []) == [])) do
+      {blocks, [], ask_blocks, %{}}
+    else
+      agent_id = subagent_agent(state)
+      person = Norns.OAuth.person_for(state.run.caller, state.subagent_def.caller_policy.owners)
+
+      {ready, results, asks, creds} =
+        Enum.reduce(blocks, {[], [], ask_blocks, %{}}, fn block, {ready, results, asks, creds} ->
+          case credentials_for(needs[block["name"]] || [], state.account_id, agent_id, person) do
+            {:ok, map} when map == %{} ->
+              {[block | ready], results, asks, creds}
+
+            {:ok, map} ->
+              {[block | ready], results, asks, Map.put(creds, block["id"], map)}
+
+            {:sign_in, provider} ->
+              link = Norns.OAuth.sign_in_link(state.account_id, agent_id, provider, person, state.run.id)
+              label = Norns.OAuth.label(provider)
+
+              if asks == [] do
+                question = "To do that I need access to your #{label} account. Connect it here: #{link}"
+                {ready, results, [Map.merge(block, %{"credential" => provider.name, "credential_question" => question})], creds}
+              else
+                content = "#{label} isn't connected for #{person["name"] || person["id"]}. Ask them to open #{link} and then call #{block["name"]} again."
+                {ready, [credential_error(state, block, "credential_missing", provider.name, content, log_calls?) | results], asks, creds}
+              end
+
+            {:error, reason, name} ->
+              content = Norns.OAuth.explain(reason, name)
+              {ready, [credential_error(state, block, "credential_unavailable", name, content, log_calls?) | results], asks, creds}
+          end
+        end)
+
+      {Enum.reverse(ready), Enum.reverse(results), asks, creds}
+    end
+  end
+
+  defp credentials_for([], _account_id, _agent_id, _person), do: {:ok, %{}}
+  defp credentials_for([name | _], _account_id, _agent_id, nil), do: {:error, :needs_person, name}
+
+  defp credentials_for(names, account_id, agent_id, person) do
+    Enum.reduce_while(names, {:ok, %{}}, fn name, {:ok, acc} ->
+      case Norns.OAuth.credential_for(account_id, agent_id, name, person["id"]) do
+        {:ok, cred} ->
+          {:cont, {:ok, Map.put(acc, name, cred)}}
+
+        {:error, :no_provider} ->
+          {:halt, {:error, :no_provider, name}}
+
+        {:error, _} ->
+          {:halt, {:sign_in, Norns.OAuth.provider_for(account_id, agent_id, name)}}
+      end
+    end)
+  end
+
+  defp credential_error(state, block, kind, name, content, log_calls?) do
+    if log_calls? do
+      append(state.run, Events.tool_call(%{
+        "tool_call_id" => block["id"],
+        "name" => block["name"],
+        "arguments" => block["arguments"] || %{},
+        "step" => state.step
+      }))
+    end
+
+    make_system_result(state, block, block["name"], kind, %{"credential" => name}, content, true)
   end
 
   # A denied tool call gets an error result back to the LLM (recoverable — it
@@ -1152,22 +1255,25 @@ defmodule Norns.Subagents.Process do
 
       ask_blocks != [] ->
         [ask_block | _] = ask_blocks
-        question = get_in(ask_block, ["arguments", "question"]) || ""
+        # An ask_human, or a tool call parked until the person signs in
+        # (`resolve_credentials`), which asks its own question.
+        question = ask_block["credential_question"] || get_in(ask_block, ["arguments", "question"]) || ""
+        name = ask_block["name"] || "ask_human"
 
         if log_calls? do
           append(state.run, Events.tool_call(%{
             "tool_call_id" => ask_block["id"],
-            "name" => "ask_human",
+            "name" => name,
             "arguments" => ask_block["arguments"],
             "step" => state.step
           }))
         end
 
-        append(state.run, Events.build("waiting_for_user", %{
+        append(state.run, Events.build("waiting_for_user", Messages.maybe_put(%{
           "tool_call_id" => ask_block["id"],
           "question" => question,
           "step" => state.step
-        }))
+        }, "credential", ask_block["credential"])))
 
         broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question: question})
 
@@ -1181,6 +1287,8 @@ defmodule Norns.Subagents.Process do
              status: :waiting,
              pending_human: %{
                tool_call_id: ask_block["id"],
+               name: name,
+               credential: ask_block["credential"],
                question: question,
                pending_results: regular_results,
                log_calls?: log_calls?

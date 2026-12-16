@@ -1,0 +1,74 @@
+# Personal sign-ins (user-owned OAuth)
+
+Status: prototype (norns PR for this doc). Builds on verified callers
+(`runs.caller`, `Norns.Runs.Caller`).
+
+## The problem
+
+An Agent that several people talk to (pls, a family assistant, a coworker's
+agent) needs to read *each person's own* Gmail or Calendar. A connection
+the Agent owns (one API key in a worker's env) is the wrong shape: it is one
+account for everyone. The token has to belong to the person, be granted by
+them, and only be used when a run is acting for them.
+
+## The shape
+
+Two tables, one sign-in link, one tool flag.
+
+* **OAuth app** (`oauth_providers`): an Account registers a client id and
+  secret once per service (`google`, `microsoft`, `github`, or a custom one
+  with its own URLs and scopes). Optionally kept to one Agent. The secret is
+  encrypted with `Norns.Connections.Vault`.
+* **Grant** (`oauth_grants`): one per (Agent, app, person). `person_id` is
+  the run's verified principal: `Caller.principal(run.caller)["id"]`, for
+  example `slack-acme:U123`. Access and refresh tokens are encrypted; the
+  grant keeps the signed-in account (`dana@gmail.com`), scopes, expiry and
+  status. Revoking deletes the tokens.
+* **Tool flag**: a worker tool declares `credentials: ["google"]`. Core
+  resolves the token for whoever the run acts for and puts the access token
+  in the task (`credentials: {"google": {...}}`). The refresh token never
+  leaves core. Tools without the flag see nothing.
+
+## Signing in from the conversation
+
+When a run calls a flagged tool and the person has no grant:
+
+1. Core does not dispatch the call. It parks the run on it, the way
+   `ask_human` parks, with the question "To do that I need access to your
+   Google account. Connect it here: <link>". Channel runs send that to the
+   person through the connection, like any `ask_human` question.
+2. The link is a signed, 15-minute token bound to the Account, Agent, app
+   and person (`/oauth/start/:token`). The page says who it connects
+   ("Connect Google for Dana (slack-acme:U123) on pls") before sending the
+   browser to the provider, with PKCE.
+3. `/oauth/callback` exchanges the code, stores the grant and answers the
+   parked call: "Dana connected Google as dana@gmail.com; call the tool
+   again." The model retries and the call goes through with the token.
+4. If the person types a reply instead, it answers the call as with
+   `ask_human`. A crash while parked replays the call, which checks again.
+
+A run with no person behind it (API, a cron trigger with no `for`) uses the
+first `person:` entry in the subagent's `owners`, so the owner's morning
+digest can read the owner's mail. Otherwise the call fails with
+"needs a person".
+
+## Where it meets the credential gateway
+
+The gateway (separate PR) keeps Agent-owned secrets and swaps stand-in
+tokens for real ones at the HTTP layer. It resolves per-person tokens
+through `Norns.OAuth.token_for(account_id, agent_id, provider, person_id)`,
+so there is one token store. Once the gateway is in, flagged tools can get a
+stand-in instead of the raw access token, and the payload path goes away.
+
+## Not in the prototype
+
+* Identity across connections: Dana on Slack and Dana on Telegram are two
+  people. A later "people" table can link ids.
+* Checking the clicker is the person. A link posted in a shared channel can
+  be clicked by someone else, who would connect *their* account under
+  Dana's id. Mitigations: the confirm page names the person; next, send the
+  link only in a DM and, where the connection knows the person's email,
+  require the signed-in account to match.
+* Per-tool scopes (incremental consent). The app's scopes are asked for at
+  once.
+* Provider revocation (calling the provider's revoke endpoint) on delete.
