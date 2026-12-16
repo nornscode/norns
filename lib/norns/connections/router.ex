@@ -26,9 +26,11 @@ defmodule Norns.Connections.Router do
   `"sender"`). A conversation parked on `ask_human` takes the message as the
   answer; one mid-run takes it as an interjection; otherwise it starts a
   run. The run's origin records the connection, channel and sender, which
-  is where `Norns.Connections.Outbound` sends the reply. In a chat that is
-  not a DM the sender's name is put before the text, so the model knows
-  who is talking.
+  is where `Norns.Connections.Outbound` sends the reply. The text the
+  subagent gets starts with a line naming the service, the connection and
+  the chat (`[Slack via deeptree-slack, in #eng]`), and in a chat that is
+  not a DM the sender's name goes before the text, so the model knows
+  where it is and who is talking.
 
   A message no channel matches is kept as `unrouted`; one the conversation
   cannot take yet is kept as `queued` and sent when the run ends.
@@ -116,7 +118,7 @@ defmodule Norns.Connections.Router do
           origin: origin(connection, channel, msg)
         ]
 
-        case Registry.send_message(connection.account_id, subagent.id, content(msg), opts) do
+        case Registry.send_message(connection.account_id, subagent.id, content(connection, msg), opts) do
           {:ok, run_id} ->
             finish(message, Map.merge(attrs, %{status: "started", run_id: run_id}))
 
@@ -207,11 +209,23 @@ defmodule Norns.Connections.Router do
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end
 
-  defp content(%{"dm" => false, "sender" => %{"name" => name}, "text" => text})
-       when is_binary(name) and name != "",
-       do: "#{name}: #{text}"
+  # The text, headed by where it came from, so the model knows which
+  # connection and chat it is answering in.
+  defp content(connection, msg) do
+    "#{via(connection, msg)}\n#{speaker(msg)}#{msg["text"] || ""}"
+  end
 
-  defp content(msg), do: msg["text"] || ""
+  defp via(connection, msg) do
+    service = (Norns.Connections.Catalog.get(connection.connector) || %{})["title"] || connection.connector
+    where = if msg["dm"], do: "a DM", else: msg["chat_name"] || msg["chat"]
+    "[#{service} via #{connection.name}, in #{where}]"
+  end
+
+  defp speaker(%{"dm" => false, "sender" => %{"name" => name}})
+       when is_binary(name) and name != "",
+       do: "#{name}: "
+
+  defp speaker(_msg), do: ""
 
   # What the reply needs to find its way back, and what a queued message
   # needs to be routed again.

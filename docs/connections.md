@@ -86,8 +86,9 @@ The gateway sends `connection_inbound` with one message:
 ```
 
 Core drops a redelivered `id`, finds the binding, and sends the text to the
-subagent in conversation `<connection>:<chat>[:<thread>]`. Outside a DM the
-text is prefixed with the sender's name. A conversation parked on
+subagent in conversation `<connection>:<chat>[:<thread>]`. The text starts
+with a line naming where it came from, `[Slack via deeptree-slack, in #eng]`
+(`in a DM` for a DM), and outside a DM the sender's name goes before it. A conversation parked on
 `ask_human` takes it as the answer; one mid-run takes it as an
 interjection; otherwise it starts a run with `trigger_type: "channel"` and
 origin `{"kind": "channel", "source", "connection", "channel", "sender",
