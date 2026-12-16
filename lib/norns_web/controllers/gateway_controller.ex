@@ -38,8 +38,12 @@ defmodule NornsWeb.GatewayController do
     path = conn.path_info |> Enum.drop(2) |> Enum.join("/")
     started = System.monotonic_time(:millisecond)
 
+    # Which of the person's accounts an OAuth credential uses (an email);
+    # none means their default. A Norns header, never sent upstream.
+    account = conn |> get_req_header("x-norns-account") |> List.first()
+
     with {:ok, stand_ins} <- stand_ins(conn),
-         {:ok, resolved} <- resolve_all(stand_ins, host, conn.method, path),
+         {:ok, resolved} <- resolve_all(stand_ins, host, conn.method, path, account),
          {:ok, body, conn} <- raw_body(conn),
          {:ok, response} <- send_upstream(conn, host, path, body, resolved) do
       duration = System.monotonic_time(:millisecond) - started
@@ -57,6 +61,30 @@ defmodule NornsWeb.GatewayController do
       respond(conn, response)
     else
       {:error, status, code, message, detail} -> refuse(conn, status, code, message, detail)
+    end
+  end
+
+  @doc """
+  `GET /gateway/_accounts` with an OAuth credential's stand-in (as a Bearer
+  token): the accounts the person has signed in there, and a link to add
+  another. Nothing goes upstream.
+  """
+  def accounts(conn, _params) do
+    with {:ok, [stand_in | _]} <- stand_ins(conn),
+         {:ok, data} <- Credentials.accounts(stand_in) do
+      json(conn, data)
+    else
+      {:error, status, code, message, detail} ->
+        refuse(conn, status, code, message, detail)
+
+      {:error, reason} ->
+        {status, message} =
+          case reason do
+            :not_oauth -> {400, "this credential is not a personal sign-in"}
+            other -> denial(other, "")
+          end
+
+        refuse(conn, status, to_string(reason), message, %{})
     end
   end
 
@@ -87,9 +115,9 @@ defmodule NornsWeb.GatewayController do
     end
   end
 
-  defp resolve_all(stand_ins, host, method, path) do
+  defp resolve_all(stand_ins, host, method, path, account) do
     Enum.reduce_while(stand_ins, {:ok, %{}}, fn stand_in, {:ok, acc} ->
-      case Credentials.resolve(stand_in, host) do
+      case Credentials.resolve(stand_in, host, account: account) do
         {:ok, secret, credential, claims} ->
           {:cont, {:ok, Map.put(acc, stand_in, {secret, credential, claims})}}
 
@@ -119,6 +147,7 @@ defmodule NornsWeb.GatewayController do
   defp denial(:unknown_credential, _), do: {401, "the credential was deleted"}
   defp denial(:host_not_allowed, host), do: {403, "this credential may not be sent to #{host}"}
   defp denial(:no_person, _), do: {403, "this credential is a person's own, and the run acts for no person"}
+  defp denial(:no_such_account, _), do: {404, "the person has not connected that account (see /gateway/_accounts)"}
   defp denial(:not_connected, _), do: {401, "the person has not connected this account yet"}
   defp denial(:oauth_unavailable, _), do: {501, "OAuth credentials are not available on this Norns"}
   defp denial(reason, _), do: {502, "the credential could not be used (#{reason})"}

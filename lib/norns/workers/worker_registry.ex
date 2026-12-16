@@ -45,6 +45,11 @@ defmodule Norns.Workers.WorkerRegistry do
   `agents` is the agent scope it serves (`:all` or agent ids): it is offered
   to, and takes tasks from, only runs of those agents. The worker channel
   always passes it; `:all` when left out.
+
+  `{:shared, key_scope}` makes it a shared worker: it serves the Agents set
+  to `workers: "shared"` that `key_scope` covers, and no others, not even
+  while an Agent's own worker is away. The registry keeps that list
+  current (`refresh_shared/1`).
   """
   def register_worker(account_id, worker_id, channel_pid, tools, opts \\ []) do
     capabilities = Keyword.get(opts, :capabilities, [:tools])
@@ -56,6 +61,16 @@ defmodule Norns.Workers.WorkerRegistry do
       __MODULE__,
       {:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features, agents}
     )
+  end
+
+  @doc """
+  Re-read which of the account's Agents shared workers serve, after one is
+  created, switched between `"own"` and `"shared"`, archived or restored.
+  Work queued for an Agent that a shared worker now serves goes to it.
+  """
+  def refresh_shared(account_id) do
+    if Process.whereis(__MODULE__), do: GenServer.cast(__MODULE__, {:refresh_shared, account_id})
+    :ok
   end
 
   @doc """
@@ -247,6 +262,12 @@ defmodule Norns.Workers.WorkerRegistry do
 
     ref = Process.monitor(channel_pid)
 
+    {agents, shared} =
+      case agents do
+        {:shared, key_scope} -> {{:shared, Norns.Agents.shared_ids(account_id, key_scope)}, key_scope}
+        agents -> {agents, nil}
+      end
+
     worker = %{
       channel_pid: channel_pid,
       tools: tools,
@@ -256,6 +277,8 @@ defmodule Norns.Workers.WorkerRegistry do
       account_id: account_id,
       gard: gard,
       agents: agents,
+      # A shared worker's key scope, from which `agents` is recomputed.
+      shared: shared,
       draining: false,
       connected_at: DateTime.utc_now()
     }
@@ -267,39 +290,7 @@ defmodule Norns.Workers.WorkerRegistry do
     # behind a worker that is already here.
     state = reclaim_worker_tasks(state, key)
 
-    state =
-      tools
-      |> Enum.map(&tool_name/1)
-      |> Enum.reduce(state, fn name, acc ->
-        account_id
-        # Gard-strict flush: a queued gard-bound task must never flush to a
-        # worker in a different gard (or no gard) — that would silently break
-        # the affinity invariant right when the run resumes.
-        |> TaskQueue.flush(name, gard: gard, agents: agents)
-        |> Enum.reduce(acc, fn task, pending_state ->
-          push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
-
-          put_in(pending_state.pending[task.task_id], %{
-            from_pid: task.from_pid,
-            account_id: account_id,
-            type: :tool,
-            worker_key: key,
-            task: Map.merge(%{account_id: account_id, attempts: 1}, task)
-          })
-        end)
-      end)
-
-    state =
-      if :llm in capabilities do
-        account_id
-        |> TaskQueue.flush("__llm__", gard: gard, agents: agents)
-        |> Enum.reduce(state, fn task, pending_state ->
-          push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
-          put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, account_id: account_id, type: :llm, worker_key: key})
-        end)
-      else
-        state
-      end
+    state = flush_to(state, key, worker, agents)
 
     {:reply, :ok, state}
   end
@@ -344,7 +335,8 @@ defmodule Norns.Workers.WorkerRegistry do
           tools: Enum.map(w.tools, &tool_name/1),
           tool_count: length(w.tools),
           gard: w.gard,
-          agents: w.agents,
+          agents: agents_out(w.agents),
+          shared: w.shared != nil,
           draining: w.draining,
           serverless: Map.has_key?(state.serverless, key),
           connected_at: w.connected_at
@@ -448,6 +440,24 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
+  def handle_cast({:refresh_shared, account_id}, state) do
+    state =
+      state.workers
+      |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and w.shared != nil end)
+      |> Enum.reduce(state, fn {key, w}, acc ->
+        {:shared, before} = w.agents
+        now = Norns.Agents.shared_ids(account_id, w.shared)
+        acc = put_in(acc.workers[key].agents, {:shared, now})
+
+        case now -- before do
+          added when added != [] and not w.draining -> flush_to(acc, key, acc.workers[key], {:shared, added})
+          _ -> acc
+        end
+      end)
+
+    {:noreply, state}
+  end
+
   def handle_cast({:unregister, account_id, worker_id, channel_pid}, state) do
     key = {account_id, worker_id}
 
@@ -680,6 +690,46 @@ defmodule Norns.Workers.WorkerRegistry do
     end
   end
 
+  # Hand a worker the queued tasks it can take: its tools', and LLM tasks if
+  # it serves them, for runs of `agents` (its scope, or the part of it that
+  # was just added).
+  defp flush_to(state, key, worker, agents) do
+    %{account_id: account_id, channel_pid: channel_pid, tools: tools, capabilities: capabilities, gard: gard} = worker
+
+    state =
+      tools
+      |> Enum.map(&tool_name/1)
+      |> Enum.reduce(state, fn name, acc ->
+        account_id
+        # Gard-strict flush: a queued gard-bound task must never flush to a
+        # worker in a different gard (or no gard) — that would silently break
+        # the affinity invariant right when the run resumes.
+        |> TaskQueue.flush(name, gard: gard, agents: agents)
+        |> Enum.reduce(acc, fn task, pending_state ->
+          push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
+
+          put_in(pending_state.pending[task.task_id], %{
+            from_pid: task.from_pid,
+            account_id: account_id,
+            type: :tool,
+            worker_key: key,
+            task: Map.merge(%{account_id: account_id, attempts: 1}, task)
+          })
+        end)
+      end)
+
+    if :llm in capabilities do
+      account_id
+      |> TaskQueue.flush("__llm__", gard: gard, agents: agents)
+      |> Enum.reduce(state, fn task, pending_state ->
+        push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
+        put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, account_id: account_id, type: :llm, worker_key: key})
+      end)
+    else
+      state
+    end
+  end
+
   # Tool definitions the workers in `gard` (nil: no gard) serve for an account,
   # one per name. Only account-specific workers, not the default worker. A
   # sleeping worker's declared tools are as real as a connected one's — a
@@ -824,10 +874,16 @@ defmodule Norns.Workers.WorkerRegistry do
   # no agent comes from a caller that predates agents and matches any
   # worker; every subagent run names its agent. The `:default`-account pool
   # registers without a scope and serves every agent.
+  defp serves_agent?(%{} = worker, agent), do: serves_agent?(Map.get(worker, :agents, :all), agent)
+  defp serves_agent?({:shared, _ids}, nil), do: false
+  defp serves_agent?({:shared, ids}, agent), do: agent in ids
   defp serves_agent?(_scope, nil), do: true
   defp serves_agent?(:all, _agent), do: true
   defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
-  defp serves_agent?(%{} = worker, agent), do: serves_agent?(Map.get(worker, :agents, :all), agent)
+
+  # How a scope reads outside the registry: a shared worker's current list.
+  defp agents_out({:shared, ids}), do: ids
+  defp agents_out(agents), do: agents
 
   # Pick a worker for one task, rotating through every worker that matches
   # so consecutive tasks for the same tool land on different workers. The

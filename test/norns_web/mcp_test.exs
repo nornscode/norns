@@ -250,6 +250,12 @@ defmodule NornsWeb.MCPTest do
       ok!(call_tool(conn, "delete_connection", %{connection_id: connection_id}))
     end
 
+    test "an Agent created here is served by shared workers unless told otherwise", %{conn: conn} do
+      %{"data" => %{"workers" => "shared"}} = ok!(call_tool(conn, "create_agent", %{name: "Demo"}))
+      %{"data" => %{"workers" => "own"}} = ok!(call_tool(conn, "create_agent", %{name: "Mine", workers: "own"}))
+      %{"data" => %{"workers" => "shared", "name" => "Mine 2"}} = ok!(call_tool(conn, "update_agent", %{agent: "mine", name: "Mine 2", workers: "shared"}))
+    end
+
     test "grants between two Agents", %{conn: conn} do
       ok!(call_tool(conn, "create_agent", %{name: "Family"}))
       assert %{"data" => %{"incoming" => [], "outgoing" => []}} = ok!(call_tool(conn, "list_grants", %{agent: "family"}))

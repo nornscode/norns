@@ -58,6 +58,7 @@ Which agents a worker connection serves is settled when it joins
 |---|---|
 | in a gard (`gard` + `claim_token`) | the gard's agents; the key must cover all of them |
 | joins with `agents: "all"` or `agents: [id or slug, ...]` | those, if its key covers them |
+| joins with `agents: "shared"` | the Agents set to `workers: "shared"` that its key covers, kept current as they change |
 | names no agents, has a serverless declaration | the declaration's agents |
 | names no agents, key over some agents | the key's agents |
 | names no agents, key over all agents (or an account key) | the default agent |
@@ -75,7 +76,31 @@ another agent's gard reads as not found. Serverless workers take `agents`
 on create and update, same default. `GET /workers`, `/gards` and
 `/serverless_workers` report `agents`.
 
-A task with no agent (a caller outside a subagent run) matches any worker.
+A task with no agent (a caller outside a subagent run) matches any worker
+except a shared one.
+
+### Own and shared workers
+
+Each Agent says who may serve its runs, in `workers`:
+
+- `"own"` (the default): workers that name it, through their key, a gard
+  or `agents: [...]`, and workers that serve every Agent by choice
+  (`agents: "all"`). An app with its own worker (pls, GoodHype, Mimir)
+  stays here, and a shared worker never sees its runs, even while its own
+  worker is down.
+- `"shared"`: also the account's shared workers. An Agent built in the
+  platform (over MCP, or a definition push with no app behind it) has no
+  worker of its own; a shared worker with `llm` serves its model calls and
+  the packs it lists.
+
+Set it on `POST /api/v2/agents` or `PATCH /api/v2/agents/:agent`
+(`{"workers": "shared"}`), with MCP `create_agent` (default `"shared"`)
+or `update_agent`, or on the Agent page. A worker joins as shared with
+`agents: "shared"`; the registry re-reads the shared Agents when one is
+created, switched, archived or restored, and hands the shared workers any
+work already queued for them. A shared worker may not also be a gateway
+(`connectors`). `GET /workers` shows `shared: true` and the Agents it
+serves now.
 
 ## Keys
 

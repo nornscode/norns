@@ -139,16 +139,19 @@ defmodule Norns.OAuth do
 
   @doc """
   The access token `person_id` granted for app `provider_name` on
-  `agent_id`, refreshed first when it expires within a minute.
+  `agent_id`, refreshed first when it expires within a minute. `identity`
+  picks one of the person's accounts there (an email, any case); nil means
+  their default, the oldest one still working.
 
   `{:error, :no_provider}` when no such app is registered for the Agent,
-  `:not_connected` when the person has not signed in, `:expired` when a
-  refresh failed (they must sign in again).
+  `:not_connected` when the person has not signed in, `:no_such_account`
+  when they have but not as `identity`, `:expired` when a refresh failed
+  (they must sign in again).
   """
-  @spec token_for(integer(), integer(), String.t(), String.t()) ::
+  @spec token_for(integer(), integer(), String.t(), String.t(), String.t() | nil) ::
           {:ok, String.t()} | {:error, atom()} | {:error, :not_connected, String.t()}
-  def token_for(account_id, agent_id, provider_name, person_id) do
-    case credential_for(account_id, agent_id, provider_name, person_id) do
+  def token_for(account_id, agent_id, provider_name, person_id, identity \\ nil) do
+    case credential_for(account_id, agent_id, provider_name, person_id, identity) do
       {:ok, %{"access_token" => token}} ->
         {:ok, token}
 
@@ -166,18 +169,43 @@ defmodule Norns.OAuth do
 
   @doc "Whether the person has a working sign-in for `provider` on the Agent. No refresh, no HTTP."
   def connected?(agent_id, %Provider{id: provider_id}, person_id) do
-    match?(%Grant{status: "active"}, find_grant(agent_id, provider_id, person_id))
+    Enum.any?(grants_for(agent_id, provider_id, person_id), &(&1.status == "active"))
   end
 
   @doc """
-  As `token_for/4`, with what a tool may want beside the token:
+  The accounts `person_id` has signed in at app `provider_name` on
+  `agent_id`, oldest (the default) first:
+  `[%{"identity", "status", "default", "last_used_at"}]`.
+  """
+  def accounts(account_id, agent_id, provider_name, person_id) do
+    case provider_for(account_id, agent_id, provider_name) do
+      nil ->
+        {:error, :no_provider}
+
+      provider ->
+        grants = grants_for(agent_id, provider.id, person_id)
+        default = default_grant(grants)
+
+        {:ok,
+         Enum.map(grants, fn g ->
+           %{
+             "identity" => g.identity,
+             "status" => g.status,
+             "default" => default != nil and g.id == default.id,
+             "last_used_at" => g.last_used_at && DateTime.to_iso8601(g.last_used_at)
+           }
+         end)}
+    end
+  end
+
+  @doc """
+  As `token_for/5`, with what a tool may want beside the token:
   `%{"access_token", "expires_at", "identity", "scopes"}`.
   """
-  def credential_for(account_id, agent_id, provider_name, person_id) do
+  def credential_for(account_id, agent_id, provider_name, person_id, identity \\ nil) do
     with %Provider{} = provider <-
            provider_for(account_id, agent_id, provider_name) || {:error, :no_provider},
-         %Grant{} = grant <-
-           find_grant(agent_id, provider.id, person_id) || {:error, :not_connected},
+         %Grant{} = grant <- pick_grant(agent_id, provider.id, person_id, identity),
          {:ok, grant, tokens} <- fresh(provider, grant) do
       {:ok, _} = grant |> Grant.changeset(%{last_used_at: now()}) |> Repo.update()
 
@@ -191,10 +219,37 @@ defmodule Norns.OAuth do
     end
   end
 
-  defp find_grant(nil, _provider_id, _person_id), do: nil
+  defp pick_grant(agent_id, provider_id, person_id, identity) do
+    grants = grants_for(agent_id, provider_id, person_id)
 
-  defp find_grant(agent_id, provider_id, person_id) do
-    Repo.get_by(Grant, agent_id: agent_id, provider_id: provider_id, person_id: person_id)
+    cond do
+      grants == [] -> {:error, :not_connected}
+      blank?(identity) -> default_grant(grants)
+      grant = find_identity(grants, identity) -> grant
+      true -> {:error, :no_such_account}
+    end
+  end
+
+  # The oldest working sign-in; else the oldest, whose refresh then reports it expired.
+  defp default_grant([]), do: nil
+  defp default_grant(grants), do: Enum.find(grants, &(&1.status == "active")) || hd(grants)
+
+  defp find_identity(grants, identity) do
+    wanted = identity |> String.trim() |> String.downcase()
+    Enum.find(grants, &(&1.identity && String.downcase(&1.identity) == wanted))
+  end
+
+  defp blank?(nil), do: true
+  defp blank?(s) when is_binary(s), do: String.trim(s) == ""
+
+  defp grants_for(nil, _provider_id, _person_id), do: []
+
+  defp grants_for(agent_id, provider_id, person_id) do
+    from(g in Grant,
+      where: g.agent_id == ^agent_id and g.provider_id == ^provider_id and g.person_id == ^person_id,
+      order_by: [asc: g.id]
+    )
+    |> Repo.all()
   end
 
   defp fresh(_provider, %Grant{status: "active"} = grant) when is_nil(grant.expires_at),
@@ -317,6 +372,7 @@ defmodule Norns.OAuth do
         "code_challenge_method" => "S256"
       }
       |> Map.merge(provider.auth_params || %{})
+      |> Presets.auth_params(provider)
 
     provider.authorize_url <> sep(provider.authorize_url) <> URI.encode_query(query)
   end
@@ -361,7 +417,17 @@ defmodule Norns.OAuth do
       }
       |> Map.merge(token_attrs(tokens, body))
 
-    case find_grant(link["g"], provider.id, link["i"]) do
+    # The same account signing in again refreshes its grant; another
+    # account at the same provider is added beside it.
+    grants = grants_for(link["g"], provider.id, link["i"])
+
+    existing =
+      case attrs.identity do
+        nil -> Enum.find(grants, &is_nil(&1.identity))
+        identity -> find_identity(grants, identity)
+      end
+
+    case existing do
       nil -> %Grant{} |> Grant.changeset(attrs) |> Repo.insert()
       grant -> grant |> Grant.changeset(attrs) |> Repo.update()
     end

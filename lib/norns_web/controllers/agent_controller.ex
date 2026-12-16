@@ -25,7 +25,7 @@ defmodule NornsWeb.AgentController do
   def create(conn, params) do
     account = conn.assigns.current_account
 
-    case Agents.create_agent(account.id, Map.take(params, ["name", "slug"])) do
+    case Agents.create_agent(account.id, Map.take(params, ["name", "slug", "workers"])) do
       {:ok, agent} ->
         conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
 
@@ -120,13 +120,14 @@ defmodule NornsWeb.AgentController do
     end
   end
 
-  # Rename (name and/or slug) and spend caps (`spend_caps: {hourly_usd,
-  # daily_usd}`, null to remove one).
+  # Rename (name and/or slug), who serves it (`workers: "own" | "shared"`)
+  # and spend caps (`spend_caps: {hourly_usd, daily_usd}`, null to remove
+  # one).
   def update(conn, %{"agent" => ref} = params) do
     account_id = conn.assigns.current_account.id
 
     with {:ok, agent} <- update_caps(account_id, ref, params) do
-      case Map.take(params, ["name", "slug"]) do
+      case Map.take(params, ["name", "slug", "workers"]) do
         empty when empty == %{} -> json(conn, %{data: NornsWeb.JSON.agent(agent)})
         attrs -> rename(conn, account_id, ref, attrs)
       end

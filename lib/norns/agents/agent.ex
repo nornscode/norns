@@ -32,6 +32,13 @@ defmodule Norns.Agents.Agent do
     field :hourly_cap_usd, :decimal
     field :daily_cap_usd, :decimal
 
+    # Who may serve its runs (`Norns.Workers.WorkerRegistry`). "own": only
+    # workers that name it (its own key, a gard, `agents: [...]`) or serve
+    # every Agent by choice (`agents: "all"`). "shared": also the account's
+    # shared workers (`agents: "shared"`), so an Agent built in the
+    # platform runs without a worker of its own.
+    field :workers, :string, default: "own"
+
     belongs_to :account, Norns.Accounts.Account
 
     timestamps(type: :utc_datetime_usec)
@@ -39,9 +46,10 @@ defmodule Norns.Agents.Agent do
 
   def changeset(agent, attrs) do
     agent
-    |> cast(attrs, [:account_id, :name, :slug])
+    |> cast(attrs, [:account_id, :name, :slug, :workers])
     |> put_slug()
-    |> validate_required([:account_id, :name, :slug])
+    |> validate_required([:account_id, :name, :slug, :workers])
+    |> validate_inclusion(:workers, worker_modes(), message: "must be \"own\" or \"shared\"")
     |> validate_length(:name, min: 1, max: 100)
     |> validate_format(:slug, ~r/^[a-z0-9][a-z0-9-]{0,62}$/,
       message: "lowercase letters, digits and dashes, 63 at most"
@@ -49,6 +57,9 @@ defmodule Norns.Agents.Agent do
     |> unique_constraint(:slug, name: :agents_account_id_slug_index, message: "an agent with this slug already exists")
     |> foreign_key_constraint(:account_id)
   end
+
+  @doc "The values `workers` takes."
+  def worker_modes, do: ["own", "shared"]
 
   @doc "Set or clear the spend caps. A blank or nil cap removes it."
   def caps_changeset(agent, attrs) do
