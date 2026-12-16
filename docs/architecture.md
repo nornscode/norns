@@ -135,7 +135,9 @@ and the sender its gateway reported, the trigger or hook, or the run that
 launched it. Never from a field the client filled in (a client's `source`
 label stays on `origin`). Kinds are `person`, `agent`, `trigger` and `api`;
 an `agent` caller carries `for`, the caller its parent acted for, so a
-sub-agent working on a colleague's request still acts for the colleague.
+sub-agent working on a colleague's request still acts for the colleague. A
+schedule an agent set for itself is a `trigger` caller with `for` set the
+same way, so the owner's reminder may use the owner's tools.
 Tool and LLM tasks carry it, and so does the run's JSON. See
 `Norns.Runs.Caller`.
 

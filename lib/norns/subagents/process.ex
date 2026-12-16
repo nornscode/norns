@@ -520,6 +520,9 @@ defmodule Norns.Subagents.Process do
     {inspect_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()] end)
 
+    {schedule_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.schedule_names() end)
+
     {launch_subagent_blocks, regular_blocks} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
 
@@ -531,11 +534,14 @@ defmodule Norns.Subagents.Process do
     # list_runs / inspect_run / history_* read the event log, so they resolve here too
     inspect_results = resolve_inspect_runs(state, inspect_blocks, log_calls?)
 
+    # schedule / list_schedules / cancel_schedule write and read triggers
+    schedule_results = resolve_schedules(state, schedule_blocks, log_calls?)
+
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
     {launch_results, launch_pending, state} =
       resolve_launch_subagents(state, launch_subagent_blocks, log_calls?)
 
-    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ launch_results
+    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ launch_results
 
     # Idempotency keys are derived from the run, the step, and the tool call
     # id — all of which survive in the log — so a call re-dispatched after a
@@ -749,6 +755,57 @@ defmodule Norns.Subagents.Process do
         {:ok, data} ->
           # Round-trip so the live result matches what replay reads back from
           # the log: string keys, timestamps as ISO strings.
+          data = data |> Jason.encode!() |> Jason.decode!()
+          make_system_result(state, block, name, name, data, "", false)
+
+        {:error, reason} ->
+          make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  # The subagent's own schedules (`Norns.Schedules`). A `schedule` call
+  # re-run after a crash finds the trigger it made by run and call id, so
+  # recovery never makes a second one.
+  defp resolve_schedules(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      name = block["name"]
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => name,
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      subagent = state.subagent || Subagents.get_subagent!(state.subagent_id)
+
+      result =
+        case name do
+          "schedule" ->
+            Norns.Schedules.create(
+              %{
+                account_id: state.account_id,
+                subagent: subagent,
+                run: state.run,
+                conversation_key: state.conversation_key,
+                tool_call_id: block["id"]
+              },
+              args
+            )
+
+          "list_schedules" ->
+            Norns.Schedules.list(state.account_id, subagent.id)
+
+          "cancel_schedule" ->
+            Norns.Schedules.cancel(state.account_id, subagent.id, args["schedule_id"])
+        end
+
+      case result do
+        {:ok, data} ->
           data = data |> Jason.encode!() |> Jason.decode!()
           make_system_result(state, block, name, name, data, "", false)
 
@@ -2068,7 +2125,7 @@ defmodule Norns.Subagents.Process do
   # lends its own caller.
   defp caller_for(origin) do
     parent =
-      case origin["run_id"] do
+      case origin["run_id"] || origin["scheduled_by_run_id"] do
         id when is_integer(id) -> Runs.get_run(id)
         _ -> nil
       end

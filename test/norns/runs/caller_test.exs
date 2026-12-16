@@ -66,6 +66,20 @@ defmodule Norns.Runs.CallerTest do
     assert Caller.shared?(grandchild)
   end
 
+  test "a schedule an agent set for itself acts for whoever asked for it" do
+    person = Caller.from_origin(@channel)
+    scheduler = %Run{id: 20, subagent_id: 2, caller: person}
+
+    origin = %{"kind" => "schedule", "trigger_id" => 8, "self_scheduled" => true, "scheduled_by_run_id" => 20}
+    caller = Caller.from_origin(origin, scheduler)
+
+    assert %{"kind" => "trigger", "id" => "trigger:8", "for" => ^person} = caller
+    assert Caller.principal(caller) == person
+    # A developer's trigger acts for no one in particular.
+    assert Caller.principal(Caller.from_origin(%{"kind" => "schedule", "trigger_id" => 8})) ==
+             %{"kind" => "trigger", "id" => "trigger:8", "via" => "schedule", "trigger_id" => 8}
+  end
+
   test "retries and forks keep the original caller" do
     person = Caller.from_origin(@channel)
     parent = %Run{id: 10, subagent_id: 2, caller: person, origin: @channel}

@@ -32,7 +32,10 @@ defmodule Norns.Runs.Caller do
   An agent caller acts on someone's behalf: `for` carries the caller its
   parent run was acting for, followed through any number of launches, so a
   sub-agent three levels down a colleague's request is still acting for that
-  colleague. `principal/1` returns that caller; policies match on it.
+  colleague. A schedule an agent set for itself (`schedule` built-in) is a
+  `trigger` caller with `for` set the same way, so a reminder acts for
+  whoever asked for it. `principal/1` returns that caller; policies match on
+  it.
 
   A retry or a fork acts for whoever the original run acted for.
   """
@@ -96,13 +99,20 @@ defmodule Norns.Runs.Caller do
     end
   end
 
-  def from_origin(%{"kind" => kind} = origin, _parent) when kind in ["schedule", "event"] do
-    %{
+  def from_origin(%{"kind" => kind} = origin, parent) when kind in ["schedule", "event"] do
+    base = %{
       "kind" => "trigger",
       "id" => "trigger:#{origin["trigger_id"]}",
       "via" => kind,
       "trigger_id" => origin["trigger_id"]
     }
+
+    # A schedule an agent set for itself acts for whoever that run acted for:
+    # the owner's reminder can use the owner's tools, a colleague's can't.
+    case {origin["scheduled_by_run_id"], parent} do
+      {by, %Run{id: by} = parent} -> compact(Map.put(base, "for", principal(parent.caller)))
+      _ -> base
+    end
   end
 
   def from_origin(%{"kind" => "webhook"} = origin, _parent) do
@@ -134,7 +144,7 @@ defmodule Norns.Runs.Caller do
   from before callers were kept).
   """
   @spec principal(map() | nil) :: map()
-  def principal(%{"kind" => "agent", "for" => %{"kind" => _} = for}), do: for
+  def principal(%{"for" => %{"kind" => _} = for}), do: for
   def principal(%{"kind" => _} = caller), do: Map.delete(caller, "for")
   def principal(_), do: %{}
 

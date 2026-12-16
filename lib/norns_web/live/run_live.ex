@@ -114,12 +114,15 @@ defmodule NornsWeb.RunLive do
         <% else %>
           <div class="text-sm"><%= principal["name"] || Caller.label(principal) %></div>
           <div class="text-xs text-gray-500"><%= principal["kind"] %><%= if principal["name"] do %> · <%= principal["id"] %><% end %></div>
-          <%= if @run.caller["kind"] == "agent" do %>
+          <%= if @run.caller["kind"] in ["agent", "trigger"] and @run.caller["for"] do %>
             <div class="text-xs text-gray-500">through <%= caller_agent_label(@run.caller, @subagent_names) %></div>
           <% end %>
         <% end %>
         <div class="text-xs text-gray-500">
           <%= caller_via(@run) %><%= if principal["shared"] do %> · <span class="text-amber-700 dark:text-amber-400">shared channel</span><% end %><%= if @run.gard_id do %> · gard #<%= @run.gard_id %><% end %>
+          <%= if by = (@run.origin || %{})["scheduled_by_run_id"] do %>
+            · <.link id="scheduled-by" navigate={"/runs/#{by}"} class="text-blue-600 dark:text-blue-400 hover:underline">set by run #<%= by %></.link>
+          <% end %>
         </div>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
@@ -444,7 +447,7 @@ defmodule NornsWeb.RunLive do
       "launch" -> "launched"
       "run" -> "started by a tool"
       "api" -> if origin["source"], do: "via #{origin["source"]}", else: "API"
-      "schedule" -> "schedule"
+      "schedule" -> if origin["self_scheduled"], do: "follow-up", else: "schedule"
       "event" -> "event"
       "webhook" -> "webhook"
       "retry" -> "retry"
