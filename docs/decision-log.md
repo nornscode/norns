@@ -25,6 +25,24 @@ The **loop guard** fails a run with `loop_detected` when it makes the same
 tool calls with the same arguments five steps in a row
 (`config :norns, :loop_guard_repeats`); `max_steps` still caps length.
 
+### Agents ask each other through grants (built 2026-12-16)
+
+One Agent can ask another with the `ask_agent` built-in: `launch_agent`
+across Agents, at one of the target's declared `doors` (definition field:
+name -> subagent), and only through a row in `agent_grants` (from Agent, to
+Agent, door, optional expiry) that the target's key or dashboard created.
+No grant, an unknown Agent, an archived one, an expired grant: all read as
+`no_grant`, so an asker can't probe what exists, and nothing reaches the
+target. The door's run starts in a conversation of its own, with caller kind
+`agent` via `ask` (asking Agent slug and door on it), acting for the asking
+run's principal. The parent parks like a launch; replay reattaches. Each ask
+has a deadline (default 4 hours, max 7 days) stored on `subagent_launched`,
+so a resumed parent keeps it; past it the parent hears `ask_timed_out` and
+the door's run is cancelled. A door's run that is cancelled (its owner or
+worker said no) is `ask_declined`. `ask_agent` is the first opt-in built-in:
+leaving `builtins` out does not offer it. Native, not Google A2A; same
+account only for now. Cross-account grants (the coworker door) come later.
+
 ### Runs know who they act for (decided 2026-12-16)
 
 A run's `origin` mixed what core verified with labels clients supplied, so

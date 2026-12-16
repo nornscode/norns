@@ -12,6 +12,9 @@ defmodule Norns.Agents.Definition do
           %{"name" => "signal", "to" => ["fulla", "fulla-social"]},
           %{"name" => "slack", "connection" => "deeptree-slack", "subagent" => "fulla",
             "match" => %{"dm" => true}}
+        ],
+        "doors" => [
+          %{"name" => "family", "subagent" => "fulla-family"}
         ]
       }
 
@@ -27,6 +30,10 @@ defmodule Norns.Agents.Definition do
   page) is a label. One that names a `connection` is a binding: Norns routes
   that connection's messages to its `subagent` and sends the replies back
   (`Norns.Connections`). Schedules and webhooks stay triggers and hooks.
+
+  Doors are the ways in for other Agents: each names the subagent that
+  answers another Agent's `ask_agent`. Only a declared door can be granted
+  (`Norns.Agents.Grants`); a door left out of a later push stops answering.
   """
 
   import Ecto.Query
@@ -52,7 +59,7 @@ defmodule Norns.Agents.Definition do
          :ok <- check_connections(account_id, agent, definition) do
       Repo.transaction(fn ->
         latest = latest(agent.id)
-        previous = (latest && latest.definition) || %{"subagents" => [], "channels" => []}
+        previous = (latest && latest.definition) || %{"subagents" => [], "channels" => [], "doors" => []}
         diff = diff(previous, definition)
         changed? = latest == nil or diff != empty_diff()
 
@@ -96,11 +103,20 @@ defmodule Norns.Agents.Definition do
     end
   end
 
+  @doc "The doors the agent's latest version declares: `[%{\"name\", \"subagent\"}]`."
+  def doors(agent_id) do
+    case latest(agent_id) do
+      %Version{definition: %{"doors" => doors}} when is_list(doors) -> doors
+      _ -> []
+    end
+  end
+
   # -- normalizing ------------------------------------------------------------
 
   defp normalize(params) do
     children = Map.get(params, "subagents")
     channels = Map.get(params, "channels", [])
+    doors = Map.get(params, "doors") || []
 
     cond do
       not is_list(children) or children == [] ->
@@ -109,10 +125,18 @@ defmodule Norns.Agents.Definition do
       not is_list(channels) ->
         {:error, %{channels: ["must be a list"]}}
 
+      not is_list(doors) ->
+        {:error, %{doors: ["must be a list"]}}
+
       true ->
         with {:ok, children} <- normalize_subagents(children),
-             {:ok, channels} <- normalize_channels(channels, MapSet.new(children, & &1["name"])) do
-          {:ok, %{"subagents" => children, "channels" => channels}}
+             names = MapSet.new(children, & &1["name"]),
+             {:ok, channels} <- normalize_channels(channels, names),
+             {:ok, doors} <- normalize_doors(doors, names) do
+          definition = %{"subagents" => children, "channels" => channels}
+          # Left out when there are none, so a definition without doors
+          # stores (and diffs) exactly as it did before doors existed.
+          {:ok, if(doors == [], do: definition, else: Map.put(definition, "doors", doors))}
         end
     end
   end
@@ -170,6 +194,31 @@ defmodule Norns.Agents.Definition do
     case for({:error, msg} <- result, do: msg) do
       [] -> {:ok, result |> Enum.map(fn {:ok, ch} -> ch end) |> Enum.sort_by(& &1["name"])}
       messages -> {:error, %{channels: messages}}
+    end
+  end
+
+  @door_name ~r/^[a-z0-9][a-z0-9_-]{0,62}$/
+
+  defp normalize_doors(list, names) do
+    result =
+      Enum.map(list, fn
+        %{"name" => name, "subagent" => sub} when is_binary(name) and is_binary(sub) ->
+          cond do
+            not Regex.match?(@door_name, name) -> {:error, "door #{inspect(name)}: lowercase letters, digits, - and _"}
+            not MapSet.member?(names, sub) -> {:error, "door #{name} opens on undeclared subagent #{sub}"}
+            true -> {:ok, %{"name" => name, "subagent" => sub}}
+          end
+
+        _ ->
+          {:error, "every door needs a name and a subagent"}
+      end)
+
+    doors = for {:ok, d} <- result, do: d
+    dupes = (Enum.map(doors, & &1["name"]) -- Enum.uniq(Enum.map(doors, & &1["name"]))) |> Enum.uniq()
+
+    case for({:error, msg} <- result, do: msg) ++ Enum.map(dupes, &"door #{&1} appears twice") do
+      [] -> {:ok, Enum.sort_by(doors, & &1["name"])}
+      messages -> {:error, %{doors: messages}}
     end
   end
 
@@ -242,6 +291,16 @@ defmodule Norns.Agents.Definition do
 
   defp empty_diff, do: %{"added" => [], "removed" => [], "changed" => %{}, "channels_added" => [], "channels_removed" => []}
 
+  # Doors join the diff only when there are some, so diffs of agents without
+  # doors read as they did before.
+  defp doors_diff(previous, current) do
+    before = previous["doors"] || []
+    now = current["doors"] || []
+
+    %{"doors_added" => Enum.map(now -- before, & &1["name"]), "doors_removed" => Enum.map(before -- now, & &1["name"])}
+    |> Map.reject(fn {_k, v} -> v == [] end)
+  end
+
   @doc false
   def diff(previous, current) do
     before = Map.new(previous["subagents"] || [], &{&1["name"], &1})
@@ -262,6 +321,7 @@ defmodule Norns.Agents.Definition do
       "channels_added" => (current["channels"] -- (previous["channels"] || [])) |> Enum.map(& &1["name"]),
       "channels_removed" => ((previous["channels"] || []) -- current["channels"]) |> Enum.map(& &1["name"])
     }
+    |> Map.merge(doors_diff(previous, current))
   end
 
   defp changed_fields(old, new) do
@@ -275,7 +335,9 @@ defmodule Norns.Agents.Definition do
         listed("added", diff["added"]) ++
         listed("removed", diff["removed"]) ++
         Enum.map(diff["channels_added"] || [], &"channel #{&1} added") ++
-        Enum.map(diff["channels_removed"] || [], &"channel #{&1} removed")
+        Enum.map(diff["channels_removed"] || [], &"channel #{&1} removed") ++
+        Enum.map(diff["doors_added"] || [], &"door #{&1} added") ++
+        Enum.map(diff["doors_removed"] || [], &"door #{&1} removed")
 
     if parts == [], do: "first version", else: Enum.join(parts, "; ")
   end

@@ -2,7 +2,7 @@ defmodule NornsWeb.AgentController do
   use NornsWeb, :controller
 
   alias Norns.Agents
-  alias Norns.Agents.{Control, Definition}
+  alias Norns.Agents.{Control, Definition, Grants}
   alias Norns.Subagents.Graph
 
   # index answers any api key with the agents it can see; create and delete
@@ -61,6 +61,42 @@ defmodule NornsWeb.AgentController do
     with {:ok, agent} <- fetch_agent(conn, ref) do
       {:ok, agent} = Control.resume(agent)
       json(conn, %{data: NornsWeb.JSON.agent(agent)})
+    end
+  end
+
+  # Incoming: who may ask this Agent. Outgoing: whom it may ask. Its doors
+  # come along, since only those can be granted.
+  def grants(conn, %{"agent" => ref}) do
+    with {:ok, agent} <- fetch_agent(conn, ref) do
+      json(conn, %{
+        data: %{
+          doors: Definition.doors(agent.id),
+          incoming: Enum.map(Grants.list_incoming(agent), &NornsWeb.JSON.grant/1),
+          outgoing: Enum.map(Grants.list_outgoing(agent), &NornsWeb.JSON.grant/1)
+        }
+      })
+    end
+  end
+
+  # Let another Agent ask this one: {"from": slug, "door": name,
+  # "expires_at": ISO 8601 (optional)}.
+  def create_grant(conn, %{"agent" => ref} = params) do
+    with {:ok, agent} <- fetch_agent(conn, ref) do
+      attrs = %{expires_at: params["expires_at"], created_by: conn.assigns[:api_key_name] || "api"}
+
+      case Grants.create(agent, params["from"], params["door"], attrs) do
+        {:ok, grant} -> conn |> put_status(201) |> json(%{data: NornsWeb.JSON.grant(grant)})
+        {:error, errors} -> conn |> put_status(422) |> json(%{error: errors})
+      end
+    end
+  end
+
+  def revoke_grant(conn, %{"agent" => ref, "id" => id}) do
+    with {:ok, agent} <- fetch_agent(conn, ref) do
+      case Grants.revoke(agent, id) do
+        {:ok, _} -> send_resp(conn, 204, "")
+        {:error, _} -> conn |> put_status(404) |> json(%{error: "not found"})
+      end
     end
   end
 
@@ -158,7 +194,7 @@ defmodule NornsWeb.AgentController do
 
     with {:ok, agent} <- agent_for_push(conn, ref, params),
          {:ok, agent} <- Agents.unarchive_agent(agent) do
-      case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels"])) do
+      case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels", "doors"])) do
         {:ok, result} ->
           roles = result.subagents |> Graph.for_subagents() |> Graph.roles()
 
