@@ -498,9 +498,13 @@ defmodule Norns.Goals do
   @doc """
   The goal as the model and the envelope see it: plain JSON-able data.
   """
-  def describe(%Goal{} = goal) do
+  def describe(%Goal{} = goal, opts \\ []) do
     milestones = if Ecto.assoc_loaded?(goal.milestones), do: goal.milestones, else: []
-    spent = if goal.budget_usd, do: spend(goal).usd
+    # The envelope leaves out what changes on its own (spend, days left), so
+    # the prompt it goes into stays the same between goal updates and the
+    # worker's prompt cache holds. goal_read has them.
+    stable? = Keyword.get(opts, :stable, false)
+    spent = if goal.budget_usd && not stable?, do: spend(goal).usd
 
     %{
       "id" => goal.id,
@@ -512,16 +516,20 @@ defmodule Norns.Goals do
       "note_version" => goal.note_version,
       "started_at" => iso(goal.started_at),
       "deadline" => iso(goal.deadline),
-      "days_left" => days_left(goal.deadline),
+      "days_left" => if(stable?, do: nil, else: days_left(goal.deadline)),
       "milestones" => milestones |> Enum.reject(&(&1.status == "dropped")) |> Enum.map(&describe_milestone/1)
     }
     |> put_some("metric", describe_metric(goal))
     |> put_some("budget", if(goal.budget_usd, do: %{"usd" => num(goal.budget_usd), "spent_usd" => num(spent)}))
+    |> then(&if(stable?, do: &1 |> Map.delete("days_left") |> drop_spent(), else: &1))
   end
+
+  defp drop_spent(%{"budget" => budget} = d), do: Map.put(d, "budget", Map.delete(budget, "spent_usd"))
+  defp drop_spent(d), do: d
 
   @doc "The goal for an LLM task's envelope, or nil when the subagent has no active goal."
   def envelope(nil), do: nil
-  def envelope(%Goal{status: "active"} = goal), do: describe(goal)
+  def envelope(%Goal{status: "active"} = goal), do: describe(goal, stable: true)
   def envelope(_), do: nil
 
   defp describe_metric(%Goal{metric: nil}), do: nil
