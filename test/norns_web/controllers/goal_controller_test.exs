@@ -53,6 +53,8 @@ defmodule NornsWeb.GoalControllerTest do
     assert "/g/" <> _ = on["public_path"]
     %{"data" => again} = conn |> patch(url, %{"public" => true}) |> json_response(200)
     assert again["public_path"] == on["public_path"]
+    %{"data" => tools} = conn |> patch(url, %{"public_tools" => ["x_post", "x_profile"]}) |> json_response(200)
+    assert tools["public_tools"] == ["x_post", "x_profile"]
     %{"data" => off} = conn |> patch(url, %{"public" => false}) |> json_response(200)
     assert off["public_path"] == nil
   end

@@ -231,7 +231,7 @@ defmodule Norns.Goals do
   """
   def update_goal(%Goal{} = goal, attrs, by \\ nil) when is_map(attrs) do
     attrs = stringify(attrs)
-    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note review_cron review_timezone))
+    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note review_cron review_timezone public_tools))
 
     with {:ok, added} <- parse_milestones(Map.get(attrs, "add_milestones", [])),
          {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])),

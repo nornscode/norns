@@ -131,9 +131,7 @@ defmodule NornsWeb.GoalComponents do
             <%= if m.check do %><p class="text-xs text-gray-500 mt-0.5">Check: <%= m.check %></p><% end %>
             <%= if m.evidence do %><p class="text-xs text-gray-700 dark:text-gray-300 mt-1 whitespace-pre-wrap break-words"><%= m.evidence %></p><% end %>
             <%= if m.check_result do %>
-              <p class={["text-xs mt-1 whitespace-pre-wrap break-words", if(m.status == "pending", do: "text-red-700 dark:text-red-400", else: "text-gray-500")]}>
-                <%= if m.status == "pending", do: "Sent back: ", else: "Checker: " %><%= m.check_result %>
-              </p>
+              <p class={["text-xs mt-1 whitespace-pre-wrap break-words", if(m.status == "pending", do: "text-red-700 dark:text-red-400", else: "text-gray-500")]}><%= if m.status == "pending", do: "Sent back: ", else: "Checker: " %><%= m.check_result %></p>
             <% end %>
             <%= if m.approved_by do %><p class="text-xs text-gray-500 mt-0.5">Approved by <%= m.approved_by %></p><% end %>
             <%= if @can_decide and m.status == "awaiting_approval" do %>
