@@ -2458,7 +2458,9 @@ defmodule Norns.Subagents.Process do
     append(run, Events.run_started())
     {:ok, run} = Runs.update_run(run, %{status: "running"})
 
-    state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil}
+    # Token counts are per run: the process outlives its runs, so a
+    # conversation's earlier runs must not be added to this one's.
+    state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil, input_tokens: 0, output_tokens: 0}
 
     broadcast(state, :agent_started, %{run_id: run.id})
     state
