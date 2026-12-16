@@ -8,7 +8,8 @@ defmodule Norns.Connections do
     * `Connection` — one identity on a service, with encrypted secrets.
     * A channel in an Agent's definition that names a connection is a
       binding: which of the connection's messages reach which subagent
-      (`Norns.Agents.Definition`, `Norns.Connections.Router`).
+      (`Norns.Agents.Definition`, `Norns.Connections.Router`). A `Route`
+      made on the dashboard is the same thing kept outside the definition.
     * `Norns.Connections.Gateways` — which gateway worker holds each
       connection's listener.
     * `Norns.Connections.Outbound` — replies and questions sent back where
@@ -20,7 +21,7 @@ defmodule Norns.Connections do
 
   alias Norns.Repo
   alias Norns.Agents.Definition
-  alias Norns.Connections.{Connection, Message, Vault}
+  alias Norns.Connections.{Connection, Message, Route, Vault}
 
   # ------------------------------------------------------------------ CRUD
 
@@ -244,12 +245,114 @@ defmodule Norns.Connections do
   connection, in routing order (agent id, then channel order).
   """
   def bindings(%Connection{} = connection) do
-    for agent <- Norns.Agents.list_agents(connection.account_id),
+    agents = Norns.Agents.list_agents(connection.account_id)
+    routes = Enum.group_by(list_routes(connection), & &1.agent_id)
+
+    for agent <- agents,
         bindable?(connection, agent.id),
-        channel <- Definition.channels(agent.id),
-        channel["connection"] == connection.name,
-        do: %{agent: agent, channel: channel}
+        binding <-
+          (for channel <- Definition.channels(agent.id),
+               channel["connection"] == connection.name,
+               do: %{agent: agent, channel: channel, route: nil}) ++
+            for(route <- Map.get(routes, agent.id, []),
+                do: %{agent: agent, channel: Route.as_channel(route), route: route}),
+        do: binding
   end
+
+  # ---------------------------------------------------------------- routes
+
+  @doc "The routes made outside any definition for this connection, oldest first."
+  def list_routes(%Connection{} = connection) do
+    Repo.all(from(r in Route, where: r.connection_id == ^connection.id, order_by: r.id))
+  end
+
+  def get_route(%Connection{} = connection, id) do
+    Repo.get_by(Route, id: id, connection_id: connection.id)
+  end
+
+  @doc """
+  Send the connection's messages that fit `match` to a subagent. The Agent
+  must be one that may use the connection, and the subagent one of its live
+  subagents.
+  """
+  def create_route(%Connection{} = connection, %{} = attrs) do
+    agent_id = to_int(attrs["agent_id"])
+    subagent = attrs["subagent"]
+
+    cond do
+      is_nil(agent_id) or not bindable?(connection, agent_id) or
+          is_nil(Norns.Agents.get_agent(connection.account_id, agent_id)) ->
+        {:error, :agent}
+
+      not live_subagent?(agent_id, subagent) ->
+        {:error, :subagent}
+
+      true ->
+        %Route{}
+        |> Route.changeset(%{
+          "account_id" => connection.account_id,
+          "connection_id" => connection.id,
+          "agent_id" => agent_id,
+          "subagent" => subagent,
+          "match" => Map.get(attrs, "match") || %{},
+          "conversation" => Map.get(attrs, "conversation") || "thread"
+        })
+        |> Repo.insert()
+        |> tap_routes(connection)
+    end
+  end
+
+  def delete_route(%Connection{} = connection, %Route{} = route) do
+    route |> Repo.delete() |> tap_routes(connection)
+  end
+
+  @doc "What a route may send to: each Agent that may use the connection, with its live subagents."
+  def route_targets(%Connection{} = connection, agents) do
+    ids = for a <- agents, bindable?(connection, a.id), do: a.id
+
+    subagents =
+      from(s in Norns.Subagents.Subagent,
+        where: s.agent_id in ^ids and is_nil(s.archived_at),
+        order_by: [asc: s.name]
+      )
+      |> Repo.all()
+      |> Enum.group_by(& &1.agent_id)
+
+    for a <- agents, subs = Map.get(subagents, a.id), subs != nil, do: {a, subs}
+  end
+
+  defp tap_routes({:ok, _} = result, connection) do
+    Phoenix.PubSub.broadcast(
+      Norns.PubSub,
+      topic(connection.account_id),
+      {:connection_message, connection.id}
+    )
+
+    result
+  end
+
+  defp tap_routes(other, _connection), do: other
+
+  defp live_subagent?(agent_id, name) when is_binary(name) do
+    Repo.exists?(
+      from(s in Norns.Subagents.Subagent,
+        where: s.agent_id == ^agent_id and s.name == ^name and is_nil(s.archived_at)
+      )
+    )
+  end
+
+  defp live_subagent?(_agent_id, _name), do: false
+
+  defp to_int(n) when is_integer(n), do: n
+
+  defp to_int(s) when is_binary(s) do
+    case Integer.parse(s) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
+  defp to_int(_), do: nil
 
   # -------------------------------------------------------------- messages
 

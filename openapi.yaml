@@ -772,6 +772,47 @@ paths:
       responses:
         "200":
           description: Newest first
+  /connections/{id}/routes:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: createConnectionRoute
+      summary: Route a connection's messages to a subagent
+      description: >-
+        Like a channel in an Agent's definition, but kept outside it, so a
+        definition push neither needs nor removes it. The Agent must be one
+        that may use the connection; the subagent one of its live
+        subagents. `match` takes the channel rules (dm, mention, chats,
+        senders).
+      tags: [Connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subagent]
+              properties:
+                agent: {type: string, description: "Agent id or slug; may be left out for a key over one Agent"}
+                subagent: {type: string}
+                match: {type: object}
+                conversation: {type: string, enum: [thread, chat, sender]}
+      responses:
+        "201":
+          description: The route
+        "422":
+          description: Agent may not use the connection, or no such live subagent
+  /connections/{id}/routes/{route_id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: route_id, in: path, required: true, schema: {type: string}}
+    delete:
+      operationId: deleteConnectionRoute
+      summary: Remove a route
+      tags: [Connections]
+      responses:
+        "204":
+          description: Removed
   /run_webhooks:
     get:
       operationId: listRunWebhooks

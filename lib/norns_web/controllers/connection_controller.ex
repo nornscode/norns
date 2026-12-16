@@ -114,6 +114,53 @@ defmodule NornsWeb.ConnectionController do
     end
   end
 
+  @doc """
+  Add a route: `agent` (id or slug, within the key's scope), `subagent`
+  (name), optional `match` and `conversation`, as in a channel.
+  """
+  def create_route(conn, %{"connection_id" => id} = params) do
+    with {:ok, connection} <- fetch(conn, id),
+         {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params) do
+      attrs = %{
+        "agent_id" => agent.id,
+        "subagent" => params["subagent"],
+        "match" => params["match"],
+        "conversation" => params["conversation"]
+      }
+
+      case Connections.create_route(connection, attrs) do
+        {:ok, route} ->
+          conn |> put_status(201) |> json(%{data: route_json(route, agent)})
+
+        {:error, :agent} ->
+          fail(conn, {:error, {:agent, "may not use this connection"}})
+
+        {:error, :subagent} ->
+          conn |> put_status(422) |> json(%{error: %{subagent: ["is not a live subagent of the Agent"]}})
+
+        {:error, changeset} ->
+          conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+      end
+    else
+      {:error, message} when is_binary(message) -> fail(conn, {:error, {:agent, message}})
+      error -> fail(conn, error)
+    end
+  end
+
+  def delete_route(conn, %{"connection_id" => id, "id" => route_id}) do
+    scope = NornsWeb.AgentScope.agents(conn)
+
+    with {:ok, connection} <- fetch(conn, id),
+         %{} = route <- Connections.get_route(connection, route_id),
+         true <- scope == :all or route.agent_id in scope do
+      {:ok, _} = Connections.delete_route(connection, route)
+      send_resp(conn, 204, "")
+    else
+      {:error, _} = error -> fail(conn, error)
+      _ -> fail(conn, {:error, :not_found})
+    end
+  end
+
   defp fail(conn, {:error, :not_found}),
     do: conn |> put_status(404) |> json(%{error: "not found"})
 
@@ -170,13 +217,26 @@ defmodule NornsWeb.ConnectionController do
     }
   end
 
-  defp binding_json(%{agent: agent, channel: channel}) do
+  defp binding_json(%{agent: agent, channel: channel, route: route}) do
     %{
       agent: agent.slug,
       agent_id: agent.id,
       channel: channel["name"],
       subagent: channel["subagent"],
-      match: channel["match"]
+      match: channel["match"],
+      route_id: route && route.id
+    }
+  end
+
+  defp route_json(route, agent) do
+    %{
+      id: route.id,
+      agent: agent.slug,
+      agent_id: agent.id,
+      subagent: route.subagent,
+      match: route.match,
+      conversation: route.conversation,
+      inserted_at: route.inserted_at
     }
   end
 
