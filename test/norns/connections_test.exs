@@ -174,6 +174,63 @@ defmodule Norns.ConnectionsTest do
     end
   end
 
+  describe "routes made outside a definition" do
+    test "a route sends matching messages to its subagent, and a push leaves it alone", %{
+      account: account,
+      slack: slack
+    } do
+      mimir = agent(account, "mimir")
+      push!(account, mimir, [])
+
+      assert {:ok, route} =
+               Connections.create_route(slack, %{
+                 "agent_id" => mimir.id,
+                 "subagent" => "mimir-main",
+                 "match" => %{"dm" => true, "chats" => " D1, ", "bogus" => 1}
+               })
+
+      assert route.match == %{"dm" => true, "chats" => ["D1"]}
+
+      push!(account, mimir, [])
+      assert [%{route: %{id: id}}] = Connections.bindings(slack)
+      assert id == route.id
+
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "hi"}], stop_reason: "end_turn"}
+      ])
+
+      assert {:ok, %{status: "started"}} = Router.inbound(slack, dm("hello"))
+      assert {:ok, %{status: "unrouted"}} = Router.inbound(slack, dm("elsewhere", %{"chat" => "D2"}))
+
+      assert {:ok, _} = Connections.delete_route(slack, route)
+      assert Connections.bindings(slack) == []
+    end
+
+    test "a route needs an Agent that may use the connection and a live subagent", %{
+      account: account,
+      slack: slack
+    } do
+      mimir = agent(account, "mimir")
+      pls = agent(account, "pls")
+      push!(account, mimir, [])
+      push!(account, pls, [])
+
+      assert {:error, :subagent} =
+               Connections.create_route(slack, %{"agent_id" => mimir.id, "subagent" => "nope"})
+
+      assert {:error, :agent} =
+               Connections.create_route(slack, %{"agent_id" => -1, "subagent" => "mimir-main"})
+
+      {:ok, slack} = Connections.update_connection(slack, %{"agent_id" => mimir.id})
+
+      assert {:error, :agent} =
+               Connections.create_route(slack, %{"agent_id" => pls.id, "subagent" => "pls-main"})
+
+      assert {:ok, _} =
+               Connections.create_route(slack, %{"agent_id" => mimir.id, "subagent" => "mimir-main"})
+    end
+  end
+
   describe "routing" do
     test "a message no channel takes is kept as unrouted", %{slack: slack} do
       assert {:ok, %{status: "unrouted", run_id: nil}} = Router.inbound(slack, dm("hello?"))

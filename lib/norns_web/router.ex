@@ -39,6 +39,10 @@ defmodule NornsWeb.Router do
     post "/sign-out", SignOutController, :create
   end
 
+  # MCP (Streamable HTTP): POST JSON-RPC here with a bearer api key. Each
+  # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
+  forward "/mcp", NornsWeb.MCP
+
   # Personal sign-in pages (Norns.OAuth): public, the signed link is the
   # credential. No session, no dashboard auth.
   pipeline :public_html do
@@ -112,6 +116,8 @@ defmodule NornsWeb.Router do
 
     resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
       get "/messages", ConnectionController, :messages
+      post "/routes", ConnectionController, :create_route
+      delete "/routes/:id", ConnectionController, :delete_route
     end
 
     # Personal sign-ins: OAuth apps people sign their own accounts in with,
