@@ -152,13 +152,18 @@ defmodule Norns.Connections.Outbound do
     )
   end
 
-  @doc "The gateway's report on one outbound message."
-  def delivered(connection_id, message_id, ok?, detail \\ nil) do
+  @doc """
+  The gateway's report on one outbound message. `external_id` is the
+  service's id for the message it posted, which feedback on it
+  (`Norns.Connections.Feedback`) names.
+  """
+  def delivered(connection_id, message_id, ok?, detail \\ nil, external_id \\ nil) do
     case Connections.get_message(connection_id, message_id) do
       %Message{direction: "out"} = message ->
         Connections.update_message(message, %{
           status: if(ok?, do: "sent", else: "failed"),
-          detail: if(ok?, do: message.detail, else: detail || "failed")
+          detail: if(ok?, do: message.detail, else: detail || "failed"),
+          external_id: if(is_binary(external_id) and external_id != "", do: external_id, else: message.external_id)
         })
 
       _ ->

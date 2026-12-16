@@ -143,4 +143,26 @@ defmodule NornsWeb.RunLiveTest do
     {:ok, view, _html} = live(conn, "/runs/#{run.id}")
     refute has_element?(view, "#run-story")
   end
+
+  test "shows outcomes and records one from the page", %{conn: conn, run: run} do
+    {:ok, _} = Norns.Runs.Outcomes.record(run, %{"label" => "performed", "score" => 3, "text" => "120 likes", "by" => %{"kind" => "api", "key" => "goodhype"}})
+
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+    assert has_element?(view, "#run-outcomes", "performed")
+    assert has_element?(view, "#run-outcomes", "120 likes")
+    assert has_element?(view, "#run-outcomes", "API (goodhype)")
+
+    view |> element("#outcome-form") |> render_submit(%{"label" => "bad", "score" => "", "text" => "wrong tone"})
+    assert has_element?(view, "#run-outcomes", "wrong tone")
+    assert [%{payload: %{"label" => "performed"}}, %{payload: %{"label" => "bad", "by" => %{"kind" => "dashboard"}}}] = Norns.Runs.Outcomes.list(run.id)
+  end
+
+  test "an outcome recorded elsewhere appears on an open page", %{conn: conn, run: run} do
+    {:ok, view, _html} = live(conn, "/runs/#{run.id}")
+    refute has_element?(view, "#run-outcomes", "good")
+
+    {:ok, _} = Norns.Runs.Outcomes.record(run, %{"label" => "good"})
+    assert render(view) =~ "good"
+    assert has_element?(view, "#run-outcomes [id^=outcome-]", "good")
+  end
 end

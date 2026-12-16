@@ -28,6 +28,14 @@ The tools answer to `allow_inspect_runs` in the subagent policy, like
 an event; a GIN expression index covers it, plus one on a run's opening
 message (`runs.input->>'user_message'`).
 
+## Outcomes
+
+Outcomes on runs (`docs/outcomes.md`) are in the history too. Search
+matches an outcome's label and note, and every hit carries its run's newest
+outcome. `history_query` filters and groups by `outcome` (on runs, the
+newest one's label, or `any` / `none`), and orders runs `best` or `worst`
+by outcome score, so an agent can look up which past attempts worked.
+
 ## Why JSON and not SQL
 
 Raw SQL would be the more general tool, and models know it well. It would

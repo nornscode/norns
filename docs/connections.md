@@ -98,6 +98,24 @@ answers `connection_sent` with `{"connection_id", "message_id", "ok",
 "detail"}`. A message made while no gateway holds the connection stays
 `pending` and is pushed when one claims it (up to a day later).
 
+## Feedback
+
+The gateway reports the service's id for each message it posted, as
+`external_id` in `connection_sent`. When someone reacts to or edits one of
+those messages, it sends `connection_feedback`:
+
+```json
+{"connection_id": 3,
+ "feedback": {"message": "1700000000.000200", "kind": "reaction",
+              "reaction": "-1", "sender": {"id": "U0456", "name": "Anson"}}}
+```
+
+Core records it as an outcome (`docs/outcomes.md`) on the run that sent the
+message: approving reactions as `positive` (score 1), disapproving ones as
+`negative` (score -1), any other reaction as `reaction`, and an edit
+(`"kind": "edit"`, `"text"`) as `edited`. A redelivery is not recorded
+twice. Removing a reaction is not reported.
+
 ## Gateways
 
 A worker joins `worker:lobby` with `"connectors": ["slack"]` (or maps with

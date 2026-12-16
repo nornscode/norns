@@ -18,6 +18,7 @@ defmodule NornsWeb.RunController do
           limit: limit,
           status: status,
           subagent_id: subagent_id,
+          outcome: parse_outcome(params["outcome"]),
           agents: scope
         )
       json(conn, %{data: Enum.map(runs, &NornsWeb.JSON.run/1)})
@@ -29,6 +30,15 @@ defmodule NornsWeb.RunController do
   defp parse_status(nil), do: {:ok, nil}
   defp parse_status(status) when status in @statuses, do: {:ok, status}
   defp parse_status(_), do: {:error, "status must be one of: #{Enum.join(@statuses, ", ")}"}
+
+  # `?outcome=good` (the run's newest outcome is labelled good), `?outcome=any`
+  # (it has one), `?outcome=none` (it has none).
+  defp parse_outcome(nil), do: nil
+  defp parse_outcome(""), do: nil
+  defp parse_outcome("any"), do: :any
+  defp parse_outcome("none"), do: :none
+  defp parse_outcome(label) when is_binary(label), do: label
+  defp parse_outcome(_), do: nil
 
   defp parse_subagent_id(nil), do: {:ok, nil}
 
@@ -147,6 +157,36 @@ defmodule NornsWeb.RunController do
 
         {:error, reason} ->
           conn |> put_status(500) |> json(%{error: inspect(reason)})
+      end
+    end
+  end
+
+  @doc "A run's outcomes, oldest first."
+  def outcomes(conn, %{"id" => id}) do
+    with {:ok, run} <- fetch_run(conn, id) do
+      json(conn, %{data: Enum.map(Norns.Runs.Outcomes.list(run.id), &NornsWeb.JSON.outcome/1)})
+    end
+  end
+
+  @doc """
+  Record how a run turned out: `label` (required), `score` (a number,
+  higher is better), `text`, and `key` (an outcome with a key the run
+  already has is not recorded twice). Any time after the run, from a
+  person, a worker, or another agent's tool.
+  """
+  def record_outcome(conn, %{"id" => id} = params) do
+    with {:ok, run} <- fetch_run(conn, id) do
+      attrs =
+        params
+        |> Map.take(["label", "score", "text", "key"])
+        |> Map.put("by", %{"kind" => "api", "key" => conn.assigns[:api_key_name]})
+
+      case Norns.Runs.Outcomes.record(run, attrs) do
+        {:ok, event} ->
+          conn |> put_status(201) |> json(%{data: NornsWeb.JSON.outcome(event)})
+
+        {:error, message} ->
+          conn |> put_status(422) |> json(%{error: message})
       end
     end
   end
