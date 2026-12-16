@@ -62,6 +62,19 @@ most rules wins, then the lower Agent id, then the channel name.
 gives one), `chat`, or `sender`. A push naming a connection that doesn't
 exist, or one kept to another Agent, is refused.
 
+### Routes on the dashboard
+
+A connection's page can add the same thing without a code push: "Send
+messages to" picks a live subagent of an Agent that may use the connection,
+plus which messages (mentions and DMs, DMs only, everything but DMs, every
+message) and optional chats and senders. These are rows in
+`connection_routes`, outside any definition, so a push neither needs nor
+removes them; removing the subagent (archive) makes the route match
+nothing. The API is `POST /api/v2/connections/:id/routes` (`agent`,
+`subagent`, `match`, `conversation`) and `DELETE
+/api/v2/connections/:id/routes/:route_id`. Routes and definition channels
+compete on equal terms in the ordering above.
+
 ## Inbound
 
 The gateway sends `connection_inbound` with one message:

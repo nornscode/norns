@@ -90,6 +90,8 @@ defmodule NornsWeb.Router do
 
     resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
       get "/messages", ConnectionController, :messages
+      post "/routes", ConnectionController, :create_route
+      delete "/routes/:id", ConnectionController, :delete_route
     end
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do
