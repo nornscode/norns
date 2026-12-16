@@ -602,12 +602,21 @@ defmodule Norns.Subagents.Process do
     if has_async do
       worker_pending =
         Enum.map(all_async_blocks, fn tc ->
+          credentials =
+            Norns.Credentials.stand_ins(
+              state.account_id,
+              subagent_agent(state),
+              state.subagent_def.tool_policy.credentials,
+              %{run_id: state.run.id, task_id: tc["id"], caller: state.run.caller}
+            )
+
           {:ok, task_id} =
             WorkerRegistry.dispatch_task(state.account_id, tc["name"], tc["arguments"],
               from_pid: self(),
               subagent_id: state.subagent_id,
               run_id: state.run.id,
               caller: state.run.caller,
+              credentials: credentials,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)

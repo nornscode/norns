@@ -34,6 +34,7 @@ lib/norns/
   gards/            — Gard + GardPort schemas; Gards context (worker affinity)
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
   connections/      — Connection + Message schemas, Vault, Router (inbound), Outbound (replies), Gateways, Catalog
+  credentials/      — Credential schema; Credentials context (secrets kept in core, stand-ins for tool tasks)
   triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
   schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
   workers/          — WorkerRegistry, TaskQueue, ResumeSubagents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
@@ -44,7 +45,7 @@ lib/norns_web/
   router.ex         — API routes (authed + public hook ingest) + LiveView routes
   plugs/            — Auth (API bearer token), SessionAuth (browser cookies)
   cache_body_reader.ex — caches raw request body for hook signature verification
-  controllers/      — Subagent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker
+  controllers/      — Subagent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Credential, Gateway (swaps stand-ins for secrets)
   channels/         — SubagentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
   live/             — SubagentsLive, SubagentLive, RunLive, ToolsLive, GardsLive, AgentsLive, CostsLive
   components/       — Layouts (root + app)
@@ -103,4 +104,4 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 
 ## Design docs
 
-`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server.
+`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/credentials.md` is credentials and the gateway.
