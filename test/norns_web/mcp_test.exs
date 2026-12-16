@@ -185,4 +185,98 @@ defmodule NornsWeb.MCPTest do
       assert %{"error" => %{"code" => -32_602}} = rpc(conn, "tools/call", %{name: "drop_tables"})
     end
   end
+
+  describe "building and wiring" do
+    defp ok!(result) do
+      assert %{"isError" => false, "structuredContent" => content} = result
+      content
+    end
+
+    test "Claude builds a Slack support bot end to end", %{conn: conn} do
+      %{"data" => %{"slug" => "support"}} = ok!(call_tool(conn, "create_agent", %{name: "Support"}))
+
+      %{"data" => %{"subagents" => [_]}} =
+        ok!(
+          call_tool(conn, "push_agent_definition", %{
+            agent: "support",
+            subagents: [%{name: "support-agent", system_prompt: "You answer support questions."}]
+          })
+        )
+
+      created =
+        ok!(call_tool(conn, "create_connection", %{name: "acme-slack", connector: "slack", agent: "support", secrets: %{bot_token: "xoxb-leak"}}))
+
+      %{"data" => %{"id" => connection_id, "secrets_set" => []}} = created
+      assert created["set_secrets_at"] =~ "/connections/#{connection_id}"
+      refute inspect(created) =~ "xoxb"
+
+      %{"data" => %{"id" => route_id}} =
+        ok!(
+          call_tool(conn, "create_route", %{
+            connection_id: connection_id,
+            agent: "support",
+            subagent: "support-agent",
+            match: %{mention: true}
+          })
+        )
+
+      %{"data" => %{"bindings" => [_ | _]}} = ok!(call_tool(conn, "get_connection", %{connection_id: connection_id}))
+
+      [%{"id" => subagent_id}] =
+        ok!(call_tool(conn, "list_subagents", %{agent: "support"}))["data"]
+
+      %{"data" => %{"id" => trigger_id}} =
+        ok!(
+          call_tool(conn, "create_trigger", %{
+            subagent_id: subagent_id,
+            name: "morning",
+            cron: "30 7 * * 1-5",
+            timezone: "America/Toronto",
+            message: "Summarize open tickets."
+          })
+        )
+
+      %{"data" => %{"enabled" => false}} = ok!(call_tool(conn, "update_trigger", %{trigger_id: trigger_id, enabled: false}))
+      ok!(call_tool(conn, "delete_trigger", %{trigger_id: trigger_id}))
+
+      %{"data" => %{"url" => url}} = ok!(call_tool(conn, "create_hook", %{subagent_id: subagent_id, name: "tickets", message_path: "text"}))
+      assert url =~ ~r{^https?://.+/api/v2/hooks/}
+
+      %{"data" => %{"token" => "nrn_" <> _, "scope" => %{"agents" => _}}} =
+        ok!(call_tool(conn, "create_api_key", %{name: "support-worker", agents: ["support"]}))
+
+      ok!(call_tool(conn, "revoke_api_key", %{name: "support-worker"}))
+      ok!(call_tool(conn, "delete_route", %{connection_id: connection_id, route_id: route_id}))
+      ok!(call_tool(conn, "delete_connection", %{connection_id: connection_id}))
+    end
+
+    test "grants between two Agents", %{conn: conn} do
+      ok!(call_tool(conn, "create_agent", %{name: "Family"}))
+      assert %{"data" => %{"incoming" => [], "outgoing" => []}} = ok!(call_tool(conn, "list_grants", %{agent: "family"}))
+    end
+
+    test "account-wide tools refuse a key over some Agents", %{account: account} do
+      {:ok, agent} = Agents.create_agent(account.id, %{name: "GoodHype"})
+
+      {:ok, key} =
+        Accounts.create_api_key(account.id, %{name: "gh", scope: %{"kind" => "api", "agents" => [agent.id]}})
+
+      conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{key.token}")
+        |> put_req_header("content-type", "application/json")
+
+      for {tool, args} <- [{"create_agent", %{name: "Sneaky"}}, {"create_api_key", %{name: "wider", agents: ["default"]}}, {"list_workers", %{}}] do
+        assert %{"isError" => true, "content" => [%{"text" => text}]} = call_tool(conn, tool, args)
+        assert text =~ "every Agent"
+      end
+
+      refute Agents.resolve(account.id, "sneaky")
+    end
+
+    test "list_credentials points at the dashboard for new ones", %{conn: conn} do
+      assert %{"data" => [], "add_credentials_at" => url} = ok!(call_tool(conn, "list_credentials"))
+      assert url =~ "/credentials"
+    end
+  end
 end

@@ -664,6 +664,7 @@ that.
 - Reverses "Not building: a Norns MCP server" (`plan-agent-builder.md`). Claude in claude.ai and Claude Code should be able to operate Norns directly; nornsctl doesn't reach a GUI client.
 - `/mcp` in core: Streamable HTTP, JSON responses, stateless (no `Mcp-Session-Id`, no GET stream). Protocol versions 2025-11-25, 2025-06-18, 2025-03-26 (batches accepted).
 - A thin adapter over REST: each tool names an `/api/v2` controller action and runs it in-process with the caller's account and agent scope. A tool can do no more than the same key can through REST, and new REST behaviour reaches MCP for free.
+- 2026-12-16 later: MCP also builds and wires Agents (create_agent, connections, routes, grants, triggers, hooks, api keys), so Claude can set one up in one conversation. Secrets stay out of MCP: connection tokens and credentials are pasted on the dashboard page a result links to. Writing and hosting new tool code is not part of this.
 - Read-mostly: reads, plus send_message, reply_to_run, record_outcome, retry/fork, fire_trigger, pause/resume. Tools that stop or remove things (cancel_run, archive_subagent, pause_agent, push_agent_definition) carry `destructiveHint`. No key, gard, worker or Agent create/delete tools.
 - Auth: bearer api key (worker keys refused). OAuth for clients that need it (claude.ai) plugs in via `config :norns, NornsWeb.MCP, authenticate:, resource_metadata_url:`, so the cloud can verify its own tokens without core knowing about WorkOS.
 
