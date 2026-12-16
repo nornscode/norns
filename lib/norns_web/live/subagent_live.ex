@@ -32,6 +32,7 @@ defmodule NornsWeb.SubagentLive do
              agent_slug: agent_slug(account.id, subagent.agent_id),
              page_title: subagent.name,
              runs: runs,
+             schedules: load_schedules(account.id, subagent.id),
              state: state,
              events: [],
              message: "",
@@ -243,6 +244,54 @@ defmodule NornsWeb.SubagentLive do
       </div>
     <% end %>
 
+    <%!-- Schedules: triggers people set up, and follow-ups the subagent set itself --%>
+    <%= if @schedules != [] do %>
+      <div id="schedules" class="mb-6">
+        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Schedules</h2>
+        <div class="space-y-1">
+          <%= for {t, next} <- @schedules do %>
+            <div id={"schedule-#{t.id}"} class={["text-sm bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2", !t.enabled && "opacity-60"]}>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="font-medium text-gray-800 dark:text-gray-200 [overflow-wrap:anywhere]"><%= t.name %></span>
+                <%= if t.self_scheduled do %>
+                  <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">set by agent</span>
+                <% else %>
+                  <span class="text-xs text-gray-500 border border-gray-200 dark:border-gray-800 rounded px-1.5">trigger</span>
+                <% end %>
+                <span class="text-xs text-gray-500 font-mono"><%= schedule_when(t) %></span>
+                <span class="ml-auto flex items-center gap-3 text-xs text-gray-500">
+                  <%= cond do %>
+                    <% next -> %>
+                      <span>next <.local_time id={"schedule-next-#{t.id}"} at={next} /></span>
+                    <% t.kind == "once" and t.last_fired_at -> %>
+                      <span>fired <.local_time id={"schedule-fired-#{t.id}"} at={t.last_fired_at} /></span>
+                    <% !t.enabled -> %>
+                      <span>off</span>
+                    <% true -> %>
+                  <% end %>
+                  <%= if t.self_scheduled and t.enabled do %>
+                    <button phx-click="cancel_schedule" phx-value-id={t.id}
+                      data-confirm={"Cancel #{t.name}? The agent will not be woken for it."}
+                      class="text-red-600 hover:text-red-700">cancel</button>
+                  <% end %>
+                </span>
+              </div>
+              <div class="text-xs text-gray-600 dark:text-gray-400 mt-1 [overflow-wrap:anywhere]"><%= String.slice(t.message, 0, 200) %></div>
+              <%= if t.self_scheduled do %>
+                <div class="text-[11px] text-gray-500 mt-1">
+                  <%= if t.created_by_run_id do %>
+                    set in <.link navigate={"/subagents/#{t.subagent_id}/runs/#{t.created_by_run_id}"} class="text-blue-600 dark:text-blue-400 hover:underline">run #<%= t.created_by_run_id %></.link>
+                  <% end %>
+                  <%= if t.conversation_key do %> · conversation <span class="font-mono"><%= t.conversation_key %></span><% end %>
+                  <%= if t.reply_to && t.reply_to["connection"] do %> · replies via <%= t.reply_to["connection"] %><% end %>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
     <%!-- Runs --%>
     <div class="flex items-center justify-between mb-2">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Runs</h2>
@@ -369,6 +418,12 @@ defmodule NornsWeb.SubagentLive do
 
   def handle_event("send_message", _params, socket), do: {:noreply, socket}
 
+  def handle_event("cancel_schedule", %{"id" => id}, socket) do
+    %{account: account, subagent: subagent} = socket.assigns
+    _ = Norns.Schedules.cancel(account.id, subagent.id, id)
+    {:noreply, assign(socket, schedules: load_schedules(account.id, subagent.id))}
+  end
+
   @impl true
   def handle_info({:agent_started, %{run_id: run_id}}, socket) do
     events = [%{type: "agent_started", detail: "run ##{run_id}"} | socket.assigns.events]
@@ -399,7 +454,8 @@ defmodule NornsWeb.SubagentLive do
     events = [%{type: "completed", detail: preview} | socket.assigns.events]
     runs = Runs.list_runs(socket.assigns.subagent.id)
     state = get_process_state(socket.assigns.account.id, socket.assigns.subagent.id)
-    {:noreply, assign(socket, events: events, runs: runs, state: state)}
+    schedules = load_schedules(socket.assigns.account.id, socket.assigns.subagent.id)
+    {:noreply, assign(socket, events: events, runs: runs, state: state, schedules: schedules)}
   end
 
 
@@ -410,6 +466,20 @@ defmodule NornsWeb.SubagentLive do
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  # Every trigger of the subagent with when it next fires: what is live first,
+  # then what is spent (fired one-time follow-ups, switched-off triggers).
+  defp load_schedules(account_id, subagent_id) do
+    account_id
+    |> Norns.Triggers.list_triggers(subagent_id)
+    |> Enum.map(&{&1, Norns.Schedules.next_fire(&1)})
+    |> Enum.sort_by(fn {t, next} -> {!t.enabled, next == nil, next && DateTime.to_unix(next), -t.id} end)
+  end
+
+  defp schedule_when(%{kind: "once", fire_at: at}) when not is_nil(at), do: "once"
+  defp schedule_when(%{kind: "event", event: event}), do: "on #{event}"
+  defp schedule_when(%{cron: cron, timezone: "Etc/UTC"}), do: cron
+  defp schedule_when(%{cron: cron, timezone: tz}), do: "#{cron} #{tz}"
 
   defp assign_graph(socket) do
     subagent = socket.assigns.subagent

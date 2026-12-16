@@ -8,6 +8,10 @@ defmodule Norns.Triggers do
   `last_fired_at` update so it fires at most once per matching minute, then
   a run starts on the mapped subagent with `trigger_type: "schedule"`.
 
+  A one-time trigger (kind `"once"`) fires at the first scheduler minute at
+  or after its `fire_at`, then is disabled. A busy conversation does not
+  lose it: it is tried again each minute, for up to a day.
+
   Events come from outside: `POST /api/v2/events` calls `fire_event/3`, and
   every enabled event trigger in the account subscribed to that name (and
   whose filter the payload matches) starts a run with
@@ -67,6 +71,12 @@ defmodule Norns.Triggers do
   scheduler cannot double-fire. Returns `{fired, skipped}` counts.
   """
   def fire_due(minute) do
+    {fired, skipped} = fire_due_schedules(minute)
+    {once_fired, once_skipped} = fire_due_once(minute)
+    {fired + once_fired, skipped + once_skipped}
+  end
+
+  defp fire_due_schedules(minute) do
     triggers = Repo.all(from t in Trigger, where: t.enabled == true and t.kind == "schedule")
     local = Zones.local_times(Enum.map(triggers, & &1.timezone), minute)
 
@@ -84,6 +94,57 @@ defmodule Norns.Triggers do
           {fired, skipped + 1}
       end
     end)
+  end
+
+  @once_retry_window_s 24 * 60 * 60
+
+  # One-time triggers due by `minute`. Claimed by setting `last_fired_at`
+  # from nil, so only one scheduler fires each. A firing that fails (most
+  # often a busy conversation) gives the claim back for the next minute,
+  # until the retry window closes; a firing that succeeds disables it.
+  defp fire_due_once(minute) do
+    due =
+      Repo.all(
+        from t in Trigger,
+          where: t.enabled == true and t.kind == "once" and t.fire_at <= ^minute and is_nil(t.last_fired_at),
+          order_by: t.fire_at
+      )
+
+    Enum.reduce(due, {0, 0}, fn trigger, {fired, skipped} ->
+      with :claimed <- claim_once(trigger, minute),
+           {:ok, _run_id} <- fire(trigger) do
+        Repo.update_all(from(t in Trigger, where: t.id == ^trigger.id), set: [enabled: false, updated_at: DateTime.utc_now()])
+        {fired + 1, skipped}
+      else
+        :already_fired ->
+          {fired, skipped}
+
+        {:error, reason} ->
+          release_once(trigger, minute, reason)
+          {fired, skipped + 1}
+      end
+    end)
+  end
+
+  defp claim_once(trigger, minute) do
+    query = from t in Trigger, where: t.id == ^trigger.id and t.enabled == true and is_nil(t.last_fired_at)
+
+    case Repo.update_all(query, set: [last_fired_at: minute, updated_at: DateTime.utc_now()]) do
+      {1, _} -> :claimed
+      {0, _} -> :already_fired
+    end
+  end
+
+  defp release_once(trigger, minute, reason) do
+    now = DateTime.utc_now()
+    query = from(t in Trigger, where: t.id == ^trigger.id)
+
+    if DateTime.diff(minute, trigger.fire_at) >= @once_retry_window_s do
+      Logger.warning("One-time trigger #{trigger.id} (#{trigger.name}) gave up after a day: #{inspect(reason)}")
+      Repo.update_all(query, set: [enabled: false, updated_at: now])
+    else
+      Repo.update_all(query, set: [last_fired_at: nil, updated_at: now])
+    end
   end
 
   @doc """
@@ -159,7 +220,7 @@ defmodule Norns.Triggers do
 
   defp start_run(trigger, message) do
     type = if trigger.kind == "event", do: "event", else: "schedule"
-    opts = [trigger_type: type, origin: %{"kind" => type, "trigger_id" => trigger.id}]
+    opts = [trigger_type: type, origin: origin(trigger, type)]
 
     opts =
       if trigger.conversation_key,
@@ -167,6 +228,26 @@ defmodule Norns.Triggers do
         else: opts
 
     Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
+  end
+
+  # What the run records as having started it. A subagent's own follow-up
+  # also names the run that scheduled it; a one-time one is that run's
+  # request carrying on, so it is its cause (`run_id`, see `Norns.Runs.Story`),
+  # where a recurring one is a standing job and is not. The connection
+  # address it was made from goes along, so the reply goes back there
+  # (`Norns.Connections.Outbound`).
+  defp origin(trigger, type) do
+    base = %{"kind" => type, "trigger_id" => trigger.id}
+
+    if trigger.self_scheduled do
+      base
+      |> Map.put("self_scheduled", true)
+      |> Map.merge(trigger.reply_to || %{})
+      |> then(fn o -> if trigger.created_by_run_id, do: Map.put(o, "scheduled_by_run_id", trigger.created_by_run_id), else: o end)
+      |> then(fn o -> if trigger.kind == "once" and trigger.created_by_run_id, do: Map.put(o, "run_id", trigger.created_by_run_id), else: o end)
+    else
+      base
+    end
   end
 
   defp filter_matches?(filter, payload) when is_map(filter) do

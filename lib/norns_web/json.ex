@@ -172,6 +172,9 @@ defmodule NornsWeb.JSON do
       conversation_key: trigger.conversation_key,
       enabled: trigger.enabled,
       last_fired_at: trigger.last_fired_at,
+      fire_at: trigger.fire_at,
+      self_scheduled: trigger.self_scheduled,
+      created_by_run_id: trigger.created_by_run_id,
       inserted_at: trigger.inserted_at,
       updated_at: trigger.updated_at
     }

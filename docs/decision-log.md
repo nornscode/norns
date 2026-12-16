@@ -585,6 +585,14 @@ that.
 
 ---
 
+### Subagents schedule their own follow-ups (decided 2026-12-16)
+- `schedule`, `list_schedules` and `cancel_schedule` are built-ins. A schedule is a row in `triggers` with `self_scheduled` set: one-time (`at` / `in_minutes`, new kind `"once"`, fired at its time then disabled) or recurring (`cron` in a time zone). No second scheduler; the minutely `TriggerScheduler` fires both.
+- Bound to the conversation of the run that made it, and that run's connection address is copied to `reply_to`, so the follow-up answers in the same Slack thread. `Outbound` now also replies for `schedule` origins that carry a connection.
+- The trigger keeps `created_by_run_id`; the run it starts has `scheduled_by_run_id` in its origin, and a one-time follow-up also has the creator as its cause (`origin_run_id`), so it shows in that request's story. A recurring schedule is a standing job and does not.
+- Recovery: unique on `(created_by_run_id, tool_call_id)`, so a replayed call finds the schedule it already made.
+- A one-time follow-up whose conversation is busy is retried each minute for a day rather than skipped, unlike a cron firing.
+- Limits per Agent (`config :norns, Norns.Schedules`): 20 active, 15 minutes between cron firings (checked over the next month of firings), 400 days ahead. Triggers made through the API don't count against them.
+
 ## Open
 
 ### Multi-node

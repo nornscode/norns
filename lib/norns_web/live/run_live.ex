@@ -109,7 +109,9 @@ defmodule NornsWeb.RunLive do
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="text-xs text-gray-500">Trigger</div>
         <div class="text-sm">
-          <%= @run.trigger_type %><%= if @run.gard_id do %>
+          <%= @run.trigger_type %><%= if by = (@run.origin || %{})["scheduled_by_run_id"] do %>
+            <.link id="scheduled-by" navigate={"/runs/#{by}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline ml-2">set by run #<%= by %></.link>
+          <% end %><%= if @run.gard_id do %>
             <span class="text-xs text-gray-500 ml-2">gard #<%= @run.gard_id %></span>
           <% end %>
         </div>
@@ -410,7 +412,7 @@ defmodule NornsWeb.RunLive do
       "launch" -> "launched"
       "run" -> "started by a tool"
       "api" -> if origin["source"], do: "via #{origin["source"]}", else: "API"
-      "schedule" -> "schedule"
+      "schedule" -> if origin["self_scheduled"], do: "follow-up", else: "schedule"
       "event" -> "event"
       "webhook" -> "webhook"
       "retry" -> "retry"
