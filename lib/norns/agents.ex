@@ -69,6 +69,7 @@ defmodule Norns.Agents do
     %Agent{}
     |> Agent.changeset(attrs)
     |> Repo.insert()
+    |> tap(&workers_changed/1)
   end
 
   @doc "The account's `default` agent, created on first use."
@@ -92,7 +93,7 @@ defmodule Norns.Agents do
   name. The default agent keeps its slug.
   """
   def update_agent(account_id, ref, attrs) do
-    attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.take(["name", "slug"])
+    attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.take(["name", "slug", "workers"])
 
     case resolve(account_id, ref) do
       nil ->
@@ -102,7 +103,7 @@ defmodule Norns.Agents do
         if agent.slug == @default_slug and Map.get(attrs, "slug", @default_slug) != @default_slug do
           {:error, :default_agent}
         else
-          agent |> Agent.changeset(attrs) |> Repo.update()
+          agent |> Agent.changeset(attrs) |> Repo.update() |> tap(&workers_changed/1)
         end
     end
   end
@@ -167,6 +168,7 @@ defmodule Norns.Agents do
       |> Repo.update_all(set: [archived_at: DateTime.utc_now()])
 
       Enum.each(subagent_ids, &Norns.Subagents.archive(account_id, &1, force: true))
+      workers_changed({:ok, agent})
 
       :ok
     end
@@ -183,7 +185,7 @@ defmodule Norns.Agents do
   def unarchive_agent(%Agent{archived_at: nil} = agent), do: {:ok, agent}
 
   def unarchive_agent(%Agent{} = agent) do
-    agent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update()
+    agent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update() |> tap(&workers_changed/1)
   end
 
   @doc """
@@ -212,6 +214,31 @@ defmodule Norns.Agents do
         {:ok, %{agent: agent, restored: Enum.map(restored, & &1.name), skipped: Enum.map(skipped, & &1.name)}}
     end
   end
+
+  @doc """
+  The ids of the account's live Agents that shared workers may serve
+  (`workers: "shared"`), within `scope`.
+  """
+  def shared_ids(account_id, scope \\ :all) do
+    from(a in Agent,
+      where: a.account_id == ^account_id and a.workers == "shared" and is_nil(a.archived_at),
+      order_by: [asc: a.id],
+      select: a.id
+    )
+    |> scope_query_ids(scope)
+    |> Repo.all()
+  end
+
+  defp scope_query_ids(query, :all), do: query
+  defp scope_query_ids(query, ids) when is_list(ids), do: where(query, [a], a.id in ^ids)
+
+  # Shared workers hold the list of Agents they serve; tell the registry
+  # when that list may have changed (an Agent created, switched, archived
+  # or restored).
+  defp workers_changed({:ok, %Agent{account_id: account_id}}),
+    do: Norns.Workers.WorkerRegistry.refresh_shared(account_id)
+
+  defp workers_changed(_), do: :ok
 
   @doc "The account's archived agents, latest first."
   def list_archived_agents(account_id) do

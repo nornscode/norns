@@ -32,6 +32,13 @@ defmodule NornsWeb.MCP.Tools do
   @run_id %{type: "integer", description: "The run's id."}
   @subagent_id %{type: "integer", description: "The subagent's id."}
 
+  @workers %{
+    type: "string",
+    enum: ["own", "shared"],
+    description:
+      "Who serves its runs. shared: the account's shared workers (an Agent built here, with no worker of its own; the default on create here). own: only workers whose key or join names it."
+  }
+
   @read %{readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false}
 
   defp write(opts) do
@@ -422,13 +429,37 @@ defmodule NornsWeb.MCP.Tools do
           schema(
             %{
               name: %{type: "string", description: "Display name, e.g. Support Bot."},
-              slug: %{type: "string", description: "URL name; derived from the name if left out."}
+              slug: %{type: "string", description: "URL name; derived from the name if left out."},
+              workers: @workers
             },
             ["name"]
           ),
         annotations: write([]),
         method: :post,
         route: {AgentController, :create, []},
+        # Built here, it has no worker of its own: the account's shared
+        # workers serve it unless the caller says otherwise.
+        defaults: %{"workers" => "shared"},
+        admin: true
+      },
+      %{
+        name: "update_agent",
+        title: "Update Agent",
+        description:
+          "Rename an Agent, or set who serves its runs (workers: own or shared). Needs a key over every Agent.",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              name: %{type: "string", description: "New display name."},
+              slug: %{type: "string", description: "New URL name."},
+              workers: @workers
+            },
+            ["agent"]
+          ),
+        annotations: write([]),
+        method: :patch,
+        route: {AgentController, :update, ["agent"]},
         admin: true
       },
       %{
