@@ -7,7 +7,7 @@ defmodule NornsWeb.WorkerChannel do
   alias Norns.Accounts.ApiKey
   alias Norns.Workers.{ServerlessWorker, ServerlessWorkers, WorkerRegistry}
   alias Norns.Connections
-  alias Norns.Connections.{Connection, Gateways, Outbound, Router}
+  alias Norns.Connections.{Connection, Feedback, Gateways, Outbound, Router}
 
   @impl true
   def join("worker:lobby", params, socket) do
@@ -84,13 +84,28 @@ defmodule NornsWeb.WorkerChannel do
     end
   end
 
-  # Whether an outbound message went.
+  # Whether an outbound message went, and the service's id for it
+  # (`external_id`), which later feedback on it names.
   def handle_in("connection_sent", %{"connection_id" => id, "message_id" => message_id} = params, socket) do
     if Gateways.owns?(id) do
-      Outbound.delivered(id, message_id, Map.get(params, "ok", true) == true, params["detail"])
+      Outbound.delivered(id, message_id, Map.get(params, "ok", true) == true, params["detail"], params["external_id"])
       {:reply, :ok, socket}
     else
       {:reply, {:error, %{reason: "not_held"}}, socket}
+    end
+  end
+
+  # A reaction to, or edit of, one of the agent's messages: recorded as an
+  # outcome on the run that sent it (`Norns.Connections.Feedback`).
+  def handle_in("connection_feedback", %{"connection_id" => id, "feedback" => %{} = feedback}, socket) do
+    with true <- Gateways.owns?(id),
+         %Connection{} = connection <- Connections.get_connection(socket.assigns.account_id, id),
+         {:ok, event} <- Feedback.record(connection, feedback) do
+      {:reply, {:ok, %{run_id: event.run_id, label: event.payload["label"]}}, socket}
+    else
+      false -> {:reply, {:error, %{reason: "not_held"}}, socket}
+      nil -> {:reply, {:error, %{reason: "not_found"}}, socket}
+      {:error, reason} -> {:reply, {:error, %{reason: to_string(reason)}}, socket}
     end
   end
 

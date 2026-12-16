@@ -10,6 +10,9 @@ defmodule Norns.Runs do
   alias Norns.Runtime.EventValidator
   alias Norns.Runs.{Run, RunEvent}
 
+  # The advisory lock namespace for appending to one run's log.
+  @append_lock_class 7_301
+
   def get_run(id), do: Repo.get(Run, id) |> Repo.preload(:conversation)
   def get_run!(id), do: Repo.get!(Run, id) |> Repo.preload(:conversation)
 
@@ -94,19 +97,21 @@ defmodule Norns.Runs do
   @doc """
   The account's runs, newest first.
 
-  Options: `:limit` (default 50), `:status`, `:subagent_id` and `:agents` (a
-  agent scope, default `:all`), which narrow the query itself, and
-  `:preload`. A client looking for the runs parked on `ask_human`
+  Options: `:limit` (default 50), `:status`, `:subagent_id`, `:outcome` (a
+  label, `:any` or `:none`; see `Norns.Runs.Outcomes.filter/2`) and
+  `:agents` (an agent scope, default `:all`), which narrow the query
+  itself, and `:preload`. A client looking for the runs parked on `ask_human`
   asks for `status: "waiting"` rather than scanning the newest N by count.
   """
   def list_runs_for_account(account_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
 
-    Run
+    from(r in Run, as: :run)
     |> where([r], r.account_id == ^account_id)
     |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
     |> maybe_filter(:status, Keyword.get(opts, :status))
     |> maybe_filter(:subagent_id, Keyword.get(opts, :subagent_id))
+    |> Norns.Runs.Outcomes.filter(Keyword.get(opts, :outcome))
     |> order_by([r], desc: r.inserted_at)
     |> limit(^limit)
     |> preload(^Keyword.get(opts, :preload, []))
@@ -131,6 +136,10 @@ defmodule Norns.Runs do
   def append_event(%Run{} = run, attrs) do
     with {:ok, normalized} <- normalize_event(attrs) do
       Repo.transaction(fn ->
+        # Appends to one run are serialized: the subagent process is not the
+        # only writer (outcomes arrive through the API at any time), and two
+        # writers reading the same max(sequence) would collide.
+        Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@append_lock_class, run.id])
         sequence = next_sequence(run.id)
 
         params =
@@ -283,9 +292,10 @@ defmodule Norns.Runs do
     |> Repo.one()
   end
 
+  # Outcomes are recorded after the run, about it; they are not where it stopped.
   def last_event(run_id) do
     RunEvent
-    |> where([e], e.run_id == ^run_id)
+    |> where([e], e.run_id == ^run_id and e.event_type != "outcome")
     |> order_by([e], desc: e.sequence)
     |> limit(1)
     |> Repo.one()

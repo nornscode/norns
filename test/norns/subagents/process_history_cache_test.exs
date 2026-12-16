@@ -32,7 +32,15 @@ defmodule Norns.Subagents.ProcessHistoryCacheTest do
         observer: self()
       )
 
-    on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
+    # The worker can go down on its own while the test exits (its run's
+    # database owner is gone), so a stop that finds it exiting is fine.
+    on_exit(fn ->
+      try do
+        if Process.alive?(worker), do: GenServer.stop(worker)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
 
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
     %{account: account, subagent: subagent, worker: worker}

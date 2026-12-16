@@ -645,4 +645,32 @@ defmodule NornsWeb.RunControllerTest do
       assert error =~ "beyond"
     end
   end
+
+  describe "outcomes" do
+    test "POST records an outcome, GET lists it, and the run carries it", %{conn: conn, account: account, subagent: subagent} do
+      {:ok, run} =
+        Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"})
+
+      conn1 = post(conn, "/api/v2/runs/#{run.id}/outcomes", %{"label" => "performed", "score" => 4.5, "text" => "lots of replies"})
+      assert %{"data" => %{"label" => "performed", "score" => 4.5, "text" => "lots of replies", "by" => %{"kind" => "api"}}} = json_response(conn1, 201)
+
+      assert %{"data" => [%{"label" => "performed"}]} = json_response(get(conn, "/api/v2/runs/#{run.id}/outcomes"), 200)
+      assert %{"data" => %{"outcomes" => [%{"label" => "performed"}]}} = json_response(get(conn, "/api/v2/runs/#{run.id}"), 200)
+
+      assert %{"error" => "label is required"} = json_response(post(conn, "/api/v2/runs/#{run.id}/outcomes", %{}), 422)
+      assert json_response(post(conn, "/api/v2/runs/999999/outcomes", %{"label" => "x"}), 404)
+    end
+
+    test "GET /runs filters by outcome", %{conn: conn, account: account, subagent: subagent} do
+      create = fn -> elem(Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"}), 1) end
+      good = create.()
+      plain = create.()
+      {:ok, _} = Norns.Runs.Outcomes.record(good, %{"label" => "good"})
+
+      ids = fn q -> json_response(get(conn, "/api/v2/runs?" <> q), 200)["data"] |> Enum.map(& &1["id"]) end
+      assert ids.("outcome=good") == [good.id]
+      assert ids.("outcome=none") == [plain.id]
+      assert ids.("outcome=any") == [good.id]
+    end
+  end
 end

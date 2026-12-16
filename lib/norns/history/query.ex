@@ -28,26 +28,32 @@ defmodule Norns.History.Query do
   @text_chars 1_000
 
   @group_fields %{
-    "events" => ~w(event_type tool is_error agent run_id conversation day),
-    "runs" => ~w(status trigger agent conversation day)
+    "events" => ~w(event_type tool is_error outcome agent run_id conversation day),
+    "runs" => ~w(status trigger outcome agent conversation day)
   }
 
   @where_keys %{
-    "events" => ~w(agent_name conversation run_id since until text event_type tool is_error from_sequence to_sequence),
-    "runs" => ~w(agent_name conversation run_id since until text status trigger)
+    "events" => ~w(agent_name conversation run_id since until text event_type tool is_error outcome from_sequence to_sequence),
+    "runs" => ~w(agent_name conversation run_id since until text status trigger outcome)
   }
+
+  # A run's newest outcome (`Norns.Runs.Outcomes`): its label and score.
+  @latest_label "(SELECT o.payload ->> 'label' FROM run_events o WHERE o.run_id = ? AND o.event_type = 'outcome' ORDER BY o.sequence DESC LIMIT 1)"
+  @latest_score "(SELECT (o.payload ->> 'score')::float FROM run_events o WHERE o.run_id = ? AND o.event_type = 'outcome' AND jsonb_typeof(o.payload -> 'score') = 'number' ORDER BY o.sequence DESC LIMIT 1)"
 
   @doc "What `history_describe` tells the model about this tool."
   def describe do
     %{
       "tool" => "history_query",
       "from" => %{
-        "events" => "one row per event: run_id, sequence, event_type, tool, is_error, at, agent, conversation, text",
-        "runs" => "one row per run: run_id, agent, status, trigger, conversation, task, output, error, started_at, tokens"
+        "events" => "one row per event: run_id, sequence, event_type, tool, is_error, outcome, score, at, agent, conversation, text",
+        "runs" => "one row per run: run_id, agent, status, trigger, conversation, task, output, error, outcome, score, started_at, tokens"
       },
       "where" => @where_keys,
       "group_by" => @group_fields,
-      "order" => "newest (default), oldest, or count (with group_by)",
+      "outcomes" =>
+        "how a run turned out, recorded after it (label, optional score: higher is better). On runs, outcome is the newest one; where outcome takes a label, \"any\" or \"none\"",
+      "order" => "newest (default), oldest, count (with group_by), or best / worst (runs, by outcome score)",
       "limit" => "default #{@default_limit}, max #{@max_limit}"
     }
   end
@@ -62,7 +68,7 @@ defmodule Norns.History.Query do
     with {:ok, from} <- parse_from(args["from"]),
          {:ok, where} <- parse_where(from, args["where"]),
          {:ok, group_by} <- parse_group_by(from, args["group_by"]),
-         {:ok, order} <- parse_order(args["order"], group_by),
+         {:ok, order} <- parse_order(args["order"], group_by, from),
          {:ok, query} <- base(from, account_id, agents),
          {:ok, query} <- apply_where(query, from, where) do
       limit = limit(args["limit"])
@@ -175,6 +181,14 @@ defmodule Norns.History.Query do
     {:ok, where(q, [e: e], e.event_type == "tool_result" and fragment("(? ->> 'is_error')::boolean", e.payload) == ^flag)}
   end
 
+  defp filter(q, "events", "outcome", label) when is_binary(label) do
+    {:ok, where(q, [e: e], e.event_type == "outcome" and fragment("? ->> 'label'", e.payload) == ^label)}
+  end
+
+  defp filter(q, "runs", "outcome", "any"), do: {:ok, where(q, [r: r], not is_nil(fragment(@latest_label, r.id)))}
+  defp filter(q, "runs", "outcome", "none"), do: {:ok, where(q, [r: r], is_nil(fragment(@latest_label, r.id)))}
+  defp filter(q, "runs", "outcome", label) when is_binary(label), do: {:ok, where(q, [r: r], fragment(@latest_label, r.id) == ^label)}
+
   defp filter(q, "events", "from_sequence", n) when is_integer(n), do: {:ok, where(q, [e: e], e.sequence >= ^n)}
   defp filter(q, "events", "to_sequence", n) when is_integer(n), do: {:ok, where(q, [e: e], e.sequence <= ^n)}
   defp filter(q, "runs", "status", status) when is_binary(status), do: {:ok, where(q, [r: r], r.status == ^status)}
@@ -200,6 +214,8 @@ defmodule Norns.History.Query do
       "event_type" => e.event_type,
       "tool" => fragment("CASE WHEN ? IN ('tool_call', 'tool_result') THEN ? ->> 'name' END", e.event_type, e.payload),
       "is_error" => fragment("CASE WHEN ? = 'tool_result' THEN (? ->> 'is_error')::boolean END", e.event_type, e.payload),
+      "outcome" => fragment("CASE WHEN ? = 'outcome' THEN ? ->> 'label' END", e.event_type, e.payload),
+      "score" => fragment("CASE WHEN ? = 'outcome' THEN ? -> 'score' END", e.event_type, e.payload),
       "at" => e.inserted_at,
       "agent" => s.name,
       "conversation" => c.key,
@@ -212,8 +228,14 @@ defmodule Norns.History.Query do
   defp rows(query, "runs", order, limit) do
     dir = if order == "oldest", do: :asc, else: :desc
 
+    query =
+      case order do
+        "best" -> order_by(query, [r: r], desc_nulls_last: fragment(@latest_score, r.id), desc: r.id)
+        "worst" -> order_by(query, [r: r], asc_nulls_last: fragment(@latest_score, r.id), desc: r.id)
+        _ -> order_by(query, [r: r], [{^dir, r.inserted_at}, {^dir, r.id}])
+      end
+
     query
-    |> order_by([r: r], [{^dir, r.inserted_at}, {^dir, r.id}])
     |> limit(^limit)
     |> select([r: r, s: s, c: c], %{
       "run_id" => r.id,
@@ -224,6 +246,8 @@ defmodule Norns.History.Query do
       "task" => fragment("left(? ->> 'user_message', ?)", r.input, @text_chars),
       "output" => fragment("left(?, ?)", r.output, @text_chars),
       "error" => fragment("left(? ->> 'error', ?)", r.failure_metadata, @text_chars),
+      "outcome" => fragment(@latest_label, r.id),
+      "score" => fragment(@latest_score, r.id),
       "started_at" => r.inserted_at,
       "tokens" => r.input_tokens + r.output_tokens
     })
@@ -261,6 +285,8 @@ defmodule Norns.History.Query do
   defp group_field("events", "is_error"), do: dynamic([e: e], fragment("(? ->> 'is_error')::boolean", e.payload))
   defp group_field("events", "run_id"), do: dynamic([e: e], e.run_id)
   defp group_field("events", "day"), do: dynamic([e: e], fragment("to_char(?, 'YYYY-MM-DD')", e.inserted_at))
+  defp group_field("events", "outcome"), do: dynamic([e: e], fragment("CASE WHEN ? = 'outcome' THEN ? ->> 'label' END", e.event_type, e.payload))
+  defp group_field("runs", "outcome"), do: dynamic([r: r], fragment(@latest_label, r.id))
   defp group_field("runs", "status"), do: dynamic([r: r], r.status)
   defp group_field("runs", "trigger"), do: dynamic([r: r], r.trigger_type)
   defp group_field("runs", "day"), do: dynamic([r: r], fragment("to_char(?, 'YYYY-MM-DD')", r.inserted_at))
@@ -295,11 +321,12 @@ defmodule Norns.History.Query do
 
   defp parse_group_by(_from, _), do: {:error, "invalid_group_by"}
 
-  defp parse_order(nil, []), do: {:ok, "newest"}
-  defp parse_order(nil, _group_by), do: {:ok, "count"}
-  defp parse_order(order, _group_by) when order in ["newest", "oldest"], do: {:ok, order}
-  defp parse_order("count", [_ | _]), do: {:ok, "count"}
-  defp parse_order(_, _), do: {:error, "invalid_order"}
+  defp parse_order(nil, [], _from), do: {:ok, "newest"}
+  defp parse_order(nil, _group_by, _from), do: {:ok, "count"}
+  defp parse_order(order, _group_by, _from) when order in ["newest", "oldest"], do: {:ok, order}
+  defp parse_order(order, [], "runs") when order in ["best", "worst"], do: {:ok, order}
+  defp parse_order("count", [_ | _], _from), do: {:ok, "count"}
+  defp parse_order(_, _, _), do: {:error, "invalid_order"}
 
   defp limit(n) when is_integer(n) and n > 0, do: min(n, @max_limit)
   defp limit(_), do: @default_limit

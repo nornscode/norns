@@ -19,6 +19,16 @@ it in order. Not in v1: API callers asserting a person (a trusted backend
 speaking for its signed-in user), and interjections from a different sender
 joining a run (in a shared channel `shared: false` already covers that).
 
+### Outcomes are events on the run (built 2026-12-16)
+
+How a run turned out is recorded after the fact as an `outcome` event in the
+run's own log (label, optional score where higher is better, note), through
+`POST /api/v2/runs/:id/outcomes`, the run page, or feedback on the agent's
+messages in a connection. Events rather than a table, so the history tools
+search them with the rest of the log and replay ignores them. A run's
+newest outcome is what lists filter and sort by. The base for evals later.
+See `docs/outcomes.md`.
+
 ### Memory is search over the run log (proposed 2026-12-16)
 
 Subagents remember by searching their Agent's own run log rather than
