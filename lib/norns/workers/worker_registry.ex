@@ -437,6 +437,9 @@ defmodule Norns.Workers.WorkerRegistry do
       # A worker that has already done the side effect answers from what it
       # kept instead of doing it again.
       idempotency_key: Keyword.get(opts, :idempotency_key),
+      # Stand-ins for the credentials the subagent's tools may use
+      # (Norns.Credentials): useless outside the gateway.
+      credentials: Keyword.get(opts, :credentials) || %{},
       attempts: 1
     }
 
@@ -788,7 +791,7 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key])
+    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key, :credentials])
   end
 
   defp llm_task_payload(task) do

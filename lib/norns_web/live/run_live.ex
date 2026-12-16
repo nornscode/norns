@@ -542,6 +542,7 @@ defmodule NornsWeb.RunLive do
   defp event_type_color("user_response"), do: "text-gray-900 dark:text-white"
   defp event_type_color("agent_started"), do: "text-gray-500 dark:text-gray-400"
   defp event_type_color("outcome"), do: "text-teal-600 dark:text-teal-400"
+  defp event_type_color("credential_used"), do: "text-indigo-600 dark:text-indigo-400"
   defp event_type_color(_), do: "text-gray-500"
 
   defp event_summary(%{event_type: "llm_response", payload: %{"finish_reason" => fr}}), do: fr
@@ -567,6 +568,11 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}), do: c |> Content.to_text() |> String.slice(0, 80)
   defp event_summary(%{event_type: "outcome", payload: %{"label" => label} = p}),
     do: if(is_number(p["score"]), do: "#{label} (#{p["score"]})", else: label)
+
+  defp event_summary(%{event_type: "credential_used", payload: %{"credential" => name} = p}) do
+    result = if p["denied"], do: "denied: #{String.replace(p["denied"], "_", " ")}", else: p["status"]
+    "#{name} → #{p["method"]} #{p["host"]}#{p["path"]} (#{result})"
+  end
 
   defp event_summary(_), do: ""
 

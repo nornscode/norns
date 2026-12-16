@@ -24,5 +24,11 @@ defmodule NornsWeb.CacheBodyReader do
     Plug.Conn.assign(conn, :raw_body, cached ++ [body])
   end
 
+  # The credential gateway forwards the body as it came.
+  defp maybe_cache(%Plug.Conn{path_info: ["gateway" | _]} = conn, body) do
+    cached = conn.assigns[:raw_body] || []
+    Plug.Conn.assign(conn, :raw_body, cached ++ [body])
+  end
+
   defp maybe_cache(conn, _body), do: conn
 end

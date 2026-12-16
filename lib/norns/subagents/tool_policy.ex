@@ -42,6 +42,16 @@ defmodule Norns.Subagents.ToolPolicy do
         }
       }
 
+  `credentials` names the credentials (`Norns.Credentials`) its tool calls
+  get stand-ins for. It allows no tools; it only says which secrets the
+  tools it does call may use through the gateway:
+
+      {
+        "tools": {
+          "credentials": ["github"]
+        }
+      }
+
   A pack is resolved each time tools are offered and each time a call is
   authorized, so a tool the worker adds to the pack later is allowed without
   changing the subagent.
@@ -66,7 +76,7 @@ defmodule Norns.Subagents.ToolPolicy do
 
   alias Norns.Tools.Builtins
 
-  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all
+  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: []
 
   @type mode :: :open | :allowlist
 
@@ -74,7 +84,8 @@ defmodule Norns.Subagents.ToolPolicy do
           mode: mode(),
           allowed_tools: [String.t()],
           packs: [String.t()],
-          builtins: :all | [String.t()]
+          builtins: :all | [String.t()],
+          credentials: [String.t()]
         }
 
   @doc "Parse a policy out of a subagent's `model_config`. Unknown values fall back to the permissive default."
@@ -86,7 +97,8 @@ defmodule Norns.Subagents.ToolPolicy do
           mode: parse_mode(Map.get(settings, "mode")),
           allowed_tools: parse_allowed(Map.get(settings, "allowed_tools")),
           packs: parse_allowed(Map.get(settings, "packs")),
-          builtins: parse_builtins(Map.get(settings, "builtins"))
+          builtins: parse_builtins(Map.get(settings, "builtins")),
+          credentials: parse_allowed(Map.get(settings, "credentials"))
         }
 
       _ ->

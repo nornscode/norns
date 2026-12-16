@@ -33,6 +33,7 @@ defmodule NornsWeb.Router do
     live "/gards", GardsLive
     live "/connections", ConnectionsLive, :index
     live "/connections/:id", ConnectionsLive, :show
+    live "/credentials", CredentialsLive
     live "/keys", KeysLive
     live "/costs", CostsLive
     live "/costs/:subagent_id", CostsLive
@@ -41,6 +42,17 @@ defmodule NornsWeb.Router do
 
   pipeline :api_public do
     plug :accepts, ["json"]
+  end
+
+  # The credential gateway: the stand-in on the request is the credential
+  # (Norns.Credentials). Anything a tool sends goes on to the named host.
+  pipeline :gateway do
+  end
+
+  scope "/gateway", NornsWeb do
+    pipe_through :gateway
+
+    match :*, "/:host/*path", GatewayController, :forward
   end
 
   scope "/api/v2", NornsWeb do
@@ -98,6 +110,10 @@ defmodule NornsWeb.Router do
     resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
       get "/messages", ConnectionController, :messages
     end
+
+    # Credentials: secrets tools use through the gateway without seeing
+    # them. The secret is write-only.
+    resources "/credentials", CredentialController, only: [:create, :index, :show, :update, :delete]
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do
       post "/fire", TriggerController, :fire

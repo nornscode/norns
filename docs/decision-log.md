@@ -4,6 +4,19 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Secrets stay in core; tools get stand-ins (proposed 2026-12-16)
+
+Workers held every API secret themselves. Now a credential lives in core
+(encrypted, Agent-scoped, with the hosts it may go to), a tool task gets an
+encrypted stand-in per credential its subagent names, and the gateway route
+`/gateway/<host>/...` swaps the secret in on the outbound request. Swap by
+substitution, not per-API injection rules, so any client works by changing
+its base URL and key. Checked on every call, so delete and rotate take
+effect at once; every call is a `credential_used` event on the run. The
+gateway relays bytes only, so the orchestrator still runs no tools. OAuth
+credentials resolve the run's person's own token at call time. See
+`docs/credentials.md`.
+
 ### Pause, spend caps and a loop guard per Agent (proposed 2026-12-16)
 
 Cancelling one run does not stop an agent; it wakes on its next trigger or
