@@ -518,7 +518,7 @@ defmodule Norns.Subagents.Process do
       Enum.split_with(remaining, fn block -> block["name"] == "list_agents" end)
 
     {inspect_blocks, remaining} =
-      Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run"] end)
+      Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()] end)
 
     {launch_subagent_blocks, regular_blocks} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
@@ -528,7 +528,7 @@ defmodule Norns.Subagents.Process do
     # Resolve list_subagents synchronously — results go into the pool immediately
     list_subagents_results = resolve_list_subagents(state, list_subagents_blocks, log_calls?)
 
-    # list_runs / inspect_run read the event log, so they resolve here too
+    # list_runs / inspect_run / history_* read the event log, so they resolve here too
     inspect_results = resolve_inspect_runs(state, inspect_blocks, log_calls?)
 
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
@@ -726,6 +726,15 @@ defmodule Norns.Subagents.Process do
 
             "inspect_run" ->
               Introspection.inspect_run(state.account_id, args["run_id"], agent_scope(state))
+
+            "history_describe" ->
+              Norns.History.describe(state.account_id, agent_scope(state))
+
+            "history_search" ->
+              Norns.History.search(state.account_id, args, agent_scope(state))
+
+            "history_query" ->
+              Norns.History.Query.run(state.account_id, args, agent_scope(state))
           end
         end
 

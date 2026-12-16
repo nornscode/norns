@@ -4,6 +4,17 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Memory is search over the run log (proposed 2026-12-16)
+
+Subagents remember by searching their Agent's own run log rather than
+through a separate memory store: `history_describe`, `history_search`
+(Postgres full text over messages, replies, tool calls and results) and
+`history_query` (structured JSON queries with filters and counts; raw SQL
+deferred until agents need it). The log is already
+complete and immutable, so nothing has to decide what is worth writing
+down. Following Hatchery's finding that agentic search over raw logs beat
+specialised memory systems. See `docs/history.md`.
+
 ### Connections: shared channels, routed by core (decided 2026-12-13)
 
 Messaging identities (a Slack workspace, a Telegram bot, a number) are
