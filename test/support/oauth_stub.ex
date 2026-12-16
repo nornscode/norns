@@ -30,7 +30,7 @@ defmodule Norns.OAuthStub do
       case {conn.request_path, params["grant_type"]} do
         {"/token", "authorization_code"} ->
           if params["code"] == "good" and params["code_verifier"] not in [nil, ""],
-            do: {200, tokens(opts, "access-1", "refresh-1")},
+            do: {200, tokens(opts, Map.get(opts, :access, "access-1"), "refresh-1")},
             else: {400, %{"error" => "invalid_grant"}}
 
         {"/token", "refresh_token"} ->

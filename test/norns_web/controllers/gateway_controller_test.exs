@@ -210,6 +210,23 @@ defmodule NornsWeb.GatewayControllerTest do
 
     assert body["authorization"] == ["Bearer ya29.slack-acme:U1.google"]
 
+    # One of the person's other accounts, by email; the header stays here.
+    body =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> put_req_header("x-norns-account", "work@acme.test")
+      |> get("/gateway/www.googleapis.com/calendar/v3/users/me/calendarList")
+      |> json_response(200)
+
+    assert body["authorization"] == ["Bearer ya29.work"]
+
+    assert %{"error" => %{"code" => "no_such_account"}} =
+             build_conn()
+             |> put_req_header("authorization", "Bearer #{token}")
+             |> put_req_header("x-norns-account", "nobody@acme.test")
+             |> get("/gateway/www.googleapis.com/calendar/v3/users/me/calendarList")
+             |> json_response(404)
+
     %{"google" => stranger} = stand_in(ctx, ["google"], %{"kind" => "person", "id" => "slack-acme:U9"})
 
     assert %{"error" => %{"code" => "not_connected", "connect_url" => "https://norns.test/oauth/start/abc"}} =
@@ -219,8 +236,61 @@ defmodule NornsWeb.GatewayControllerTest do
              |> json_response(401)
   end
 
+  test "_accounts lists the person's signed-in accounts and a link to add one", ctx do
+    {:ok, provider} =
+      Norns.OAuth.create_provider(
+        %{account_id: ctx.account.id, name: "google", preset: "google", client_id: "cid"},
+        "shh"
+      )
+
+    for {identity, status} <- [{"dana@acme.test", "active"}, {"dana@home.test", "error"}] do
+      %Norns.OAuth.Grant{}
+      |> Norns.OAuth.Grant.changeset(%{
+        account_id: ctx.account.id,
+        agent_id: ctx.pls.id,
+        provider_id: provider.id,
+        person_id: "slack-acme:U1",
+        identity: identity,
+        status: status
+      })
+      |> Norns.Repo.insert!()
+    end
+
+    {:ok, _} =
+      Credentials.create_credential(%{
+        "account_id" => ctx.account.id,
+        "name" => "google",
+        "oauth_provider" => "google",
+        "hosts" => ["www.googleapis.com"]
+      })
+
+    %{"google" => token, "github" => github} =
+      stand_in(ctx, ["google", "github"], %{"kind" => "person", "id" => "slack-acme:U1"})
+
+    body =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> get("/gateway/_accounts")
+      |> json_response(200)
+
+    assert body["credential"] == "google"
+    assert [%{"identity" => "dana@acme.test", "status" => "active", "default" => true},
+            %{"identity" => "dana@home.test", "status" => "error", "default" => false}] = body["accounts"]
+    assert body["connect_url"] =~ "/oauth/start/"
+
+    assert %{"error" => %{"code" => "not_oauth"}} =
+             build_conn()
+             |> put_req_header("authorization", "Bearer #{github}")
+             |> get("/gateway/_accounts")
+             |> json_response(400)
+
+    assert build_conn() |> get("/gateway/_accounts") |> json_response(401)
+  end
+
   defmodule FakeOAuth do
-    def token_for(_account_id, _agent_id, provider, "slack-acme:U1"), do: {:ok, "ya29.slack-acme:U1.#{provider}"}
-    def token_for(_account_id, _agent_id, _provider, _person), do: {:error, :not_connected, "https://norns.test/oauth/start/abc"}
+    def token_for(_account_id, _agent_id, provider, "slack-acme:U1", nil), do: {:ok, "ya29.slack-acme:U1.#{provider}"}
+    def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", "work@acme.test"), do: {:ok, "ya29.work"}
+    def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", _other), do: {:error, :no_such_account}
+    def token_for(_account_id, _agent_id, _provider, _person, _identity), do: {:error, :not_connected, "https://norns.test/oauth/start/abc"}
   end
 end

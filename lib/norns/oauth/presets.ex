@@ -27,6 +27,18 @@ defmodule Norns.OAuth.Presets do
     }
   }
 
+  @doc """
+  Last touches on the consent-page query. Google picks the signed-in
+  browser account on its own; `select_account` lets the person choose, so a
+  second account can be added.
+  """
+  def auth_params(query, %{preset: "google"}) do
+    prompts = String.split(query["prompt"] || "", " ", trim: true)
+    if "select_account" in prompts, do: query, else: Map.put(query, "prompt", Enum.join(prompts ++ ["select_account"], " "))
+  end
+
+  def auth_params(query, _provider), do: query
+
   def names, do: @presets |> Map.keys() |> Enum.sort()
   def get(nil), do: nil
   def get(name), do: Map.get(@presets, name)

@@ -84,6 +84,42 @@ defmodule Norns.OAuthTest do
              OAuth.token_for(ctx.account.id, ctx.agent.id, "github", "slack-acme:U1")
   end
 
+  test "a second account at the same app is added beside the first, and picked by email", ctx do
+    {url, state} = sign_in(ctx)
+    assert url |> URI.parse() |> Map.get(:query) |> URI.decode_query() |> Map.get("prompt") ==
+             "consent select_account"
+
+    {:ok, _first, _} = OAuth.complete(state, "good")
+
+    Norns.OAuthStub.install(email: "dana@work.example", access: "access-work")
+    {_url, state} = sign_in(ctx)
+    {:ok, second, _} = OAuth.complete(state, "good")
+    assert second.identity == "dana@work.example"
+    assert Repo.aggregate(Grant, :count) == 2
+
+    # The default is the first account signed in.
+    assert {:ok, "access-1"} = OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
+
+    assert {:ok, "access-work"} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1", "Dana@Work.example")
+
+    assert {:error, :no_such_account} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1", "x@y.z")
+
+    assert {:ok, [%{"identity" => "dana@example.com", "default" => true},
+                  %{"identity" => "dana@work.example", "default" => false}]} =
+             OAuth.accounts(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
+
+    # The same account signing in again refreshes its own grant.
+    Norns.OAuthStub.install(email: "dana@work.example", access: "access-work-2")
+    {_url, state} = sign_in(ctx)
+    {:ok, _again, _} = OAuth.complete(state, "good")
+    assert Repo.aggregate(Grant, :count) == 2
+
+    assert {:ok, "access-work-2"} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1", "dana@work.example")
+  end
+
   test "a bad code or a forged state connects nothing", ctx do
     {_url, state} = sign_in(ctx)
     assert {:error, "invalid_grant"} = OAuth.complete(state, "bad")

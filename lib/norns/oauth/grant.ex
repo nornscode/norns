@@ -1,6 +1,8 @@
 defmodule Norns.OAuth.Grant do
   @moduledoc """
-  One person's sign-in to one OAuth app, on one Agent. `person_id` is the
+  One person's sign-in to one account at one OAuth app, on one Agent. A
+  person may have several (work and personal Google), one per `identity`;
+  the oldest active one is their default. `person_id` is the
   verified principal of the run that asked (`Norns.Runs.Caller`), such as
   `"slack-acme:U123"`. `tokens` holds the access and refresh tokens,
   encrypted; `identity` is the account signed in at the provider
@@ -53,6 +55,8 @@ defmodule Norns.OAuth.Grant do
     |> validate_inclusion(:status, @statuses)
     |> update_change(:status_detail, &(&1 && String.slice(&1, 0, 250)))
     |> update_change(:identity, &(&1 && String.slice(&1, 0, 200)))
-    |> unique_constraint([:agent_id, :provider_id, :person_id])
+    |> unique_constraint([:agent_id, :provider_id, :person_id, :identity],
+      name: :oauth_grants_person_identity_index
+    )
   end
 end
