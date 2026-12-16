@@ -204,13 +204,13 @@ defmodule NornsWeb.RunLive do
             <%= if text = event.payload["text"] do %>
               <span class="text-sm text-gray-700 dark:text-gray-300 min-w-0"><%= text %></span>
             <% end %>
-            <span class="text-xs text-gray-500 sm:ml-auto shrink-0"><%= outcome_by(event.payload["by"]) %> · <.local_time id={"outcome-#{event.sequence}-at"} at={event.inserted_at} /></span>
+            <span class="text-xs text-gray-500 sm:ml-auto sm:shrink-0"><%= outcome_by(event.payload["by"]) %> · <.local_time id={"outcome-#{event.sequence}-at"} at={event.inserted_at} /></span>
           </div>
         </div>
       <% end %>
       <form id="outcome-form" phx-submit="record_outcome" class="flex flex-wrap items-center gap-2">
-        <input type="text" name="label" list="outcome-labels" required maxlength="64" placeholder="label, e.g. good"
-          class="w-36 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
+        <input type="text" name="label" list="outcome-labels" required maxlength="64" placeholder="label: good, bad…"
+          class="w-40 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
         <datalist id="outcome-labels"><option value="good" /><option value="bad" /></datalist>
         <input type="text" name="score" inputmode="decimal" placeholder="score"
           class="w-16 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
