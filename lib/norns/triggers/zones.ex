@@ -36,4 +36,22 @@ defmodule Norns.Triggers.Zones do
 
     Map.new(rows, fn [tz, %NaiveDateTime{} = local] -> {tz, DateTime.from_naive!(local, "Etc/UTC")} end)
   end
+
+  @doc """
+  The UTC instant of the wall-clock time `local` (a `NaiveDateTime`) in
+  `tz`. A local time a clock change skips or repeats resolves as Postgres
+  resolves it.
+  """
+  def to_utc(%NaiveDateTime{} = local, tz) do
+    %{rows: [[%DateTime{} = utc]]} =
+      Ecto.Adapters.SQL.query!(Repo, "SELECT timezone($2, $1::timestamp)", [local, tz])
+
+    utc
+  end
+
+  @doc "The wall-clock time in `tz` at the UTC instant `utc`, as a `NaiveDateTime`."
+  def to_local(%DateTime{} = utc, tz) do
+    %{^tz => local} = local_times([tz], utc)
+    DateTime.to_naive(local)
+  end
 end

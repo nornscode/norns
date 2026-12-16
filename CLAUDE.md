@@ -34,7 +34,8 @@ lib/norns/
   gards/            — Gard + GardPort schemas; Gards context (worker affinity)
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
   connections/      — Connection + Message schemas, Vault, Router (inbound), Outbound (replies), Gateways, Catalog
-  triggers/         — Trigger schema + context (cron schedules in a time zone, and event subscriptions, that start runs)
+  triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
+  schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
   workers/          — WorkerRegistry, TaskQueue, ResumeSubagents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
   tools/            — Tool struct (no handler), Builtins, Catalog, Idempotency
 
@@ -82,7 +83,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 ## Conventions
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
-- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `list_runs`, `inspect_run`, and the history tools `history_describe`, `history_search`, `history_query`) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `list_runs`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, and the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `account_id` — multi-tenancy enforced at the data model level

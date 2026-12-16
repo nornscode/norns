@@ -3,11 +3,14 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run history_describe history_search history_query)
+  @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search(), history_query()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule()]
   end
+
+  @doc "Built-ins that manage the subagent's own schedules (`Norns.Schedules`)."
+  def schedule_names, do: ~w(schedule list_schedules cancel_schedule)
 
   @doc "Built-ins that read the Agent's history (`Norns.History`)."
   def history_names, do: ~w(history_describe history_search history_query)
@@ -188,6 +191,50 @@ defmodule Norns.Tools.Builtins do
           "limit" => %{"type" => "integer", "description" => "How many rows (default 20, max 100)"}
         },
         "required" => ["from"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp schedule do
+    %Tool{
+      name: "schedule",
+      description: "Schedule a message to yourself for later: a one-time follow-up (at, or in_minutes) or a recurring one (cron). When it fires, a new turn starts in this same conversation with your message, and your reply goes wherever this conversation's replies go. Use it to check back on something, send a reminder you promised, or do a regular check-in. Returns the schedule's id and when it next fires.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "message" => %{"type" => "string", "description" => "What to tell yourself when it fires: enough context to act on it without remembering, e.g. \"Ask Dana whether the invoice from Acme was paid; she said she'd chase it Monday.\""},
+          "at" => %{"type" => "string", "description" => "One-time: an ISO 8601 date and time, like 2026-12-18T09:00:00. Without an offset it is read in timezone."},
+          "in_minutes" => %{"type" => "integer", "description" => "One-time: this many minutes from now."},
+          "cron" => %{"type" => "string", "description" => "Recurring: a five-field cron expression read in timezone, like \"0 9 * * 1\" for Mondays at 9:00."},
+          "timezone" => %{"type" => "string", "description" => "IANA time zone for at and cron, like America/Toronto. Default UTC."},
+          "name" => %{"type" => "string", "description" => "A short label, shown in list_schedules and on the dashboard."}
+        },
+        "required" => ["message"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp list_schedules do
+    %Tool{
+      name: "list_schedules",
+      description: "List the schedules you have made with schedule that are still to fire, with their ids, messages and next firing times, and the current time.",
+      input_schema: %{"type" => "object", "properties" => %{}, "required" => []},
+      source: :builtin
+    }
+  end
+
+  defp cancel_schedule do
+    %Tool{
+      name: "cancel_schedule",
+      description: "Cancel one of your schedules, by the id schedule or list_schedules gave.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "schedule_id" => %{"type" => "integer", "description" => "The schedule to cancel"}
+        },
+        "required" => ["schedule_id"]
       },
       source: :builtin
     }
