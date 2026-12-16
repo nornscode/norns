@@ -3,14 +3,14 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent)
+  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent goal_read goal_update milestone_complete)
 
   # Offered only to a subagent whose `builtins` names them; leaving `builtins`
   # out (every built-in) does not include these.
   @opt_in ~w(ask_agent)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent(), goal_read(), goal_update(), milestone_complete()]
   end
 
   @doc "Built-ins a subagent gets only by naming them in `builtins`."
@@ -18,6 +18,12 @@ defmodule Norns.Tools.Builtins do
 
   @doc "Built-ins that manage the subagent's own schedules (`Norns.Schedules`)."
   def schedule_names, do: ~w(schedule list_schedules cancel_schedule)
+
+  @doc """
+  Built-ins for the subagent's goal (`Norns.Goals`). Offered only while the
+  subagent has an active goal.
+  """
+  def goal_names, do: ~w(goal_read goal_update milestone_complete)
 
   @doc "Built-ins that read the Agent's history (`Norns.History`)."
   def history_names, do: ~w(history_describe history_search history_query)
@@ -239,6 +245,62 @@ defmodule Norns.Tools.Builtins do
           "schedule_id" => %{"type" => "integer", "description" => "The schedule to cancel"}
         },
         "required" => ["schedule_id"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp goal_read do
+    %Tool{
+      name: "goal_read",
+      description: "Read your goal in full: the target, the checks that say it is done, the metric and its latest value, deadline, budget and spend, milestones with their checks, your status note, and the most recent changes. Your goal is also summarized in your instructions; read this when you need the details or the recent history.",
+      input_schema: %{"type" => "object", "properties" => %{}, "required" => []},
+      source: :builtin
+    }
+  end
+
+  defp goal_update do
+    %Tool{
+      name: "goal_update",
+      description: "Update your goal. Write a new status note (replaces the old one; keep it short: where things stand, what you learned, what you will do next, so a fresh run can pick up from it), record the metric's latest reading, add or drop pending milestones, or mark the goal done once no milestone is pending. Every change is kept in the goal's log. You cannot abandon the goal, move its deadline or change its budget: ask a person for that.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "note" => %{"type" => "string", "description" => "The new status note, replacing the current one. Under about 300 words."},
+          "metric_value" => %{"type" => "number", "description" => "The metric's latest reading, as measured now"},
+          "add_milestones" => %{
+            "type" => "array",
+            "description" => "Milestones to add at the end of the plan",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "title" => %{"type" => "string"},
+                "check" => %{"type" => "string", "description" => "What shows it is reached, concretely enough to check"},
+                "due_at" => %{"type" => "string", "description" => "ISO 8601 date, optional"}
+              },
+              "required" => ["title", "check"]
+            }
+          },
+          "drop_milestones" => %{"type" => "array", "items" => %{"type" => "integer"}, "description" => "Ids of pending milestones to drop from the plan"},
+          "status" => %{"type" => "string", "enum" => ["done"], "description" => "Mark the goal done. Only when every done_when check holds and no milestone is pending."}
+        },
+        "required" => []
+      },
+      source: :builtin
+    }
+  end
+
+  defp milestone_complete do
+    %Tool{
+      name: "milestone_complete",
+      description: "Mark one of your goal's pending milestones done. Give the evidence that its check passed: numbers, links, what you looked at. Do not complete a milestone you have not checked.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "milestone_id" => %{"type" => "integer", "description" => "The milestone, by the id goal_read gives"},
+          "evidence" => %{"type" => "string", "description" => "What shows the milestone's check passed"}
+        },
+        "required" => ["milestone_id", "evidence"]
       },
       source: :builtin
     }

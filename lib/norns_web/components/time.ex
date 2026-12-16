@@ -9,7 +9,7 @@ defmodule NornsWeb.Time do
 
   attr :id, :string, required: true
   attr :at, :any, required: true, doc: "a DateTime or NaiveDateTime (assumed UTC)"
-  attr :format, :string, default: "datetime", values: ~w(datetime time)
+  attr :format, :string, default: "datetime", values: ~w(datetime time date)
   attr :class, :any, default: nil
 
   def local_time(%{at: nil} = assigns), do: ~H""
@@ -35,6 +35,8 @@ defmodule NornsWeb.Time do
 
   defp fallback(dt, "time"),
     do: Calendar.strftime(dt, "%H:%M:%S.") <> pad_ms(dt) <> " UTC"
+
+  defp fallback(dt, "date"), do: Calendar.strftime(dt, "%Y-%m-%d")
 
   defp fallback(dt, "datetime"), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S UTC")
 

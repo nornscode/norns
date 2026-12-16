@@ -28,7 +28,8 @@
         }),
         time: new Intl.DateTimeFormat(undefined, {
           hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3
-        })
+        }),
+        date: new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" })
       };
       const LocalTime = {
         mounted() { this.render(); },

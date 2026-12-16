@@ -1,0 +1,67 @@
+defmodule NornsWeb.GoalControllerTest do
+  use NornsWeb.ConnCase, async: false
+
+  alias Norns.{Agents, Goals}
+
+  setup %{conn: conn} do
+    account = create_account()
+    subagent = create_subagent(account, %{name: "grower"})
+    agent = Agents.get_agent(account.id, subagent.agent_id)
+    %{conn: authenticated_conn(conn, account), account: account, subagent: subagent, agent: agent}
+  end
+
+  @body %{
+    "subagent" => "grower",
+    "title" => "Reach 1,000 followers",
+    "target" => "1,000 followers by the deadline",
+    "metric" => %{"name" => "followers", "target" => 1000},
+    "budget_usd" => 150,
+    "milestones" => [%{"title" => "First 100", "check" => "followers >= 100"}]
+  }
+
+  test "create, list, show, update and read the log", %{conn: conn, agent: agent} do
+    %{"data" => goal} = conn |> post("/api/v2/agents/#{agent.slug}/goals", @body) |> json_response(201)
+    assert goal["status"] == "active"
+    assert goal["budget"] == %{"usd" => 150.0, "spent_usd" => 0.0}
+    assert goal["spent_usd"] == "0.0000"
+    assert [%{"title" => "First 100", "status" => "pending"}] = goal["milestones"]
+
+    %{"data" => [listed]} = conn |> get("/api/v2/agents/#{agent.slug}/goals") |> json_response(200)
+    assert listed["id"] == goal["id"]
+    %{"data" => []} = conn |> get("/api/v2/agents/#{agent.slug}/goals?status=done") |> json_response(200)
+
+    %{"data" => updated} =
+      conn
+      |> patch("/api/v2/agents/#{agent.slug}/goals/#{goal["id"]}", %{"status" => "paused", "add_milestones" => [%{"title" => "First 500"}]})
+      |> json_response(200)
+
+    assert updated["status"] == "paused"
+    assert length(updated["milestones"]) == 2
+
+    %{"data" => entries} = conn |> get("/api/v2/agents/#{agent.slug}/goals/#{goal["id"]}/entries") |> json_response(200)
+    assert Enum.map(entries, & &1["kind"]) |> Enum.sort() == ["created", "milestone", "status"]
+    assert Enum.all?(entries, &(&1["by"] == "test"))
+  end
+
+  test "refuses a subagent outside the Agent, and a second open goal", %{conn: conn, account: account, agent: agent} do
+    create_subagent(account, %{name: "stranger", agent_id: Agents.default_agent!(account.id).id |> then(fn id -> other_agent(account, id) end)})
+
+    assert %{"error" => "subagent \"stranger\" not found" <> _} =
+             conn |> post("/api/v2/agents/#{agent.slug}/goals", Map.put(@body, "subagent", "stranger")) |> json_response(422)
+
+    conn |> post("/api/v2/agents/#{agent.slug}/goals", @body) |> json_response(201)
+    assert %{"error" => err} = conn |> post("/api/v2/agents/#{agent.slug}/goals", @body) |> json_response(422)
+    assert err =~ "already has an open goal"
+  end
+
+  test "a goal of another Agent is not found", %{conn: conn, account: account, subagent: s} do
+    {:ok, goal} = Goals.create_goal(account.id, s, Map.delete(@body, "subagent"))
+    {:ok, other} = Agents.create_agent(account.id, %{"slug" => "other", "name" => "Other"})
+    assert conn |> get("/api/v2/agents/#{other.slug}/goals/#{goal.id}") |> json_response(404)
+  end
+
+  defp other_agent(account, _default) do
+    {:ok, other} = Agents.create_agent(account.id, %{"slug" => "elsewhere", "name" => "Elsewhere"})
+    other.id
+  end
+end

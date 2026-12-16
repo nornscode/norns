@@ -1,0 +1,732 @@
+defmodule Norns.Goals do
+  @moduledoc """
+  Goals: what a subagent works toward over days or weeks, across many runs.
+
+  A goal holds the target, the checks that say it is done (`done_when`), an
+  optional metric, a deadline, a budget, milestones, and a short status note
+  the subagent keeps current. Every change is kept as a dated entry
+  (`Norns.Goals.Entry`), so the goal has its own log beside the runs'.
+
+  A subagent has at most one open (active or paused) goal. While it is
+  active:
+
+    * every run of the subagent carries the goal's id (`runs.goal_id`), so a
+      goal's runs and spend are one query
+    * each LLM task carries the goal (`envelope/1`), and the worker puts it in
+      the prompt, the way it does the conversation summary: a run that starts
+      with no history still knows what it is for and where things stand
+    * the subagent is offered the goal built-ins: `goal_read`, `goal_update`
+      and `milestone_complete`
+
+  A subagent may write its note, record metric readings, add or drop pending
+  milestones, complete a milestone (with evidence) and mark the goal done
+  once no milestone is pending. It may not abandon its goal, move its
+  deadline or raise its budget: people do that, through the API or the
+  dashboard.
+  """
+
+  import Ecto.Query
+
+  alias Ecto.Multi
+  alias Norns.Repo
+  alias Norns.Goals.{Entry, Goal, Milestone}
+  alias Norns.Runs.{Cost, Run, RunEvent}
+  alias Norns.Subagents.Subagent
+
+  @builtins ~w(goal_read goal_update milestone_complete)
+  @llm_events ["llm_response", "context_compacted"]
+
+  @max_note 4_000
+  @max_evidence 4_000
+  @max_milestones 50
+
+  @doc "Names of the goal built-ins."
+  def builtin_names, do: @builtins
+
+  # -- reading -----------------------------------------------------------------
+
+  @doc "A goal by id within the account, with its milestones, or nil."
+  def get_goal(account_id, id) do
+    Goal
+    |> where([g], g.account_id == ^account_id and g.id == ^id)
+    |> preload(:milestones)
+    |> Repo.one()
+  end
+
+  @doc """
+  Goals in the account, newest first. Options: `:agent_id`, `:subagent_id`,
+  `:status` (one or a list), `:limit` (default 100).
+  """
+  def list_goals(account_id, opts \\ []) do
+    Goal
+    |> where([g], g.account_id == ^account_id)
+    |> maybe_where(:agent_id, opts[:agent_id])
+    |> maybe_where(:subagent_id, opts[:subagent_id])
+    |> maybe_status(opts[:status])
+    |> order_by([g], desc: g.id)
+    |> limit(^Keyword.get(opts, :limit, 100))
+    |> preload(:milestones)
+    |> Repo.all()
+  end
+
+  defp maybe_where(q, _field, nil), do: q
+  defp maybe_where(q, field, value), do: where(q, [g], field(g, ^field) == ^value)
+
+  defp maybe_status(q, nil), do: q
+  defp maybe_status(q, statuses) when is_list(statuses), do: where(q, [g], g.status in ^statuses)
+  defp maybe_status(q, status), do: where(q, [g], g.status == ^status)
+
+  @doc "The subagent's open (active or paused) goal, or nil."
+  def open_goal(subagent_id) when is_integer(subagent_id) do
+    Goal
+    |> where([g], g.subagent_id == ^subagent_id and g.status in ^Goal.open_statuses())
+    |> preload(:milestones)
+    |> Repo.one()
+  end
+
+  def open_goal(_), do: nil
+
+  @doc "The subagent's active goal, or nil."
+  def active_goal(subagent_id) do
+    case open_goal(subagent_id) do
+      %Goal{status: "active"} = goal -> goal
+      _ -> nil
+    end
+  end
+
+  @doc "The id of the subagent's active goal, or nil: what a new run is stamped with."
+  def active_goal_id(subagent_id) when is_integer(subagent_id) do
+    Repo.one(from g in Goal, where: g.subagent_id == ^subagent_id and g.status == "active", select: g.id)
+  end
+
+  def active_goal_id(_), do: nil
+
+  @doc """
+  The goal's entries, newest first. Options: `:kind` (one or a list),
+  `:limit` (default 100), `:before_id` for paging.
+  """
+  def entries(%Goal{id: goal_id}, opts \\ []) do
+    Entry
+    |> where([e], e.goal_id == ^goal_id)
+    |> then(fn q ->
+      case opts[:kind] do
+        nil -> q
+        kinds when is_list(kinds) -> where(q, [e], e.kind in ^kinds)
+        kind -> where(q, [e], e.kind == ^kind)
+      end
+    end)
+    |> then(fn q ->
+      case opts[:before_id] do
+        nil -> q
+        id -> where(q, [e], e.id < ^id)
+      end
+    end)
+    |> order_by([e], desc: e.id)
+    |> limit(^Keyword.get(opts, :limit, 100))
+    |> Repo.all()
+  end
+
+  @doc "Metric readings, oldest first: `[%{at: DateTime, value: float}]`."
+  def metric_series(%Goal{} = goal, limit \\ 500) do
+    goal
+    |> entries(kind: "metric", limit: limit)
+    |> Enum.reverse()
+    |> Enum.map(&%{at: &1.inserted_at, value: &1.data["value"]})
+  end
+
+  @doc "The goal's runs, newest first."
+  def runs(%Goal{id: goal_id, account_id: account_id}, opts \\ []) do
+    Run
+    |> where([r], r.account_id == ^account_id and r.goal_id == ^goal_id)
+    |> order_by([r], desc: r.id)
+    |> limit(^Keyword.get(opts, :limit, 50))
+    |> Repo.all()
+  end
+
+  @doc "How many runs the goal has had."
+  def run_count(%Goal{id: goal_id, account_id: account_id}) do
+    Repo.one(from r in Run, where: r.account_id == ^account_id and r.goal_id == ^goal_id, select: count(r.id))
+  end
+
+  @doc """
+  What the goal's runs have spent so far: `%{usd: Decimal, unpriced: [...]}`
+  as `Norns.Runs.Cost.of_usages/1` returns it.
+  """
+  def spend(%Goal{id: goal_id, account_id: account_id}) do
+    RunEvent
+    |> join(:inner, [e], r in Run, on: r.id == e.run_id)
+    |> where([e, r], e.account_id == ^account_id and r.account_id == ^account_id and r.goal_id == ^goal_id)
+    |> where([e], e.event_type in @llm_events)
+    |> group_by([e], fragment("?->>'model'", e.payload))
+    |> select([e], {
+      fragment("?->>'model'", e.payload),
+      %{
+        "input_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'input_tokens')::bigint, 0)", e.payload)), :integer),
+        "output_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'output_tokens')::bigint, 0)", e.payload)), :integer),
+        "cache_read_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'cache_read_tokens')::bigint, 0)", e.payload)), :integer),
+        "cache_write_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'cache_write_tokens')::bigint, 0)", e.payload)), :integer)
+      }
+    })
+    |> Repo.all()
+    |> Cost.of_usages()
+  end
+
+  # -- people's writes (API, dashboard, MCP) -----------------------------------
+
+  @doc """
+  Set a goal for `subagent`. `attrs` (string keys): `title`, `target`,
+  `done_when` (list), `metric`, `deadline`, `budget_usd`, `status_note`,
+  and `milestones` (a list of `%{"title", "check"?, "due_at"?}`). `by` names
+  who set it.
+  """
+  def create_goal(account_id, %Subagent{} = subagent, attrs, by \\ nil) when is_map(attrs) do
+    attrs = stringify(attrs)
+
+    with {:ok, milestones} <- parse_milestones(Map.get(attrs, "milestones", [])) do
+      goal_attrs =
+        attrs
+        |> Map.take(~w(title target done_when metric deadline budget_usd status_note))
+        |> Map.merge(%{
+          "account_id" => account_id,
+          "agent_id" => subagent.agent_id,
+          "subagent_id" => subagent.id,
+          "created_by" => by,
+          "status" => "active"
+        })
+
+      Multi.new()
+      |> Multi.insert(:goal, Goal.create_changeset(%Goal{}, goal_attrs))
+      |> Multi.run(:milestones, fn repo, %{goal: goal} -> insert_milestones(repo, goal, milestones, 0) end)
+      |> Multi.run(:note, fn repo, %{goal: goal} ->
+        if is_binary(goal.status_note) and goal.status_note != "" do
+          goal |> Ecto.Changeset.change(note_version: 1) |> repo.update()
+        else
+          {:ok, goal}
+        end
+      end)
+      |> Multi.run(:entry, fn repo, %{goal: goal} ->
+        insert_entry(repo, goal, "created", %{"title" => goal.title, "target" => goal.target}, by: by)
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{goal: goal}} -> {:ok, broadcast(reload(goal))}
+        {:error, _step, reason, _} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc """
+  A person changes a goal: any of `title`, `target`, `done_when`, `metric`,
+  `deadline`, `budget_usd`, `status` (including `abandoned`, or `active` to
+  reopen), `status_note`, plus `add_milestones` and `drop_milestones` (ids).
+  """
+  def update_goal(%Goal{} = goal, attrs, by \\ nil) when is_map(attrs) do
+    attrs = stringify(attrs)
+    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd status status_note))
+
+    with {:ok, added} <- parse_milestones(Map.get(attrs, "add_milestones", [])),
+         {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])) do
+      changeset = Goal.update_changeset(goal, fields)
+
+      changeset =
+        if Map.has_key?(changeset.changes, :status_note),
+          do: Ecto.Changeset.put_change(changeset, :note_version, goal.note_version + 1),
+          else: changeset
+
+      Multi.new()
+      |> Multi.update(:goal, changeset)
+      |> Multi.run(:added, fn repo, %{goal: updated} -> insert_milestones(repo, updated, added, next_position(goal)) end)
+      |> Multi.run(:dropped, fn repo, _ -> drop_milestones(repo, goal, dropped) end)
+      |> Multi.run(:entries, fn repo, %{goal: updated, added: added, dropped: dropped} ->
+        record_person_entries(repo, goal, updated, changeset, added, dropped, by)
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{goal: updated}} -> {:ok, broadcast(reload(updated))}
+        {:error, _step, reason, _} -> {:error, reason}
+      end
+    end
+  end
+
+  defp record_person_entries(repo, before, updated, changeset, added, dropped, by) do
+    changed = changeset.changes |> Map.drop([:note_version, :finished_at]) |> Map.keys()
+
+    entries =
+      [
+        {Enum.any?(changed, &(&1 not in [:status, :status_note])), "edit",
+         %{"fields" => changed |> Enum.reject(&(&1 in [:status, :status_note])) |> Enum.map(&to_string/1)}},
+        {:status in changed, "status", %{"from" => before.status, "to" => updated.status}},
+        {:status_note in changed, "note", %{"text" => updated.status_note, "version" => updated.note_version}}
+      ] ++
+        Enum.map(added, &{true, "milestone", %{"milestone_id" => &1.id, "title" => &1.title, "action" => "added"}}) ++
+        Enum.map(dropped, &{true, "milestone", %{"milestone_id" => &1.id, "title" => &1.title, "action" => "dropped"}})
+
+    entries
+    |> Enum.filter(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, []}, fn {_, kind, data}, {:ok, acc} ->
+      case insert_entry(repo, updated, kind, data, by: by) do
+        {:ok, entry} -> {:cont, {:ok, [entry | acc]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # -- the subagent's writes (built-ins) ---------------------------------------
+
+  @doc """
+  The `goal_read` built-in: the goal in full, with recent notes, metric
+  readings and spend.
+  """
+  def tool_read(%Goal{} = goal) do
+    goal = reload(goal)
+
+    recent =
+      goal
+      |> entries(limit: 20)
+      |> Enum.map(&describe_entry/1)
+
+    {:ok, Map.merge(describe(goal), %{"recent_changes" => recent, "runs" => run_count(goal)})}
+  end
+
+  @doc """
+  The `goal_update` built-in. `ctx` carries `:run` and `:tool_call_id`.
+  `args`: `note`, `metric_value`, `add_milestones`, `drop_milestones`,
+  `status` (`"done"` only, and only with no milestone pending).
+
+  A call replayed after a crash finds the entries it wrote and changes
+  nothing.
+  """
+  def tool_update(ctx, %Goal{} = goal, args) when is_map(args) do
+    goal = reload(goal)
+
+    if applied?(ctx) do
+      {:ok, Map.put(describe(goal), "already_applied", true)}
+    else
+      with :ok <- writable(goal),
+           {:ok, note} <- optional_text(args, "note", @max_note),
+           {:ok, value} <- metric_value(goal, args),
+           {:ok, added} <- parse_milestones(Map.get(args, "add_milestones") || []),
+           {:ok, dropped} <- parse_ids(Map.get(args, "drop_milestones") || []),
+           {:ok, status} <- agent_status(goal, args, dropped),
+           :ok <- something_to_do([note, value, status], added, dropped) do
+        run_id = ctx.run && ctx.run.id
+        opts = [run_id: run_id, tool_call_id: ctx.tool_call_id]
+
+        changes =
+          %{}
+          |> then(&if note, do: Map.merge(&1, %{status_note: note, note_version: goal.note_version + 1}), else: &1)
+          |> then(&if value, do: Map.put(&1, :metric_value, value), else: &1)
+
+        Multi.new()
+        |> Multi.update(:goal, Ecto.Changeset.change(goal, changes))
+        |> Multi.run(:added, fn repo, _ -> insert_milestones(repo, goal, added, next_position(goal)) end)
+        |> Multi.run(:dropped, fn repo, _ -> drop_milestones(repo, goal, dropped, pending_only: true) end)
+        |> Multi.run(:note, fn repo, %{goal: g} ->
+          if note, do: insert_entry(repo, g, "note", %{"text" => note, "version" => g.note_version}, opts), else: {:ok, nil}
+        end)
+        |> Multi.run(:metric, fn repo, %{goal: g} ->
+          if value, do: insert_entry(repo, g, "metric", %{"value" => value}, opts), else: {:ok, nil}
+        end)
+        |> Multi.run(:milestones, fn repo, %{goal: g, added: added, dropped: dropped} ->
+          data = %{
+            "action" => "plan",
+            "added" => Enum.map(added, &%{"milestone_id" => &1.id, "title" => &1.title}),
+            "dropped" => Enum.map(dropped, &%{"milestone_id" => &1.id, "title" => &1.title})
+          }
+
+          if added != [] or dropped != [], do: insert_entry(repo, g, "milestone", data, opts), else: {:ok, nil}
+        end)
+        |> Multi.run(:status, fn repo, %{goal: g} ->
+          if status, do: set_status(repo, g, status, "marked done by the subagent", opts), else: {:ok, g}
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{status: g}} -> {:ok, describe(broadcast(reload(g)))}
+          {:error, _step, %Ecto.Changeset{} = cs, _} -> already_or_error(goal, cs)
+          {:error, _step, reason, _} when is_binary(reason) -> {:error, reason}
+          {:error, _step, reason, _} -> {:error, inspect(reason)}
+        end
+      end
+    end
+  end
+
+  @doc """
+  The `milestone_complete` built-in: mark a pending milestone done, with the
+  evidence that its check passed. `args`: `milestone_id`, `evidence`.
+  """
+  def tool_complete_milestone(ctx, %Goal{} = goal, args) when is_map(args) do
+    goal = reload(goal)
+
+    if applied?(ctx) do
+      {:ok, Map.put(describe(goal), "already_applied", true)}
+    else
+      with :ok <- writable(goal),
+           {:ok, milestone} <- pending_milestone(goal, args["milestone_id"]),
+           {:ok, evidence} <- required_text(args, "evidence", @max_evidence) do
+        run_id = ctx.run && ctx.run.id
+        now = DateTime.utc_now()
+
+        Multi.new()
+        |> Multi.update(:milestone, Milestone.changeset(milestone, %{
+          status: "done",
+          evidence: evidence,
+          completed_at: now,
+          completed_by_run_id: run_id
+        }))
+        |> Multi.run(:entry, fn repo, _ ->
+          insert_entry(
+            repo,
+            goal,
+            "milestone",
+            %{"milestone_id" => milestone.id, "title" => milestone.title, "action" => "done", "evidence" => evidence},
+            run_id: run_id,
+            tool_call_id: ctx.tool_call_id
+          )
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, _} ->
+            goal = broadcast(reload(goal))
+            pending = Enum.count(goal.milestones, &(&1.status == "pending"))
+
+            {:ok,
+             %{
+               "milestone" => describe_milestone(Enum.find(goal.milestones, &(&1.id == milestone.id))),
+               "pending_milestones" => pending,
+               "goal" => describe(goal)
+             }}
+
+          {:error, _step, %Ecto.Changeset{} = cs, _} ->
+            already_or_error(goal, cs)
+
+          {:error, _step, reason, _} when is_binary(reason) ->
+            {:error, reason}
+
+          {:error, _step, reason, _} ->
+            {:error, inspect(reason)}
+        end
+      end
+    end
+  end
+
+  defp applied?(%{run: %{id: run_id}, tool_call_id: call_id}) when is_binary(call_id) do
+    Repo.exists?(from e in Entry, where: e.run_id == ^run_id and e.tool_call_id == ^call_id)
+  end
+
+  defp applied?(_ctx), do: false
+
+  defp already_or_error(goal, %Ecto.Changeset{errors: errors} = cs) do
+    if Keyword.has_key?(errors, :run_id),
+      do: {:ok, Map.put(describe(reload(goal)), "already_applied", true)},
+      else: {:error, changeset_message(cs)}
+  end
+
+  defp writable(%Goal{status: "active"}), do: :ok
+  defp writable(%Goal{status: status}), do: {:error, "the goal is #{status}; only an active goal can change"}
+
+  defp agent_status(_goal, %{"status" => nil}, _dropped), do: {:ok, nil}
+  defp agent_status(_goal, args, _dropped) when not is_map_key(args, "status"), do: {:ok, nil}
+
+  defp agent_status(goal, %{"status" => "done"}, dropped) do
+    dropped_ids = MapSet.new(dropped)
+
+    pending =
+      Enum.filter(goal.milestones, &(&1.status == "pending" and not MapSet.member?(dropped_ids, &1.id)))
+
+    if pending == [],
+      do: {:ok, "done"},
+      else: {:error, "#{length(pending)} milestone(s) still pending: complete or drop them before marking the goal done"}
+  end
+
+  defp agent_status(_goal, %{"status" => other}, _dropped),
+    do: {:error, "status can only be set to \"done\" (got #{inspect(other)}); ask a person to pause or abandon the goal"}
+
+  defp something_to_do(values, added, dropped) do
+    if Enum.all?(values, &is_nil/1) and added == [] and dropped == [],
+      do: {:error, "nothing to update: give note, metric_value, add_milestones, drop_milestones or status"},
+      else: :ok
+  end
+
+  defp metric_value(_goal, args) when not is_map_key(args, "metric_value"), do: {:ok, nil}
+  defp metric_value(_goal, %{"metric_value" => nil}), do: {:ok, nil}
+  defp metric_value(%Goal{metric: nil}, _args), do: {:error, "this goal has no metric to record"}
+  defp metric_value(_goal, %{"metric_value" => v}) when is_number(v), do: {:ok, v / 1}
+
+  defp metric_value(_goal, %{"metric_value" => v}) when is_binary(v) do
+    case Float.parse(v) do
+      {f, ""} -> {:ok, f}
+      _ -> {:error, "metric_value must be a number"}
+    end
+  end
+
+  defp metric_value(_goal, _), do: {:error, "metric_value must be a number"}
+
+  defp pending_milestone(goal, id) do
+    with {:ok, [id]} <- parse_ids([id]) do
+      case Enum.find(goal.milestones, &(&1.id == id)) do
+        %Milestone{status: "pending"} = m -> {:ok, m}
+        %Milestone{status: status} -> {:error, "milestone #{id} is already #{status}"}
+        nil -> {:error, "no milestone #{id} on this goal"}
+      end
+    end
+  end
+
+  # -- status changes from the runtime -----------------------------------------
+
+  @doc """
+  Close or reopen a goal outside a person's edit: `"missed"` at its
+  deadline, `"paused"` over its budget. `reason` goes in the entry.
+  """
+  def set_status(%Goal{} = goal, status, reason) do
+    case Repo.transaction(fn -> set_status(Repo, goal, status, reason, []) end) do
+      {:ok, {:ok, g}} -> {:ok, broadcast(reload(g))}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp set_status(repo, goal, status, reason, opts) do
+    with {:ok, updated} <- goal |> Goal.update_changeset(%{status: status}) |> repo.update(),
+         {:ok, _} <-
+           insert_entry(repo, updated, "status", %{"from" => goal.status, "to" => status, "reason" => reason}, opts) do
+      {:ok, updated}
+    end
+  end
+
+  # -- descriptions ------------------------------------------------------------
+
+  @doc """
+  The goal as the model and the envelope see it: plain JSON-able data.
+  """
+  def describe(%Goal{} = goal) do
+    milestones = if Ecto.assoc_loaded?(goal.milestones), do: goal.milestones, else: []
+    spent = if goal.budget_usd, do: spend(goal).usd
+
+    %{
+      "id" => goal.id,
+      "title" => goal.title,
+      "target" => goal.target,
+      "done_when" => goal.done_when || [],
+      "status" => goal.status,
+      "status_note" => goal.status_note,
+      "note_version" => goal.note_version,
+      "started_at" => iso(goal.started_at),
+      "deadline" => iso(goal.deadline),
+      "days_left" => days_left(goal.deadline),
+      "milestones" => milestones |> Enum.reject(&(&1.status == "dropped")) |> Enum.map(&describe_milestone/1)
+    }
+    |> put_some("metric", describe_metric(goal))
+    |> put_some("budget", if(goal.budget_usd, do: %{"usd" => num(goal.budget_usd), "spent_usd" => num(spent)}))
+  end
+
+  @doc "The goal for an LLM task's envelope, or nil when the subagent has no active goal."
+  def envelope(nil), do: nil
+  def envelope(%Goal{status: "active"} = goal), do: describe(goal)
+  def envelope(_), do: nil
+
+  defp describe_metric(%Goal{metric: nil}), do: nil
+
+  defp describe_metric(%Goal{metric: metric, metric_value: value}) do
+    %{
+      "name" => metric["name"],
+      "unit" => metric["unit"],
+      "target" => metric["target"],
+      "direction" => metric["direction"] || "up",
+      "value" => value
+    }
+  end
+
+  def describe_milestone(%Milestone{} = m) do
+    %{"id" => m.id, "title" => m.title, "status" => m.status}
+    |> put_some("check", m.check)
+    |> put_some("due_at", iso(m.due_at))
+    |> put_some("completed_at", iso(m.completed_at))
+    |> put_some("evidence", m.evidence)
+  end
+
+  def describe_entry(%Entry{} = e) do
+    %{"kind" => e.kind, "at" => iso(e.inserted_at), "data" => e.data}
+    |> put_some("run_id", e.run_id)
+    |> put_some("by", e.by)
+  end
+
+  defp days_left(nil), do: nil
+
+  defp days_left(%DateTime{} = deadline) do
+    seconds = DateTime.diff(deadline, DateTime.utc_now())
+    Float.round(seconds / 86_400, 1)
+  end
+
+  # -- helpers -----------------------------------------------------------------
+
+  @doc false
+  def reload(%Goal{id: id}), do: Goal |> preload(:milestones) |> Repo.get!(id)
+
+  defp broadcast(%Goal{} = goal) do
+    Phoenix.PubSub.broadcast(Norns.PubSub, "goals:#{goal.agent_id}", {:goal_updated, goal.id})
+    Phoenix.PubSub.broadcast(Norns.PubSub, "goal:#{goal.id}", {:goal_updated, goal.id})
+    goal
+  end
+
+  defp insert_entry(repo, goal, kind, data, opts) do
+    %Entry{}
+    |> Entry.changeset(%{
+      goal_id: goal.id,
+      kind: kind,
+      data: data,
+      run_id: opts[:run_id],
+      tool_call_id: opts[:tool_call_id],
+      by: opts[:by]
+    })
+    |> repo.insert()
+  end
+
+  defp insert_milestones(_repo, _goal, [], _from), do: {:ok, []}
+
+  defp insert_milestones(repo, goal, milestones, from) do
+    existing = Repo.one(from m in Milestone, where: m.goal_id == ^goal.id, select: count(m.id))
+
+    if existing + length(milestones) > @max_milestones do
+      {:error, "a goal can have at most #{@max_milestones} milestones"}
+    else
+      milestones
+      |> Enum.with_index(from)
+      |> Enum.reduce_while({:ok, []}, fn {attrs, position}, {:ok, acc} ->
+        %Milestone{}
+        |> Milestone.changeset(Map.merge(attrs, %{"goal_id" => goal.id, "position" => position}))
+        |> repo.insert()
+        |> case do
+          {:ok, m} -> {:cont, {:ok, acc ++ [m]}}
+          {:error, cs} -> {:halt, {:error, changeset_message(cs)}}
+        end
+      end)
+    end
+  end
+
+  defp drop_milestones(repo, goal, ids, opts \\ [])
+  defp drop_milestones(_repo, _goal, [], _opts), do: {:ok, []}
+
+  defp drop_milestones(repo, goal, ids, opts) do
+    milestones = Enum.filter(reload(goal).milestones, &(&1.id in ids))
+    missing = ids -- Enum.map(milestones, & &1.id)
+
+    cond do
+      missing != [] ->
+        {:error, "no milestone #{Enum.join(missing, ", ")} on this goal"}
+
+      opts[:pending_only] && Enum.any?(milestones, &(&1.status != "pending")) ->
+        {:error, "only pending milestones can be dropped"}
+
+      true ->
+        Enum.reduce_while(milestones, {:ok, []}, fn m, {:ok, acc} ->
+          case m |> Milestone.changeset(%{status: "dropped"}) |> repo.update() do
+            {:ok, m} -> {:cont, {:ok, acc ++ [m]}}
+            {:error, cs} -> {:halt, {:error, changeset_message(cs)}}
+          end
+        end)
+    end
+  end
+
+  defp next_position(%Goal{id: id}) do
+    (Repo.one(from m in Milestone, where: m.goal_id == ^id, select: max(m.position)) || -1) + 1
+  end
+
+  defp parse_milestones(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, []}, fn
+      title, {:ok, acc} when is_binary(title) and title != "" ->
+        {:cont, {:ok, acc ++ [%{"title" => title}]}}
+
+      %{} = m, {:ok, acc} ->
+        m = stringify(m)
+
+        with title when is_binary(title) and title != "" <- m["title"],
+             {:ok, due} <- parse_time(m["due_at"]) do
+          {:cont, {:ok, acc ++ [%{"title" => title, "check" => m["check"], "due_at" => due}]}}
+        else
+          {:error, _} = error -> {:halt, error}
+          _ -> {:halt, {:error, "each milestone needs a title"}}
+        end
+
+      _, _ ->
+        {:halt, {:error, "milestones must be a list of objects with a title"}}
+    end)
+  end
+
+  defp parse_milestones(_), do: {:error, "milestones must be a list"}
+
+  defp parse_ids(list) when is_list(list) do
+    Enum.reduce_while(list, {:ok, []}, fn
+      id, {:ok, acc} when is_integer(id) ->
+        {:cont, {:ok, acc ++ [id]}}
+
+      id, {:ok, acc} when is_binary(id) ->
+        case Integer.parse(id) do
+          {n, ""} -> {:cont, {:ok, acc ++ [n]}}
+          _ -> {:halt, {:error, "milestone ids must be integers"}}
+        end
+
+      _, _ ->
+        {:halt, {:error, "milestone ids must be integers"}}
+    end)
+  end
+
+  defp parse_ids(_), do: {:error, "milestone ids must be a list"}
+
+  defp parse_time(nil), do: {:ok, nil}
+  defp parse_time(%DateTime{} = dt), do: {:ok, dt}
+
+  defp parse_time(s) when is_binary(s) do
+    case DateTime.from_iso8601(s) do
+      {:ok, dt, _} ->
+        {:ok, dt}
+
+      _ ->
+        case Date.from_iso8601(s) do
+          {:ok, d} -> {:ok, DateTime.new!(d, ~T[00:00:00], "Etc/UTC")}
+          _ -> {:error, "due_at must be an ISO 8601 date or time"}
+        end
+    end
+  end
+
+  defp parse_time(_), do: {:error, "due_at must be an ISO 8601 date or time"}
+
+  defp optional_text(args, key, max) do
+    case args[key] do
+      nil -> {:ok, nil}
+      "" -> {:ok, nil}
+      s when is_binary(s) and byte_size(s) <= max -> {:ok, s}
+      s when is_binary(s) -> {:error, "#{key} is too long (max #{max} bytes); keep it short and current"}
+      _ -> {:error, "#{key} must be text"}
+    end
+  end
+
+  defp required_text(args, key, max) do
+    case optional_text(args, key, max) do
+      {:ok, nil} -> {:error, "#{key} is required: say what shows the check passed"}
+      other -> other
+    end
+  end
+
+  defp stringify(map) when is_map(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  defp put_some(map, _key, nil), do: map
+  defp put_some(map, key, value), do: Map.put(map, key, value)
+
+  defp iso(nil), do: nil
+  defp iso(%DateTime{} = dt), do: dt |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp num(nil), do: nil
+  defp num(%Decimal{} = d), do: d |> Decimal.round(2) |> Decimal.to_float()
+
+  @doc false
+  def changeset_message(%Ecto.Changeset{} = cs) do
+    cs
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Enum.reduce(opts, msg, fn {k, v}, acc -> String.replace(acc, "%{#{k}}", to_string(v)) end)
+    end)
+    |> Enum.map_join("; ", fn {field, msgs} -> "#{field} #{Enum.join(List.wrap(msgs), ", ")}" end)
+  end
+
+  def changeset_message(other), do: to_string(other)
+end

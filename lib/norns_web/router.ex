@@ -21,6 +21,7 @@ defmodule NornsWeb.Router do
 
     live "/", AgentsLive
     live "/agents/:agent", AgentLive
+    live "/agents/:agent/goals/:id", GoalLive
     live "/subagents", SubagentsLive
     live "/subagents/:id", SubagentLive
     live "/subagents/:subagent/runs/:id", RunLive
@@ -108,6 +109,14 @@ defmodule NornsWeb.Router do
     get "/agents/:agent/grants", AgentController, :grants
     post "/agents/:agent/grants", AgentController, :create_grant
     delete "/agents/:agent/grants/:id", AgentController, :revoke_grant
+
+    # Goals: what a subagent works toward over many runs, its milestones,
+    # status note and log (Norns.Goals).
+    get "/agents/:agent/goals", GoalController, :index
+    post "/agents/:agent/goals", GoalController, :create
+    get "/agents/:agent/goals/:id", GoalController, :show
+    patch "/agents/:agent/goals/:id", GoalController, :update
+    get "/agents/:agent/goals/:id/entries", GoalController, :entries
 
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message
