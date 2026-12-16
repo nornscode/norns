@@ -213,7 +213,8 @@ defmodule NornsWeb.JSON do
       input_schema: tool.input_schema,
       source: Norns.Tools.Catalog.source(tool),
       side_effect: tool.side_effect?,
-      pack: Map.get(tool, :pack)
+      pack: Map.get(tool, :pack),
+      credentials: Map.get(tool, :credentials) || []
     }
   end
 

@@ -35,6 +35,7 @@ lib/norns/
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
   connections/      — Connection + Message schemas, Vault, Router (inbound), Outbound (replies), Gateways, Catalog
   credentials/      — Credential schema; Credentials context (secrets kept in core, stand-ins for tool tasks)
+  oauth.ex, oauth/  — Personal sign-ins: OAuth apps, per-person grants keyed by the run's verified caller, sign-in links, refresh (docs/user-oauth.md)
   triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
   schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
   workers/          — WorkerRegistry, TaskQueue, ResumeSubagents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
@@ -104,4 +105,4 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 
 ## Design docs
 
-`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/credentials.md` is credentials and the gateway.
+`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/credentials.md` is credentials and the gateway; `docs/user-oauth.md` is personal sign-ins (each person's own OAuth tokens).

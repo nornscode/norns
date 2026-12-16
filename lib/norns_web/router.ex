@@ -44,6 +44,21 @@ defmodule NornsWeb.Router do
   # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
   forward "/mcp", NornsWeb.MCP
 
+  # Personal sign-in pages (Norns.OAuth): public, the signed link is the
+  # credential. No session, no dashboard auth.
+  pipeline :public_html do
+    plug :accepts, ["html"]
+    plug :put_secure_browser_headers
+  end
+
+  scope "/oauth", NornsWeb do
+    pipe_through :public_html
+
+    get "/start/:token", OAuthController, :start
+    get "/start/:token/go", OAuthController, :go
+    get "/callback", OAuthController, :callback
+  end
+
   pipeline :api_public do
     plug :accepts, ["json"]
   end
@@ -123,6 +138,11 @@ defmodule NornsWeb.Router do
       delete "/routes/:id", ConnectionController, :delete_route
     end
 
+    # Personal sign-ins: OAuth apps people sign their own accounts in with,
+    # and the grants they made. Client secrets are write-only.
+    resources "/oauth/providers", OAuthProviderController, only: [:create, :index, :show, :update, :delete]
+    get "/oauth/grants", OAuthProviderController, :grants
+    delete "/oauth/grants/:id", OAuthProviderController, :revoke_grant
     # Credentials: secrets tools use through the gateway without seeing
     # them. The secret is write-only.
     resources "/credentials", CredentialController, only: [:create, :index, :show, :update, :delete]

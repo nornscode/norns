@@ -22,7 +22,6 @@ defmodule Norns.Credentials do
   alias Norns.Connections.Vault
   alias Norns.Credentials.Credential
   alias Norns.Runs
-  alias Norns.Runs.Caller
 
   @prefix "nst_"
   @salt "norns credential stand-in"
@@ -107,7 +106,7 @@ defmodule Norns.Credentials do
   def stand_ins(_account_id, _agent_id, [], _task), do: %{}
 
   def stand_ins(account_id, agent_id, names, task) when is_list(names) do
-    person = person_id(task[:caller])
+    person = person_id(task[:caller], task[:owners] || [])
 
     from(c in Credential, where: c.account_id == ^account_id and c.name in ^names)
     |> Repo.all()
@@ -126,10 +125,12 @@ defmodule Norns.Credentials do
     end)
   end
 
-  defp person_id(caller) do
-    case Caller.principal(caller) do
-      %{"kind" => "person", "id" => id} -> id
-      _ -> nil
+  # Whose sign-in an OAuth credential uses: the person the run acts for, or
+  # for a run with no person behind it, the subagent's first `person:` owner.
+  defp person_id(caller, owners) do
+    case Norns.OAuth.person_for(caller, owners) do
+      %{"id" => id} -> id
+      nil -> nil
     end
   end
 

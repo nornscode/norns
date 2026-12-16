@@ -69,6 +69,17 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
+  @doc "Tell the run parked on a personal sign-in that the person finished it (`Norns.OAuth`)."
+  def credential_connected(account_id, run, provider, answer) do
+    with {:ok, key} <- conversation_key_for(run),
+         {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
+      SubagentProcess.credential_connected(pid, provider, answer)
+    else
+      :error -> {:error, :not_running}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @doc """
   Cancel a run through the process that holds it (`Norns.Runs.Cancel` is the
   caller; it handles a run with no process). `{:error, :not_running}` when

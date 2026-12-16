@@ -323,7 +323,8 @@ defmodule Norns.Workers.WorkerRegistry do
             source: {:remote, account_id},
             side_effect?: tool_def["side_effect"] || false,
             gard: g,
-            pack: tool_def["pack"]
+            pack: tool_def["pack"],
+            credentials: credential_names(tool_def["credentials"])
           }
         end)
       end)
@@ -782,6 +783,9 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp mark_gard_disconnected(_worker), do: :ok
+
+  defp credential_names(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
+  defp credential_names(_), do: []
 
   defp tool_name(%{"name" => name}), do: name
   defp tool_name(name) when is_binary(name), do: name

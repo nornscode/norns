@@ -10,7 +10,7 @@ defmodule Norns.Tools.Tool do
   """
 
   @enforce_keys [:name, :description, :input_schema]
-  defstruct [:name, :description, :input_schema, source: :local, side_effect?: false, gard: nil, pack: nil]
+  defstruct [:name, :description, :input_schema, source: :local, side_effect?: false, gard: nil, pack: nil, credentials: []]
 
   @typedoc """
   `gard` is where a worker tool is dispatched: the gard whose worker serves
@@ -21,6 +21,10 @@ defmodule Norns.Tools.Tool do
   `pack` is the group the worker that serves the tool put it in, or nil. A
   label, not a namespace: the name alone still routes the call. A subagent's
   tool policy can allow a whole pack by name (`Norns.Subagents.ToolPolicy`).
+
+  `credentials` names the personal sign-ins the tool acts with (`["google"]`,
+  `Norns.OAuth`): core hands it the access token of the person the run acts
+  for, and asks that person to sign in when they have not.
   """
   @type t :: %__MODULE__{
           name: String.t(),
@@ -29,7 +33,8 @@ defmodule Norns.Tools.Tool do
           source: :local | :builtin | {:remote, term()},
           side_effect?: boolean(),
           gard: term() | nil,
-          pack: String.t() | nil
+          pack: String.t() | nil,
+          credentials: [String.t()]
         }
 
   @doc """
