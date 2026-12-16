@@ -2,7 +2,7 @@ defmodule NornsWeb.RunLive do
   use NornsWeb, :live_view
 
   alias Norns.Runs
-  alias Norns.Runs.Story
+  alias Norns.Runs.{Caller, Story}
   alias Norns.Runtime.Content
 
   # Other runs of the story report every step; reload it at most this often.
@@ -41,14 +41,14 @@ defmodule NornsWeb.RunLive do
             {:ok,
              socket
              |> assign(
-             account: account,
-             current_account: account,
-             subagent: run.subagent,
-             page_title: "Run ##{run.id} · #{subagent_label(run.subagent)}",
-             from_subagent?: subagent_id != nil,
-             runs_path: runs_path(params),
-             story_queued: false
-           )
+               account: account,
+               current_account: account,
+               subagent: run.subagent,
+               page_title: "Run ##{run.id} · #{subagent_label(run.subagent)}",
+               from_subagent?: subagent_id != nil,
+               runs_path: runs_path(params),
+               story_queued: false
+             )
              |> assign_run(run, events)}
         end
 
@@ -106,12 +106,20 @@ defmodule NornsWeb.RunLive do
 
     <%!-- Run info --%>
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
-      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Trigger</div>
-        <div class="text-sm">
-          <%= @run.trigger_type %><%= if @run.gard_id do %>
-            <span class="text-xs text-gray-500 ml-2">gard #<%= @run.gard_id %></span>
+      <div id="run-caller" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
+        <div class="text-xs text-gray-500">Acting for</div>
+        <% principal = Caller.principal(@run.caller) %>
+        <%= if principal == %{} do %>
+          <div class="text-sm text-gray-500">not recorded</div>
+        <% else %>
+          <div class="text-sm"><%= principal["name"] || Caller.label(principal) %></div>
+          <div class="text-xs text-gray-500"><%= principal["kind"] %><%= if principal["name"] do %> · <%= principal["id"] %><% end %></div>
+          <%= if @run.caller["kind"] == "agent" do %>
+            <div class="text-xs text-gray-500">through <%= caller_agent_label(@run.caller, @subagent_names) %></div>
           <% end %>
+        <% end %>
+        <div class="text-xs text-gray-500">
+          <%= caller_via(@run) %><%= if principal["shared"] do %> · <span class="text-amber-700 dark:text-amber-400">shared channel</span><% end %><%= if @run.gard_id do %> · gard #<%= @run.gard_id %><% end %>
         </div>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
@@ -284,7 +292,10 @@ defmodule NornsWeb.RunLive do
   def handle_event("fork", %{"step" => step}, socket) do
     case Norns.Runs.Fork.fork(socket.assigns.run, step: step) do
       {:ok, %{run: forked}} ->
-        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: run_path(socket, forked))}
+        {:noreply,
+         socket
+         |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}")
+         |> push_navigate(to: run_path(socket, forked))}
 
       {:error, {:invalid, message}} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -300,7 +311,9 @@ defmodule NornsWeb.RunLive do
     message = run.input["user_message"]
 
     if message do
-      case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
+      case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message,
+             origin: %{"kind" => "retry", "run_id" => run.id}
+           ) do
         :ok ->
           {:noreply, socket |> put_flash(:info, "Retrying: #{String.slice(message, 0, 60)}")}
 
@@ -314,13 +327,22 @@ defmodule NornsWeb.RunLive do
 
   @impl true
   def handle_info({event, _payload}, socket)
-      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :agent_resumed] do
+      when event in [
+             :llm_response,
+             :tool_call,
+             :tool_result,
+             :completed,
+             :error,
+             :waiting,
+             :agent_resumed
+           ] do
     run = Runs.get_run!(socket.assigns.run.id)
     events = Runs.list_events(run.id)
     {:noreply, assign_run(socket, run, events)}
   end
 
-  def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket), do: {:noreply, socket}
+  def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket),
+    do: {:noreply, socket}
 
   def handle_info({:run_activity, _}, socket) do
     Process.send_after(self(), :reload_story, @story_refresh_ms)
@@ -337,18 +359,44 @@ defmodule NornsWeb.RunLive do
   # Sub-subagents' calls are not on this page, so their share is a query, run
   # when the page reloads the run rather than on every render.
   defp assign_run(socket, run, events) do
+    story = Story.for_run(run)
+
     assign(socket,
       run: run,
       events: events,
       models: Runs.models_in(events),
       total_cost: Runs.cost(run, subagents: true),
-      story: Story.for_run(run)
+      story: story,
+      # The launching run is in the story, so an agent caller can be named.
+      subagent_names:
+        Map.new(story.entries, &{to_string(&1.run.subagent_id), subagent_label(&1.run.subagent)})
     )
   end
 
   # Within the page's context: under the subagent when opened from one.
   defp story_path(true, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
   defp story_path(_from_subagent?, run), do: "/runs/#{run.id}"
+
+  # How the request reached the run: the trigger type, and for a channel the
+  # connection and channel.
+  defp caller_via(run) do
+    principal = Caller.principal(run.caller)
+
+    case principal do
+      %{"via" => "channel"} ->
+        Enum.join(Enum.reject([principal["connection"], principal["channel"]], &is_nil/1), " · ")
+
+      _ ->
+        run.trigger_type
+    end
+  end
+
+  defp caller_agent_label(%{"id" => "subagent:" <> id} = caller, names) do
+    name = Map.get(names, id) || "subagent ##{id}"
+    if caller["run_id"], do: "#{name} (run ##{caller["run_id"]})", else: name
+  end
+
+  defp caller_agent_label(caller, _names), do: Caller.label(caller)
 
   # What started the run: a front door for the first run of a request, the
   # run before it for the rest.
@@ -373,7 +421,9 @@ defmodule NornsWeb.RunLive do
   defp legacy_origin(%{trigger_type: type}) when is_binary(type), do: type
   defp legacy_origin(_run), do: "run"
 
-  defp input_preview(%{input: %{"user_message" => m}}) when m not in [nil, ""], do: m |> Content.to_text() |> String.slice(0, 120)
+  defp input_preview(%{input: %{"user_message" => m}}) when m not in [nil, ""],
+    do: m |> Content.to_text() |> String.slice(0, 120)
+
   defp input_preview(_run), do: ""
 
   # A visible break where the request sat idle: a reminder three days later.
@@ -405,7 +455,9 @@ defmodule NornsWeb.RunLive do
   defp subagent_label(subagent), do: subagent.name
 
   # A fork belongs to the same subagent, so it keeps the page's context.
-  defp run_path(%{assigns: %{from_subagent?: true}}, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
+  defp run_path(%{assigns: %{from_subagent?: true}}, run),
+    do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
+
   defp run_path(_socket, run), do: "/runs/#{run.id}"
 
   defp run_status_color("completed"), do: "bg-green-400"
@@ -436,6 +488,13 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "llm_response", payload: %{"finish_reason" => fr}}), do: fr
   defp event_summary(%{event_type: "llm_response", payload: %{"stop_reason" => sr}}), do: sr
   defp event_summary(%{event_type: "tool_call", payload: %{"name" => name}}), do: name
+
+  defp event_summary(%{
+         event_type: "tool_call_denied",
+         payload: %{"tool_name" => name, "reason" => reason}
+       }),
+       do: "#{name}: #{String.replace(reason, "_", " ")}"
+
   defp event_summary(%{event_type: "tool_result", payload: %{"name" => name}}), do: name
   defp event_summary(%{event_type: "tool_result", payload: %{"tool_call_id" => id}}), do: id
   defp event_summary(%{event_type: "tool_duplicate", payload: %{"tool_call_id" => id}}), do: id
@@ -443,14 +502,24 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "checkpoint_saved", payload: %{"step" => s}}), do: "step #{s}"
   defp event_summary(%{event_type: "checkpoint", payload: %{"step" => s}}), do: "step #{s}"
   defp event_summary(%{event_type: "retry", payload: %{"attempt" => a}}), do: "attempt #{a}"
-  defp event_summary(%{event_type: "run_failed", payload: %{"error" => e}}), do: e |> Content.to_text() |> String.slice(0, 120)
-  defp event_summary(%{event_type: "agent_error", payload: %{"error" => e}}), do: e |> Content.to_text() |> String.slice(0, 120)
-  defp event_summary(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q |> Content.to_text() |> String.slice(0, 80)
-  defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}), do: c |> Content.to_text() |> String.slice(0, 80)
+
+  defp event_summary(%{event_type: "run_failed", payload: %{"error" => e}}),
+    do: e |> Content.to_text() |> String.slice(0, 120)
+
+  defp event_summary(%{event_type: "agent_error", payload: %{"error" => e}}),
+    do: e |> Content.to_text() |> String.slice(0, 120)
+
+  defp event_summary(%{event_type: "waiting_for_user", payload: %{"question" => q}}),
+    do: q |> Content.to_text() |> String.slice(0, 80)
+
+  defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}),
+    do: c |> Content.to_text() |> String.slice(0, 80)
+
   defp event_summary(_), do: ""
 
   defp event_detail(%{event_type: "llm_request", payload: payload}) do
-    header = "step #{payload["step"]}, #{payload["message_count"]} messages, model: #{payload["model"] || "?"}"
+    header =
+      "step #{payload["step"]}, #{payload["message_count"]} messages, model: #{payload["model"] || "?"}"
 
     input =
       case payload["messages"] do
@@ -483,7 +552,8 @@ defmodule NornsWeb.RunLive do
     # Token usage
     parts =
       case payload["usage"] do
-        %{"input_tokens" => i, "output_tokens" => o} = usage when is_integer(i) and is_integer(o) ->
+        %{"input_tokens" => i, "output_tokens" => o} = usage
+        when is_integer(i) and is_integer(o) ->
           cache =
             [{"cache_read_tokens", "cached"}, {"cache_write_tokens", "written to cache"}]
             |> Enum.flat_map(fn {key, label} ->
@@ -497,7 +567,8 @@ defmodule NornsWeb.RunLive do
           model = if is_binary(payload["model"]), do: " · #{payload["model"]}", else: ""
           ["#{input} / #{o} out tokens#{model}" | parts]
 
-        _ -> parts
+        _ ->
+          parts
       end
 
     # Text content; the <details> wrapper handles long replies
@@ -513,22 +584,39 @@ defmodule NornsWeb.RunLive do
         calls when is_list(calls) and calls != [] ->
           names = Enum.map_join(calls, ", ", &(&1["name"] || "?"))
           ["tool calls: #{names}" | parts]
-        _ -> parts
+
+        _ ->
+          parts
       end
 
     Enum.reverse(parts) |> Enum.join("\n")
   end
 
-  defp event_detail(%{event_type: "tool_call", payload: %{"arguments" => args}}) when is_map(args), do: inspect(args, pretty: true, limit: 500)
-  defp event_detail(%{event_type: "tool_call", payload: %{"input" => input}}) when is_map(input), do: inspect(input, pretty: true, limit: 500)
-  defp event_detail(%{event_type: "tool_result", payload: %{"content" => c}}) when is_binary(c), do: c
-  defp event_detail(%{event_type: "tool_duplicate", payload: %{"resolution" => resolution, "idempotency_key" => key}}), do: "#{resolution}: #{key}"
+  defp event_detail(%{event_type: "tool_call", payload: %{"arguments" => args}})
+       when is_map(args),
+       do: inspect(args, pretty: true, limit: 500)
+
+  defp event_detail(%{event_type: "tool_call", payload: %{"input" => input}}) when is_map(input),
+    do: inspect(input, pretty: true, limit: 500)
+
+  defp event_detail(%{event_type: "tool_result", payload: %{"content" => c}}) when is_binary(c),
+    do: c
+
+  defp event_detail(%{
+         event_type: "tool_duplicate",
+         payload: %{"resolution" => resolution, "idempotency_key" => key}
+       }),
+       do: "#{resolution}: #{key}"
+
   defp event_detail(%{event_type: "run_completed", payload: %{"output" => o}}), do: o || ""
   defp event_detail(%{event_type: "run_failed", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "agent_completed", payload: %{"output" => o}}), do: o || ""
   defp event_detail(%{event_type: "agent_error", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q
-  defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}), do: Content.to_text(c)
+
+  defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}),
+    do: Content.to_text(c)
+
   defp event_detail(_), do: nil
 
   # Events whose body is prose from the model or the user, so it renders as
@@ -578,7 +666,8 @@ defmodule NornsWeb.RunLive do
 
   defp format_count(_), do: "0"
 
-  defp format_cost(%{usd: usd, unpriced: []}), do: "$" <> Decimal.to_string(Decimal.round(usd, 4), :normal)
+  defp format_cost(%{usd: usd, unpriced: []}),
+    do: "$" <> Decimal.to_string(Decimal.round(usd, 4), :normal)
 
   defp format_cost(%{usd: usd, unpriced: unpriced}) do
     models = Enum.map_join(unpriced, ", ", &(&1.model || "unknown model"))

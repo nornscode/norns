@@ -25,18 +25,29 @@ defmodule Norns.Runs.Fork do
   alias Norns.Runs.Run
   alias Norns.Runtime.{Content, Events}
 
-  @type opts :: [step: non_neg_integer(), message: term(), system_prompt: String.t() | nil, model: String.t() | nil]
+  @type opts :: [
+          step: non_neg_integer(),
+          message: term(),
+          system_prompt: String.t() | nil,
+          model: String.t() | nil
+        ]
 
-  @spec fork(Run.t(), opts()) :: {:ok, %{run: Run.t(), subagent: Subagents.Subagent.t()}} | {:error, {:invalid, String.t()} | term()}
+  @spec fork(Run.t(), opts()) ::
+          {:ok, %{run: Run.t(), subagent: Subagents.Subagent.t()}}
+          | {:error, {:invalid, String.t()} | term()}
   def fork(%Run{} = parent, opts) do
     with {:ok, step} <- parse_step(Keyword.get(opts, :step), parent),
          {:ok, message} <- parse_message(Keyword.get(opts, :message)),
          {:ok, subagent} <- subagent_for(parent, opts) do
       history = Replay.history_at(parent, step)
-      messages = history.messages |> drop_unanswered(history.pending_tools?) |> append_message(message)
+
+      messages =
+        history.messages |> drop_unanswered(history.pending_tools?) |> append_message(message)
 
       key = "fork_#{parent.id}_#{System.unique_integer([:positive])}"
-      {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, parent.account_id, key)
+
+      {:ok, conversation} =
+        Conversations.find_or_create_conversation(subagent.id, parent.account_id, key)
 
       {:ok, conversation} =
         Conversations.update_conversation(conversation, %{
@@ -54,6 +65,7 @@ defmodule Norns.Runs.Fork do
           conversation_id: conversation.id,
           trigger_type: "fork",
           origin: %{"kind" => "fork", "run_id" => parent.id},
+          caller: Norns.Runs.Caller.from_origin(%{"kind" => "fork"}, parent),
           origin_run_id: parent.id,
           input: input,
           status: "running",
@@ -64,7 +76,9 @@ defmodule Norns.Runs.Fork do
 
       checkpoint =
         %{"messages" => messages, "step" => 0}
-        |> then(fn c -> if history.summary, do: Map.put(c, "summary", history.summary), else: c end)
+        |> then(fn c ->
+          if history.summary, do: Map.put(c, "summary", history.summary), else: c
+        end)
 
       {:ok, _} = Runs.append_event(run, unwrap!(Events.checkpoint_saved(checkpoint)))
 
@@ -106,7 +120,9 @@ defmodule Norns.Runs.Fork do
   defp parse_message(""), do: {:ok, nil}
 
   defp parse_message(message) do
-    if Content.valid?(message), do: {:ok, message}, else: {:error, {:invalid, "message must be text or a content block"}}
+    if Content.valid?(message),
+      do: {:ok, message},
+      else: {:error, {:invalid, "message must be text or a content block"}}
   end
 
   # An assistant turn whose tool calls never got results would leave the
@@ -120,8 +136,14 @@ defmodule Norns.Runs.Fork do
     end
   end
 
-  defp assistant_with_tool_calls?(%{role: "assistant", tool_calls: calls}) when is_list(calls) and calls != [], do: true
-  defp assistant_with_tool_calls?(%{"role" => "assistant", "tool_calls" => calls}) when is_list(calls) and calls != [], do: true
+  defp assistant_with_tool_calls?(%{role: "assistant", tool_calls: calls})
+       when is_list(calls) and calls != [],
+       do: true
+
+  defp assistant_with_tool_calls?(%{"role" => "assistant", "tool_calls" => calls})
+       when is_list(calls) and calls != [],
+       do: true
+
   defp assistant_with_tool_calls?(_), do: false
 
   defp append_message(messages, nil), do: messages
@@ -129,7 +151,11 @@ defmodule Norns.Runs.Fork do
 
   defp subagent_for(parent, opts) do
     base = Subagents.get_subagent!(parent.subagent_id)
-    overrides = Enum.reject([system_prompt: opts[:system_prompt], model: opts[:model]], fn {_k, v} -> v in [nil, ""] end)
+
+    overrides =
+      Enum.reject([system_prompt: opts[:system_prompt], model: opts[:model]], fn {_k, v} ->
+        v in [nil, ""]
+      end)
 
     if overrides == [] do
       {:ok, base}
@@ -151,8 +177,14 @@ defmodule Norns.Runs.Fork do
 
   defp fork_input(parent, step, opts) do
     %{"run_id" => parent.id, "step" => step}
-    |> then(fn m -> if opts[:system_prompt] in [nil, ""], do: m, else: Map.put(m, "system_prompt", opts[:system_prompt]) end)
-    |> then(fn m -> if opts[:model] in [nil, ""], do: m, else: Map.put(m, "model", opts[:model]) end)
+    |> then(fn m ->
+      if opts[:system_prompt] in [nil, ""],
+        do: m,
+        else: Map.put(m, "system_prompt", opts[:system_prompt])
+    end)
+    |> then(fn m ->
+      if opts[:model] in [nil, ""], do: m, else: Map.put(m, "model", opts[:model])
+    end)
   end
 
   defp unwrap!({:ok, event}), do: event

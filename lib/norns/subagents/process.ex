@@ -9,12 +9,25 @@ defmodule Norns.Subagents.Process do
   require Logger
 
   alias Norns.{Subagents, Conversations, Runs}
-  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
+
+  alias Norns.Subagents.{
+    SubagentDef,
+    ContextWindow,
+    HistoryDelta,
+    Messages,
+    Policy,
+    Replay,
+    SubagentConversation,
+    SubagentPolicy,
+    ToolPolicy
+  }
+
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
   alias Norns.Tools.{Catalog, Idempotency, Tool}
-  @task_timeout_ms 300_000  # 5 minutes
+  # 5 minutes
+  @task_timeout_ms 300_000
   # A burst keeps the debounce window open at most this many windows long.
   @burst_cap 4
   @superseded_message "Superseded by a newer message"
@@ -92,7 +105,16 @@ defmodule Norns.Subagents.Process do
   def send_message(pid, content, opts \\ []) when not is_nil(content) do
     lineage =
       opts
-      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
+      |> Keyword.take([
+        :context,
+        :parent_run_id,
+        :depth,
+        :trigger_type,
+        :gard_id,
+        :interject,
+        :origin,
+        :input_policy
+      ])
       |> Keyword.put_new(:depth, 0)
 
     GenServer.call(pid, {:send_message, content, lineage}, 10_000)
@@ -238,15 +260,25 @@ defmodule Norns.Subagents.Process do
   # with a chat, its message would close whatever question was open there with
   # the trigger's own text. It is refused the same way and that firing is
   # skipped, as it is when the conversation is busy working.
-  def handle_call({:send_message, content, opts}, _from, %{status: :waiting, pending_human: pending} = state)
+  def handle_call(
+        {:send_message, content, opts},
+        _from,
+        %{status: :waiting, pending_human: pending} = state
+      )
       when not is_nil(pending) do
     cond do
       launch?(opts) ->
-        Logger.warning("Agent #{state.subagent_id} refused a sub-agent launch while waiting on a human")
+        Logger.warning(
+          "Agent #{state.subagent_id} refused a sub-agent launch while waiting on a human"
+        )
+
         {:reply, {:error, :busy}, state}
 
       scheduled?(opts) ->
-        Logger.warning("Agent #{state.subagent_id} refused a scheduled message while waiting on a human")
+        Logger.warning(
+          "Agent #{state.subagent_id} refused a scheduled message while waiting on a human"
+        )
+
         {:reply, {:error, :busy}, state}
 
       true ->
@@ -271,7 +303,10 @@ defmodule Norns.Subagents.Process do
         {:reply, {:ok, run.id}, take_in(state, content)}
 
       true ->
-        Logger.warning("Agent #{state.subagent_id} received message while #{state.status}, ignoring")
+        Logger.warning(
+          "Agent #{state.subagent_id} received message while #{state.status}, ignoring"
+        )
+
         {:reply, {:error, :busy}, state}
     end
   end
@@ -281,7 +316,11 @@ defmodule Norns.Subagents.Process do
     {:reply, {:error, :busy}, state}
   end
 
-  def handle_call({:reply_to_human, answer}, _from, %{status: :waiting, pending_human: pending} = state)
+  def handle_call(
+        {:reply_to_human, answer},
+        _from,
+        %{status: :waiting, pending_human: pending} = state
+      )
       when not is_nil(pending) do
     deliver_human_answer(state, answer, :ok)
   end
@@ -336,7 +375,7 @@ defmodule Norns.Subagents.Process do
       run_id: state.run && state.run.id,
       status: state.status,
       step: state.step,
-      message_count: length(state.messages),
+      message_count: length(state.messages)
     }
 
     {:reply, reply, state}
@@ -347,7 +386,8 @@ defmodule Norns.Subagents.Process do
 
   # Lineage is only ever set by launch_subagent; depth covers a launch whose
   # parent run id was somehow nil.
-  defp launch?(opts), do: not is_nil(Keyword.get(opts, :parent_run_id)) or Keyword.get(opts, :depth, 0) > 0
+  defp launch?(opts),
+    do: not is_nil(Keyword.get(opts, :parent_run_id)) or Keyword.get(opts, :depth, 0) > 0
 
   # Only `Norns.Triggers` sends these (a schedule or an event firing); no API
   # caller can set them. Neither is a person.
@@ -357,13 +397,16 @@ defmodule Norns.Subagents.Process do
   # Shared by the dedicated reply call and by a plain message arriving while
   # the subagent is parked.
   defp deliver_human_answer(%{pending_human: pending} = state, answer, reply_value) do
-    append(state.run, Events.tool_result(%{
-      "tool_call_id" => pending.tool_call_id,
-      "name" => "ask_human",
-      "content" => answer,
-      "is_error" => false,
-      "step" => state.step
-    }))
+    append(
+      state.run,
+      Events.tool_result(%{
+        "tool_call_id" => pending.tool_call_id,
+        "name" => "ask_human",
+        "content" => answer,
+        "is_error" => false,
+        "step" => state.step
+      })
+    )
 
     broadcast(state, :tool_result, %{
       tool_call_id: pending.tool_call_id,
@@ -438,7 +481,9 @@ defmodule Norns.Subagents.Process do
     base_def = SubagentDef.from_subagent(subagent, tools: state.explicit_tools)
 
     subagent_def =
-      if state.max_steps_override, do: %{base_def | max_steps: state.max_steps_override}, else: base_def
+      if state.max_steps_override,
+        do: %{base_def | max_steps: state.max_steps_override},
+        else: base_def
 
     %{state | subagent: subagent, subagent_def: subagent_def}
   end
@@ -472,7 +517,10 @@ defmodule Norns.Subagents.Process do
   # at the earlier result in this run; after a crash it usually cannot, since
   # the reason the call was re-dispatched is that the result never landed.
   defp idempotency_key(pending, tc) do
-    pending |> Map.get(:idempotency_keys, %{}) |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
+    pending
+    |> Map.get(:idempotency_keys, %{})
+    |> Map.get(tc["id"], %{})
+    |> Map.get(:idempotency_key)
   end
 
   defp record_duplicate(state, tc, key) do
@@ -505,7 +553,11 @@ defmodule Norns.Subagents.Process do
 
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
-        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"], packs[block["name"]]) != :ok
+        Policy.authorize(
+          state.subagent_def,
+          block["name"],
+          policy_ctx(state, packs, block["name"])
+        ) != :ok
       end)
 
     {wait_blocks, remaining} =
@@ -518,7 +570,9 @@ defmodule Norns.Subagents.Process do
       Enum.split_with(remaining, fn block -> block["name"] == "list_agents" end)
 
     {inspect_blocks, remaining} =
-      Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()] end)
+      Enum.split_with(remaining, fn block ->
+        block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()]
+      end)
 
     {launch_subagent_blocks, regular_blocks} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
@@ -552,6 +606,7 @@ defmodule Norns.Subagents.Process do
         gard: state.gard_id,
         agent: subagent_agent(state)
       )
+
     keys = idempotency_keys(state, regular_blocks, offered)
 
     # Log tool_call events for regular (worker-dispatched) blocks
@@ -575,7 +630,10 @@ defmodule Norns.Subagents.Process do
       end)
     end
 
-    maybe_invoke_test_hook(state, :after_tool_call_persisted, %{blocks: regular_blocks, step: state.step})
+    maybe_invoke_test_hook(state, :after_tool_call_persisted, %{
+      blocks: regular_blocks,
+      step: state.step
+    })
 
     all_async_blocks = regular_blocks
     has_async = all_async_blocks != [] or launch_pending != []
@@ -588,6 +646,7 @@ defmodule Norns.Subagents.Process do
               from_pid: self(),
               subagent_id: state.subagent_id,
               run_id: state.run.id,
+              caller: state.run.caller,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
@@ -626,29 +685,56 @@ defmodule Norns.Subagents.Process do
   defp resolve_denied_tools(state, blocks, log_calls?) do
     Enum.map(blocks, fn block ->
       if log_calls? do
-        append(state.run, Events.tool_call(%{
-          "tool_call_id" => block["id"],
-          "name" => block["name"],
-          "arguments" => block["arguments"] || %{},
-          "step" => state.step
-        }))
+        append(
+          state.run,
+          Events.tool_call(%{
+            "tool_call_id" => block["id"],
+            "name" => block["name"],
+            "arguments" => block["arguments"] || %{},
+            "step" => state.step
+          })
+        )
       end
 
-      policy = state.subagent_def.tool_policy
-      {:error, reason} = ToolPolicy.authorize(policy, block["name"], tool_packs(state)[block["name"]])
+      {:error, policy, reason} =
+        Policy.authorize(
+          state.subagent_def,
+          block["name"],
+          policy_ctx(state, tool_packs(state), block["name"])
+        )
 
-      append(state.run, Events.build("tool_call_denied", %{
-        "requesting_agent_id" => state.subagent_id,
-        "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
-        "mode" => to_string(policy.mode),
-        "tool_name" => block["name"],
-        "reason" => reason,
-        "step" => state.step
-      }))
+      # `mode` is the allowlist's for an allowlist refusal, "caller" for a
+      # caller rule's, so older readers of the event still make sense of it.
+      mode =
+        if policy == "tools", do: to_string(state.subagent_def.tool_policy.mode), else: policy
 
-      make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
+      append(
+        state.run,
+        Events.build("tool_call_denied", %{
+          "requesting_agent_id" => state.subagent_id,
+          "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+          "mode" => mode,
+          "policy" => policy,
+          "tool_name" => block["name"],
+          "reason" => reason,
+          "step" => state.step
+        })
+      )
+
+      make_system_result(
+        state,
+        block,
+        block["name"],
+        "tool_denied",
+        %{"tool_name" => block["name"]},
+        "",
+        true
+      )
     end)
   end
+
+  defp policy_ctx(state, packs, name),
+    do: %{caller: state.run && state.run.caller, pack: packs[name]}
 
   # Name => pack of the tools this subagent could be offered, policy aside;
   # empty when its policy names no pack, so the common case looks nothing up.
@@ -657,7 +743,11 @@ defmodule Norns.Subagents.Process do
   defp tool_packs(state) do
     if ToolPolicy.uses_packs?(state.subagent_def.tool_policy) do
       state.account_id
-      |> Catalog.for_account(extra: state.subagent_def.tools, gard: state.gard_id, agent: subagent_agent(state))
+      |> Catalog.for_account(
+        extra: state.subagent_def.tools,
+        gard: state.gard_id,
+        agent: subagent_agent(state)
+      )
       |> Map.new(&{&1.name, Map.get(&1, :pack)})
     else
       %{}
@@ -667,12 +757,15 @@ defmodule Norns.Subagents.Process do
   defp resolve_list_subagents(state, blocks, log_calls?) do
     Enum.map(blocks, fn block ->
       if log_calls? do
-        append(state.run, Events.tool_call(%{
-          "tool_call_id" => block["id"],
-          "name" => "list_agents",
-          "arguments" => block["arguments"] || %{},
-          "step" => state.step
-        }))
+        append(
+          state.run,
+          Events.tool_call(%{
+            "tool_call_id" => block["id"],
+            "name" => "list_agents",
+            "arguments" => block["arguments"] || %{},
+            "step" => state.step
+          })
+        )
       end
 
       policy = state.subagent_def.subagents
@@ -692,7 +785,15 @@ defmodule Norns.Subagents.Process do
             |> Enum.reject(&(&1.id == state.subagent_id))
             |> Enum.map(fn a -> %{"name" => a.name, "purpose" => a.purpose || ""} end)
 
-          make_system_result(state, block, "list_agents", "list_agents", %{"agents" => subagents}, "", false)
+          make_system_result(
+            state,
+            block,
+            "list_agents",
+            "list_agents",
+            %{"agents" => subagents},
+            "",
+            false
+          )
       end
     end)
   end
@@ -707,12 +808,15 @@ defmodule Norns.Subagents.Process do
       args = block["arguments"] || %{}
 
       if log_calls? do
-        append(state.run, Events.tool_call(%{
-          "tool_call_id" => block["id"],
-          "name" => name,
-          "arguments" => args,
-          "step" => state.step
-        }))
+        append(
+          state.run,
+          Events.tool_call(%{
+            "tool_call_id" => block["id"],
+            "name" => name,
+            "arguments" => args,
+            "step" => state.step
+          })
+        )
       end
 
       policy = state.subagent_def.subagents
@@ -721,7 +825,8 @@ defmodule Norns.Subagents.Process do
         with :ok <- authorize_inspect(state, policy, name) do
           case name do
             "list_runs" ->
-              with {:ok, runs} <- Introspection.list_runs(state.account_id, args, agent_scope(state)),
+              with {:ok, runs} <-
+                     Introspection.list_runs(state.account_id, args, agent_scope(state)),
                    do: {:ok, %{"runs" => runs}}
 
             "inspect_run" ->
@@ -753,14 +858,17 @@ defmodule Norns.Subagents.Process do
 
   defp authorize_inspect(state, policy, tool_name) do
     with {:error, reason} = denied <- SubagentPolicy.authorize_inspect(policy) do
-      append(state.run, Events.build("subagent_inspect_denied", %{
-        "requesting_agent_id" => state.subagent_id,
-        "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
-        "mode" => to_string(policy.mode),
-        "tool_name" => tool_name,
-        "reason" => reason,
-        "step" => state.step
-      }))
+      append(
+        state.run,
+        Events.build("subagent_inspect_denied", %{
+          "requesting_agent_id" => state.subagent_id,
+          "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+          "mode" => to_string(policy.mode),
+          "tool_name" => tool_name,
+          "reason" => reason,
+          "step" => state.step
+        })
+      )
 
       denied
     end
@@ -772,7 +880,9 @@ defmodule Norns.Subagents.Process do
 
   # What a subagent may see of other subagents and runs: its own agent.
   defp agent_scope(%{subagent: %{agent_id: agent_id}}) when not is_nil(agent_id), do: [agent_id]
-  defp agent_scope(%{subagent_id: subagent_id}), do: [Subagents.get_subagent!(subagent_id).agent_id]
+
+  defp agent_scope(%{subagent_id: subagent_id}),
+    do: [Subagents.get_subagent!(subagent_id).agent_id]
 
   # Audit trail for every child permission decision, allowed or denied.
   defp append_subagent_decision(state, event_type, policy, target_name, reason) do
@@ -783,7 +893,9 @@ defmodule Norns.Subagents.Process do
       "step" => state.step
     }
 
-    payload = if target_name, do: Map.put(payload, "target_agent_name", target_name), else: payload
+    payload =
+      if target_name, do: Map.put(payload, "target_agent_name", target_name), else: payload
+
     payload = if reason, do: Map.put(payload, "reason", reason), else: payload
 
     append(state.run, Events.build(event_type, payload))
@@ -804,7 +916,17 @@ defmodule Norns.Subagents.Process do
   defp reattach_subagent(block, child_run_id, {results, pending, st}) do
     case Runs.get_run(child_run_id) do
       nil ->
-        result = make_system_result(st, block, "launch_agent", "subagent_missing", %{"run_id" => child_run_id}, "", true)
+        result =
+          make_system_result(
+            st,
+            block,
+            "launch_agent",
+            "subagent_missing",
+            %{"run_id" => child_run_id},
+            "",
+            true
+          )
+
         {results ++ [result], pending, st}
 
       child_run ->
@@ -818,13 +940,17 @@ defmodule Norns.Subagents.Process do
 
   defp reattach_to_status(block, %{status: "completed"} = child_run, {results, pending, st}) do
     {kind, data, content} = subagent_outcome(child_run.id, "completed", child_run.output)
-    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, false)], pending, st}
+
+    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, false)],
+     pending, st}
   end
 
   defp reattach_to_status(block, %{status: "failed"} = child_run, {results, pending, st}) do
     error = get_in(child_run.failure_metadata, ["error"]) || "sub-agent run failed"
     {kind, data, content} = subagent_outcome(child_run.id, "failed", error)
-    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, true)], pending, st}
+
+    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, true)],
+     pending, st}
   end
 
   defp reattach_to_status(block, child_run, {results, pending, st}) do
@@ -847,10 +973,17 @@ defmodule Norns.Subagents.Process do
   defp ensure_child_running(child_run) do
     conversation_key = (child_run.conversation && child_run.conversation.key) || "default"
 
-    if Norns.Subagents.Registry.alive?(child_run.account_id, child_run.subagent_id, conversation_key) do
+    if Norns.Subagents.Registry.alive?(
+         child_run.account_id,
+         child_run.subagent_id,
+         conversation_key
+       ) do
       :ok
     else
-      Norns.Subagents.Registry.resume_subagent(child_run.id, child_run.subagent_id, child_run.account_id,
+      Norns.Subagents.Registry.resume_subagent(
+        child_run.id,
+        child_run.subagent_id,
+        child_run.account_id,
         conversation_key: conversation_key
       )
     end
@@ -858,12 +991,15 @@ defmodule Norns.Subagents.Process do
 
   defp launch_child(block, log_calls?, {results, pending, st}) do
     if log_calls? do
-      append(st.run, Events.tool_call(%{
-        "tool_call_id" => block["id"],
-        "name" => "launch_agent",
-        "arguments" => block["arguments"] || %{},
-        "step" => st.step
-      }))
+      append(
+        st.run,
+        Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => "launch_agent",
+          "arguments" => block["arguments"] || %{},
+          "step" => st.step
+        })
+      )
     end
 
     subagent_name = get_in(block, ["arguments", "agent_name"]) || ""
@@ -892,13 +1028,21 @@ defmodule Norns.Subagents.Process do
       match?({:error, _}, depth_authorization) ->
         append_subagent_decision(st, "subagent_launch_denied", policy, subagent_name, "max_depth")
 
-        data = %{"agent_name" => subagent_name, "reason" => "max_depth", "max_depth" => policy.max_depth}
+        data = %{
+          "agent_name" => subagent_name,
+          "reason" => "max_depth",
+          "max_depth" => policy.max_depth
+        }
+
         result = make_system_result(st, block, "launch_agent", "subagent_denied", data, "", true)
         {results ++ [result], pending, st}
 
       is_nil(child_subagent) ->
         data = %{"agent_name" => subagent_name}
-        result = make_system_result(st, block, "launch_agent", "subagent_not_found", data, "", true)
+
+        result =
+          make_system_result(st, block, "launch_agent", "subagent_not_found", data, "", true)
+
         {results ++ [result], pending, st}
 
       child_subagent.id == st.subagent_id ->
@@ -935,7 +1079,12 @@ defmodule Norns.Subagents.Process do
 
         spawn_opts = if context, do: Keyword.put(spawn_opts, :context, context), else: spawn_opts
 
-        case Norns.Subagents.Registry.send_message(st.account_id, child_subagent.id, message, spawn_opts) do
+        case Norns.Subagents.Registry.send_message(
+               st.account_id,
+               child_subagent.id,
+               message,
+               spawn_opts
+             ) do
           {:ok, child_run_id} ->
             task_id = "subagent_#{block["id"]}"
 
@@ -947,7 +1096,9 @@ defmodule Norns.Subagents.Process do
             }
 
             launched_payload =
-              if context, do: Map.put(launched_payload, "context", context), else: launched_payload
+              if context,
+                do: Map.put(launched_payload, "context", context),
+                else: launched_payload
 
             append(st.run, Events.subagent_launched(launched_payload))
 
@@ -975,12 +1126,26 @@ defmodule Norns.Subagents.Process do
           # conversation is what the setting exists to rule out.
           {:error, :busy} ->
             data = %{"agent_name" => subagent_name}
-            result = make_system_result(st, block, "launch_agent", "subagent_busy", data, "", true)
+
+            result =
+              make_system_result(st, block, "launch_agent", "subagent_busy", data, "", true)
+
             {results ++ [result], pending, st}
 
           {:error, reason} ->
             data = %{"agent_name" => subagent_name, "reason" => inspect(reason)}
-            result = make_system_result(st, block, "launch_agent", "subagent_launch_failed", data, "", true)
+
+            result =
+              make_system_result(
+                st,
+                block,
+                "launch_agent",
+                "subagent_launch_failed",
+                data,
+                "",
+                true
+              )
+
             {results ++ [result], pending, st}
         end
     end
@@ -997,17 +1162,36 @@ defmodule Norns.Subagents.Process do
   defp make_tool_result(state, block, name, content, is_error?, extra) do
     # Resolved in-process: no latency worth measuring, but the result still
     # costs the context and the log what any other result does.
-    record_tool_health(state, block["id"], name, if(is_error?, do: "error", else: "ok"), content, nil)
+    record_tool_health(
+      state,
+      block["id"],
+      name,
+      if(is_error?, do: "error", else: "ok"),
+      content,
+      nil
+    )
 
-    append(state.run, Events.tool_result(Map.merge(%{
-      "tool_call_id" => block["id"],
-      "name" => name,
-      "content" => content,
-      "is_error" => is_error?,
-      "step" => state.step
-    }, extra)))
+    append(
+      state.run,
+      Events.tool_result(
+        Map.merge(
+          %{
+            "tool_call_id" => block["id"],
+            "name" => name,
+            "content" => content,
+            "is_error" => is_error?,
+            "step" => state.step
+          },
+          extra
+        )
+      )
+    )
 
-    broadcast(state, :tool_result, Map.merge(%{tool_call_id: block["id"], name: name, content: content}, atomize(extra)))
+    broadcast(
+      state,
+      :tool_result,
+      Map.merge(%{tool_call_id: block["id"], name: name, content: content}, atomize(extra))
+    )
 
     result = %{role: "tool", tool_call_id: block["id"], name: name, content: content}
     result = Map.merge(result, atomize(extra))
@@ -1039,8 +1223,11 @@ defmodule Norns.Subagents.Process do
     duration = elapsed_ms(Map.get(pending, :dispatched_at))
 
     Enum.each(tasks, fn
-      {_task_id, {:worker, tc}} -> record_tool_health(state, tc["id"], tc["name"], "timeout", nil, duration)
-      _ -> :ok
+      {_task_id, {:worker, tc}} ->
+        record_tool_health(state, tc["id"], tc["name"], "timeout", nil, duration)
+
+      _ ->
+        :ok
     end)
   end
 
@@ -1059,52 +1246,71 @@ defmodule Norns.Subagents.Process do
         remaining = wait_remaining(seconds, wait_block["wait_started_at"])
 
         if log_calls? do
-          append(state.run, Events.tool_call(%{
-            "tool_call_id" => wait_block["id"],
-            "name" => "wait",
-            "arguments" => wait_block["arguments"],
-            "step" => state.step
-          }))
+          append(
+            state.run,
+            Events.tool_call(%{
+              "tool_call_id" => wait_block["id"],
+              "name" => "wait",
+              "arguments" => wait_block["arguments"],
+              "step" => state.step
+            })
+          )
         end
 
-        append(state.run, Events.build("waiting_for_timer", %{
-          "tool_call_id" => wait_block["id"],
-          "seconds" => seconds,
-          "remaining_seconds" => remaining,
-          "reason" => reason,
-          "step" => state.step
-        }))
+        append(
+          state.run,
+          Events.build("waiting_for_timer", %{
+            "tool_call_id" => wait_block["id"],
+            "seconds" => seconds,
+            "remaining_seconds" => remaining,
+            "reason" => reason,
+            "step" => state.step
+          })
+        )
 
         broadcast(state, :waiting_timer, %{seconds: remaining, reason: reason})
 
-        timer_ref = Process.send_after(self(), {:timer_complete, wait_block["id"], regular_results, log_calls?}, remaining * 1000)
+        timer_ref =
+          Process.send_after(
+            self(),
+            {:timer_complete, wait_block["id"], regular_results, log_calls?},
+            remaining * 1000
+          )
 
         # An ask_human in the same turn goes after the wait, not before it: a
         # model that says "wait until 9, then ask" in one breath means that.
         {:noreply,
-         %{state
+         %{
+           state
            | status: :waiting_timer,
              task_timer: timer_ref,
-             pending_wait: %{pending_results: regular_results, ask_blocks: ask_blocks}}}
+             pending_wait: %{pending_results: regular_results, ask_blocks: ask_blocks}
+         }}
 
       ask_blocks != [] ->
         [ask_block | _] = ask_blocks
         question = get_in(ask_block, ["arguments", "question"]) || ""
 
         if log_calls? do
-          append(state.run, Events.tool_call(%{
-            "tool_call_id" => ask_block["id"],
-            "name" => "ask_human",
-            "arguments" => ask_block["arguments"],
-            "step" => state.step
-          }))
+          append(
+            state.run,
+            Events.tool_call(%{
+              "tool_call_id" => ask_block["id"],
+              "name" => "ask_human",
+              "arguments" => ask_block["arguments"],
+              "step" => state.step
+            })
+          )
         end
 
-        append(state.run, Events.build("waiting_for_user", %{
-          "tool_call_id" => ask_block["id"],
-          "question" => question,
-          "step" => state.step
-        }))
+        append(
+          state.run,
+          Events.build("waiting_for_user", %{
+            "tool_call_id" => ask_block["id"],
+            "question" => question,
+            "step" => state.step
+          })
+        )
 
         broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question: question})
 
@@ -1113,7 +1319,8 @@ defmodule Norns.Subagents.Process do
         {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
 
         {:noreply,
-         %{state
+         %{
+           state
            | run: run,
              status: :waiting,
              pending_human: %{
@@ -1121,7 +1328,8 @@ defmodule Norns.Subagents.Process do
                question: question,
                pending_results: regular_results,
                log_calls?: log_calls?
-             }}}
+             }
+         }}
 
       true ->
         messages = state.messages ++ regular_results
@@ -1143,33 +1351,51 @@ defmodule Norns.Subagents.Process do
   end
 
   def handle_info({:debounce_done, run_id}, %{status: :debouncing, run: %{id: run_id}} = state) do
-    {:noreply, %{state | status: :running, task_timer: nil, debounce: nil}, {:continue, :llm_loop}}
+    {:noreply, %{state | status: :running, task_timer: nil, debounce: nil},
+     {:continue, :llm_loop}}
   end
 
   def handle_info({:debounce_done, _run_id}, state), do: {:noreply, state}
 
   def handle_info(
         {:task_result, task_id, result},
-        %{status: :awaiting_llm, pending_llm_task: task_id, pending_compaction: %{} = compaction} = state
+        %{status: :awaiting_llm, pending_llm_task: task_id, pending_compaction: %{} = compaction} =
+          state
       ) do
     cancel_timer(state.task_timer)
-    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil}
+
+    state = %{
+      state
+      | status: :running,
+        pending_llm_task: nil,
+        task_timer: nil,
+        pending_compaction: nil
+    }
 
     case result do
-      {:ok, %{"content" => summary} = resp} when (is_binary(summary) and summary != "") or is_map(summary) ->
+      {:ok, %{"content" => summary} = resp}
+      when (is_binary(summary) and summary != "") or is_map(summary) ->
         usage = worker_usage(resp["usage"])
 
         state = add_usage(state, usage["input_tokens"], usage["output_tokens"])
-        {:noreply, apply_compaction(state, compaction, summary, usage, served_model(resp, state)), {:continue, :llm_loop}}
+
+        {:noreply, apply_compaction(state, compaction, summary, usage, served_model(resp, state)),
+         {:continue, :llm_loop}}
 
       other ->
         # No summary: carry on uncompacted and try again after the next response.
-        Logger.warning("Compaction returned no summary (#{inspect(other, limit: 5)}); continuing uncompacted")
+        Logger.warning(
+          "Compaction returned no summary (#{inspect(other, limit: 5)}); continuing uncompacted"
+        )
+
         {:noreply, %{state | last_input_tokens: nil}, {:continue, :llm_loop}}
     end
   end
 
-  def handle_info({:task_result, task_id, result}, %{status: :awaiting_llm, pending_llm_task: task_id} = state) do
+  def handle_info(
+        {:task_result, task_id, result},
+        %{status: :awaiting_llm, pending_llm_task: task_id} = state
+      ) do
     cancel_timer(state.task_timer)
     state = %{state | status: :running, pending_llm_task: nil, task_timer: nil}
 
@@ -1194,7 +1420,10 @@ defmodule Norns.Subagents.Process do
       # model failure: resend the whole list at the same step, no retry
       # counted, no event — the request already logged stands.
       {:error, "message_cache_miss"} ->
-        Logger.info("LLM worker lost the history cache for run #{state.run.id}; resending in full")
+        Logger.info(
+          "LLM worker lost the history cache for run #{state.run.id}; resending in full"
+        )
+
         {:noreply, %{state | llm_cache: nil, step: state.step - 1}, {:continue, :llm_loop}}
 
       {:error, reason} ->
@@ -1203,7 +1432,10 @@ defmodule Norns.Subagents.Process do
   end
 
   # Tool result arriving while awaiting tools
-  def handle_info({:task_result, task_id, result}, %{status: :awaiting_tools, pending_tool_tasks: pending} = state)
+  def handle_info(
+        {:task_result, task_id, result},
+        %{status: :awaiting_tools, pending_tool_tasks: pending} = state
+      )
       when not is_nil(pending) do
     case Map.pop(pending.tasks, task_id) do
       {nil, _} ->
@@ -1215,11 +1447,20 @@ defmodule Norns.Subagents.Process do
         # arrives kinded; a worker result is content, forwarded verbatim.
         {status, content, extra, duplicate?} =
           case result do
-            {:ok, {:kind, kind, data, content}} -> {:ok, content, %{"kind" => kind, "data" => data}, false}
-            {:error, {:kind, kind, data, content}} -> {:error, content, %{"kind" => kind, "data" => data}, false}
-            {:ok, content, :duplicate} -> {:ok, content, %{}, true}
-            {:ok, content} -> {:ok, content, %{}, false}
-            {:error, reason} -> {:error, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
+            {:ok, {:kind, kind, data, content}} ->
+              {:ok, content, %{"kind" => kind, "data" => data}, false}
+
+            {:error, {:kind, kind, data, content}} ->
+              {:error, content, %{"kind" => kind, "data" => data}, false}
+
+            {:ok, content, :duplicate} ->
+              {:ok, content, %{}, true}
+
+            {:ok, content} ->
+              {:ok, content, %{}, false}
+
+            {:error, reason} ->
+              {:error, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
           end
 
         tool_msg = %{
@@ -1252,27 +1493,40 @@ defmodule Norns.Subagents.Process do
         # Log the result event
         append(
           state.run,
-          Events.tool_result(Map.merge(%{
-            "tool_call_id" => tc["id"],
-            "name" => tc["name"],
-            "content" => content,
-            "is_error" => status == :error,
-            "step" => state.step,
-            # The result carries the key its call carried, so the log can be
-            # asked "was this side effect already done in this run?" without
-            # joining back to the call.
-            "idempotency_key" => idempotency_key(pending, tc)
-          }, extra))
+          Events.tool_result(
+            Map.merge(
+              %{
+                "tool_call_id" => tc["id"],
+                "name" => tc["name"],
+                "content" => content,
+                "is_error" => status == :error,
+                "step" => state.step,
+                # The result carries the key its call carried, so the log can be
+                # asked "was this side effect already done in this run?" without
+                # joining back to the call.
+                "idempotency_key" => idempotency_key(pending, tc)
+              },
+              extra
+            )
+          )
         )
 
-        broadcast(state, :tool_result, Map.merge(%{tool_call_id: tc["id"], name: tc["name"], content: content}, atomize(extra)))
+        broadcast(
+          state,
+          :tool_result,
+          Map.merge(%{tool_call_id: tc["id"], name: tc["name"], content: content}, atomize(extra))
+        )
 
         results = Map.put(pending.results, tc["id"], tool_msg)
 
         if map_size(remaining_tasks) == 0 do
           # All tools done
           cancel_timer(state.task_timer)
-          maybe_invoke_test_hook(state, :after_tool_execution_before_result_persisted, %{results: Map.values(results), step: state.step})
+
+          maybe_invoke_test_hook(state, :after_tool_execution_before_result_persisted, %{
+            results: Map.values(results),
+            step: state.step
+          })
 
           all_results = Map.values(results)
 
@@ -1302,13 +1556,24 @@ defmodule Norns.Subagents.Process do
           updated_pending = %{pending | tasks: remaining_tasks, results: results}
           {:noreply, %{state | pending_tool_tasks: updated_pending}}
         end
-
     end
   end
 
-  def handle_info({:timer_complete, tool_call_id, pending_results, log_calls?}, %{status: :waiting_timer} = state) do
+  def handle_info(
+        {:timer_complete, tool_call_id, pending_results, log_calls?},
+        %{status: :waiting_timer} = state
+      ) do
     # Timer fired — deliver the wait tool result and continue
-    wait_result = make_system_result(state, %{"id" => tool_call_id}, "wait", "timer_completed", %{}, "", false)
+    wait_result =
+      make_system_result(
+        state,
+        %{"id" => tool_call_id},
+        "wait",
+        "timer_completed",
+        %{},
+        "",
+        false
+      )
 
     all_results = pending_results ++ [wait_result]
     ask_blocks = (state.pending_wait && state.pending_wait[:ask_blocks]) || []
@@ -1317,9 +1582,23 @@ defmodule Norns.Subagents.Process do
     handle_pause_or_continue(state, [], ask_blocks, all_results, log_calls?)
   end
 
-  def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id, pending_compaction: %{}} = state) do
-    Logger.warning("Compaction task #{task_id} timed out after #{@task_timeout_ms}ms; continuing uncompacted")
-    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil, last_input_tokens: nil}
+  def handle_info(
+        {:task_timeout, task_id},
+        %{pending_llm_task: task_id, pending_compaction: %{}} = state
+      ) do
+    Logger.warning(
+      "Compaction task #{task_id} timed out after #{@task_timeout_ms}ms; continuing uncompacted"
+    )
+
+    state = %{
+      state
+      | status: :running,
+        pending_llm_task: nil,
+        task_timer: nil,
+        pending_compaction: nil,
+        last_input_tokens: nil
+    }
+
     {:noreply, state, {:continue, :llm_loop}}
   end
 
@@ -1347,12 +1626,18 @@ defmodule Norns.Subagents.Process do
           "Tool task timed out after #{@task_timeout_ms}ms, but a child run is still live — not failing the parent"
         )
 
-        {:noreply, %{state | task_timer: Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)}}
+        {:noreply,
+         %{
+           state
+           | task_timer: Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)
+         }}
 
       true ->
         Logger.warning("Tool task timed out after #{@task_timeout_ms}ms")
         record_tool_timeouts(state)
-        {:noreply, complete_with_error(state, "Tool task timed out — worker may have disconnected")}
+
+        {:noreply,
+         complete_with_error(state, "Tool task timed out — worker may have disconnected")}
     end
   end
 
@@ -1372,18 +1657,27 @@ defmodule Norns.Subagents.Process do
   end
 
   # Child subagent completed — convert to task_result for existing pipeline
-  def handle_info({:completed, %{run_id: child_run_id, output: output}}, %{status: :awaiting_tools} = state) do
+  def handle_info(
+        {:completed, %{run_id: child_run_id, output: output}},
+        %{status: :awaiting_tools} = state
+      ) do
     {:noreply,
      resolve_subagent(state, child_run_id, fn ->
-       {:ok, {:kind, "subagent_completed", %{"run_id" => child_run_id, "status" => "completed"}, output || ""}}
+       {:ok,
+        {:kind, "subagent_completed", %{"run_id" => child_run_id, "status" => "completed"},
+         output || ""}}
      end)}
   end
 
   # Child subagent failed — convert to task_result error
-  def handle_info({:error, %{run_id: child_run_id, error: error}}, %{status: :awaiting_tools} = state) do
+  def handle_info(
+        {:error, %{run_id: child_run_id, error: error}},
+        %{status: :awaiting_tools} = state
+      ) do
     {:noreply,
      resolve_subagent(state, child_run_id, fn ->
-       {:error, {:kind, "subagent_failed", %{"run_id" => child_run_id, "status" => "failed"}, error || ""}}
+       {:error,
+        {:kind, "subagent_failed", %{"run_id" => child_run_id, "status" => "failed"}, error || ""}}
      end)}
   end
 
@@ -1417,7 +1711,12 @@ defmodule Norns.Subagents.Process do
   # start the next run, on the gard the last one had. The first is its
   # message and the rest follow it, each a turn of its own as typed.
   def handle_info(:start_interjected, %{status: :idle, interjections: [first | rest]} = state) do
-    state = start_run(%{state | interjections: []}, first, trigger_type: "message", gard_id: state.gard_id)
+    state =
+      start_run(%{state | interjections: []}, first,
+        trigger_type: "message",
+        gard_id: state.gard_id
+      )
+
     Enum.each(rest, &append(state.run, Events.user_message(%{"content" => &1, "step" => 0})))
     {:noreply, %{state | interjections: rest}, {:continue, :llm_loop}}
   end
@@ -1425,7 +1724,11 @@ defmodule Norns.Subagents.Process do
   # Another message started a run first. The words are this run's now, so
   # they go in its log too, where a resume will look for them.
   def handle_info(:start_interjected, %{run: %{} = run, interjections: [_ | _]} = state) do
-    Enum.each(state.interjections, &append(run, Events.user_message(%{"content" => &1, "step" => state.step})))
+    Enum.each(
+      state.interjections,
+      &append(run, Events.user_message(%{"content" => &1, "step" => state.step}))
+    )
+
     {:noreply, state}
   end
 
@@ -1446,6 +1749,7 @@ defmodule Norns.Subagents.Process do
         gard: state.gard_id,
         agent: subagent_agent(state)
       )
+      |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 
     tools = Enum.map(all_tools, &Tool.to_api_format/1)
 
@@ -1491,6 +1795,9 @@ defmodule Norns.Subagents.Process do
       max_tokens: state.subagent_def.max_tokens,
       subagent_id: state.subagent_id,
       run_id: state.run.id,
+      # Who the run acts for, for a worker that composes the prompt or
+      # meters by person. Tool tasks carry it too.
+      caller: state.run.caller || %{},
       step: state.step
     }
 
@@ -1519,7 +1826,9 @@ defmodule Norns.Subagents.Process do
   # count only: what they add is already in the log as `llm_response` and
   # `tool_result`, and copying the whole list on every step grew a run's
   # storage with the square of its length.
-  defp put_opening_history(payload, %{step: 1}, messages), do: Map.put(payload, "messages", messages)
+  defp put_opening_history(payload, %{step: 1}, messages),
+    do: Map.put(payload, "messages", messages)
+
   defp put_opening_history(payload, _state, _messages), do: payload
 
   # The history is the bulk of the task over the wire, and almost all of it
@@ -1550,7 +1859,12 @@ defmodule Norns.Subagents.Process do
   # `context_compacted`, in the next checkpoint, and on the conversation,
   # without reading it.
 
-  defp compaction_needed(%{subagent_def: %{context_policy: %{compact_at: at, keep: keep}}, last_input_tokens: tokens} = state)
+  defp compaction_needed(
+         %{
+           subagent_def: %{context_policy: %{compact_at: at, keep: keep}},
+           last_input_tokens: tokens
+         } = state
+       )
        when is_integer(tokens) and tokens >= at do
     drop = ContextWindow.pair_boundary(state.messages, max(length(state.messages) - keep, 0))
     if drop > 0, do: %{drop: drop}, else: nil
@@ -1584,31 +1898,43 @@ defmodule Norns.Subagents.Process do
     timer = Process.send_after(self(), {:task_timeout, task_id}, @task_timeout_ms)
 
     {:noreply,
-     %{state | status: :awaiting_llm, pending_llm_task: task_id, task_timer: timer, pending_compaction: compaction}}
+     %{
+       state
+       | status: :awaiting_llm,
+         pending_llm_task: task_id,
+         task_timer: timer,
+         pending_compaction: compaction
+     }}
   end
 
   defp apply_compaction(state, %{drop: drop}, summary, usage, model) do
     kept = Enum.drop(state.messages, drop)
 
-    append(state.run, Events.context_compacted(%{
-      "step" => state.step,
-      "dropped" => drop,
-      "kept" => length(kept),
-      "summary" => summary,
-      "usage" => usage,
-      "model" => model
-    }))
+    append(
+      state.run,
+      Events.context_compacted(%{
+        "step" => state.step,
+        "dropped" => drop,
+        "kept" => length(kept),
+        "summary" => summary,
+        "usage" => usage,
+        "model" => model
+      })
+    )
 
     state = %{state | messages: kept, summary: summary, last_input_tokens: nil}
 
     # A checkpoint right away, whatever the policy, so the summary is in the
     # log twice: here and on `context_compacted`. A marker like every other
     # checkpoint — replay drops the prefix from the event, not from a copy.
-    append(state.run, Events.checkpoint_saved(%{
-      "step" => state.step,
-      "message_count" => length(kept),
-      "summary" => summary
-    }))
+    append(
+      state.run,
+      Events.checkpoint_saved(%{
+        "step" => state.step,
+        "message_count" => length(kept),
+        "summary" => summary
+      })
+    )
 
     broadcast(state, :context_compacted, %{step: state.step, dropped: drop, kept: length(kept)})
     persist_conversation_messages(state)
@@ -1643,12 +1969,18 @@ defmodule Norns.Subagents.Process do
   defp served_model(_resp, state), do: state.subagent_def.model
 
   defp add_usage(state, input_tokens, output_tokens) do
-    state = %{state |
-      input_tokens: state.input_tokens + input_tokens,
-      output_tokens: state.output_tokens + output_tokens
+    state = %{
+      state
+      | input_tokens: state.input_tokens + input_tokens,
+        output_tokens: state.output_tokens + output_tokens
     }
 
-    {:ok, run} = Runs.update_run(state.run, %{input_tokens: state.input_tokens, output_tokens: state.output_tokens})
+    {:ok, run} =
+      Runs.update_run(state.run, %{
+        input_tokens: state.input_tokens,
+        output_tokens: state.output_tokens
+      })
+
     %{state | run: run}
   end
 
@@ -1751,7 +2083,11 @@ defmodule Norns.Subagents.Process do
     append(state.run, Events.run_completed(%{"output" => output}))
 
     {:ok, run} =
-      Runs.update_run(state.run, %{status: "completed", output: Content.to_column(output), failure_metadata: %{}})
+      Runs.update_run(state.run, %{
+        status: "completed",
+        output: Content.to_column(output),
+        failure_metadata: %{}
+      })
 
     state = %{state | run: run}
     state = persist_conversation_messages(state)
@@ -1777,7 +2113,8 @@ defmodule Norns.Subagents.Process do
     {:ok, run} =
       Runs.update_run(state.run, %{
         status: "failed",
-        failure_metadata: Map.put(payload, "schema_version", Norns.Runtime.EventValidator.schema_version())
+        failure_metadata:
+          Map.put(payload, "schema_version", Norns.Runtime.EventValidator.schema_version())
       })
 
     state = %{state | run: run}
@@ -1817,7 +2154,13 @@ defmodule Norns.Subagents.Process do
   defp begin_debounce(state, ms) do
     now = System.monotonic_time(:millisecond)
     timer = Process.send_after(self(), {:debounce_done, state.run.id}, ms)
-    %{state | status: :debouncing, task_timer: timer, debounce: %{ms: ms, deadline: now + ms * @burst_cap}}
+
+    %{
+      state
+      | status: :debouncing,
+        task_timer: timer,
+        debounce: %{ms: ms, deadline: now + ms * @burst_cap}
+    }
   end
 
   # Each message restarts the window, but a steady stream cannot hold the
@@ -1863,11 +2206,14 @@ defmodule Norns.Subagents.Process do
   defp note_supersede_failure(%{steer: %{policy: policy}} = state, {:error, reason}) do
     Logger.warning("Run #{state.run.id}: #{policy} fell back to queue: #{reason}")
 
-    append(state.run, Events.supersede_failed(%{
-      "input_policy" => Atom.to_string(policy),
-      "reason" => to_string(reason),
-      "step" => state.step
-    }))
+    append(
+      state.run,
+      Events.supersede_failed(%{
+        "input_policy" => Atom.to_string(policy),
+        "reason" => to_string(reason),
+        "step" => state.step
+      })
+    )
 
     %{state | steer: nil}
   end
@@ -1884,8 +2230,11 @@ defmodule Norns.Subagents.Process do
 
       abandoned =
         case state.pending_llm_task do
-          nil -> state.abandoned_llm
-          task_id -> state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {old_run.id, state.step})
+          nil ->
+            state.abandoned_llm
+
+          task_id ->
+            state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {old_run.id, state.step})
         end
 
       # Calls left open get an error result, so the history stays valid for
@@ -1916,8 +2265,16 @@ defmodule Norns.Subagents.Process do
         :interrupt ->
           # Nothing starts; what was said waits in the conversation for its
           # next run.
-          Enum.each(said, &append(old_run, Events.user_message(%{"content" => &1, "step" => state.step})))
-          state = %{state | messages: state.messages ++ Enum.map(unanswered, &%{role: "user", content: &1})}
+          Enum.each(
+            said,
+            &append(old_run, Events.user_message(%{"content" => &1, "step" => state.step}))
+          )
+
+          state = %{
+            state
+            | messages: state.messages ++ Enum.map(unanswered, &%{role: "user", content: &1})
+          }
+
           state = persist_conversation_messages(state)
           state = mark_superseded(state, policy, nil)
           {:ok, old_run.id, %{state | status: :idle}, nil}
@@ -1933,7 +2290,12 @@ defmodule Norns.Subagents.Process do
             |> Keyword.put(:supersedes_run_id, old_run.id)
 
           new_state = start_run(state, first, run_opts)
-          Enum.each(rest, &append(new_state.run, Events.user_message(%{"content" => &1, "step" => 0})))
+
+          Enum.each(
+            rest,
+            &append(new_state.run, Events.user_message(%{"content" => &1, "step" => 0}))
+          )
+
           new_state = %{new_state | interjections: rest}
 
           mark_superseded(state, policy, new_state.run.id)
@@ -1964,7 +2326,10 @@ defmodule Norns.Subagents.Process do
 
   defp mark_superseded(%{run: run} = state, policy, successor_id) do
     payload = %{"input_policy" => Atom.to_string(policy), "step" => state.step}
-    payload = if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
+
+    payload =
+      if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
+
     append(run, Events.run_superseded(payload))
 
     {:ok, run} = Runs.update_run(run, %{status: "superseded", superseded_by_run_id: successor_id})
@@ -1981,15 +2346,18 @@ defmodule Norns.Subagents.Process do
     usage = worker_usage(resp["usage"])
 
     with %Runs.Run{} = run <- Runs.get_run(run_id) do
-      append(run, Events.llm_response(%{
-        "content" => resp["content"] || "",
-        "tool_calls" => resp["tool_calls"] || [],
-        "finish_reason" => resp["finish_reason"],
-        "usage" => usage,
-        "model" => resp["model"],
-        "step" => step,
-        "superseded" => true
-      }))
+      append(
+        run,
+        Events.llm_response(%{
+          "content" => resp["content"] || "",
+          "tool_calls" => resp["tool_calls"] || [],
+          "finish_reason" => resp["finish_reason"],
+          "usage" => usage,
+          "model" => resp["model"],
+          "step" => step,
+          "superseded" => true
+        })
+      )
 
       Runs.update_run(run, %{
         input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
@@ -2039,16 +2407,39 @@ defmodule Norns.Subagents.Process do
         depth: Keyword.get(opts, :depth, 0),
         gard_id: gard_id,
         origin: Keyword.get(opts, :origin, %{}),
-        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"])
+        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"]),
+        caller: caller_for(Keyword.get(opts, :origin, %{}))
       })
 
     append(run, Events.run_started())
     {:ok, run} = Runs.update_run(run, %{status: "running"})
 
-    state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil}
+    state = %{
+      state
+      | run: run,
+        messages: messages,
+        step: 0,
+        retry_count: 0,
+        status: :running,
+        gard_id: gard_id,
+        resume_action: nil
+    }
 
     broadcast(state, :agent_started, %{run_id: run.id})
     state
+  end
+
+  # Stamped here, from the origin core built, so no caller of send_message
+  # can claim one. A run the origin names (launch, tool call, retry, fork)
+  # lends its own caller.
+  defp caller_for(origin) do
+    parent =
+      case origin["run_id"] do
+        id when is_integer(id) -> Runs.get_run(id)
+        _ -> nil
+      end
+
+    Norns.Runs.Caller.from_origin(origin, parent)
   end
 
   # A run that fails mid-step (cancelled, a tool task timed out) would persist
@@ -2067,7 +2458,10 @@ defmodule Norns.Subagents.Process do
         results =
           Enum.map(open, fn tc ->
             Map.get(in_hand, tc["id"]) ||
-              make_tool_result(state, tc, tc["name"], reason, true, %{"kind" => "unanswered", "data" => %{}})
+              make_tool_result(state, tc, tc["name"], reason, true, %{
+                "kind" => "unanswered",
+                "data" => %{}
+              })
           end)
 
         %{state | messages: state.messages ++ results}
@@ -2081,7 +2475,9 @@ defmodule Norns.Subagents.Process do
   # field take only a whole count in 0..@max_wait_seconds, and anything else
   # crashed the process. Coerce what reads as a number, clamp it into range,
   # and treat the rest as no wait at all.
-  defp wait_seconds(seconds) when is_integer(seconds), do: seconds |> max(0) |> min(@max_wait_seconds)
+  defp wait_seconds(seconds) when is_integer(seconds),
+    do: seconds |> max(0) |> min(@max_wait_seconds)
+
   defp wait_seconds(seconds) when is_float(seconds), do: wait_seconds(ceil(seconds))
 
   defp wait_seconds(seconds) when is_binary(seconds) do
@@ -2107,7 +2503,9 @@ defmodule Norns.Subagents.Process do
 
     case from_assistant do
       [%{tool_calls: calls} | _] when is_list(calls) and calls != [] ->
-        answered = for %{role: "tool"} = m <- after_assistant, into: MapSet.new(), do: m[:tool_call_id]
+        answered =
+          for %{role: "tool"} = m <- after_assistant, into: MapSet.new(), do: m[:tool_call_id]
+
         Enum.reject(calls, &MapSet.member?(answered, &1["id"]))
 
       _ ->
@@ -2115,14 +2513,17 @@ defmodule Norns.Subagents.Process do
     end
   end
 
-  defp results_in_hand(%{status: :awaiting_tools, pending_tool_tasks: %{results: results}}) when is_map(results),
-    do: results
+  defp results_in_hand(%{status: :awaiting_tools, pending_tool_tasks: %{results: results}})
+       when is_map(results),
+       do: results
 
-  defp results_in_hand(%{status: :waiting, pending_human: %{pending_results: results}}) when is_list(results),
-    do: Map.new(results, &{&1.tool_call_id, &1})
+  defp results_in_hand(%{status: :waiting, pending_human: %{pending_results: results}})
+       when is_list(results),
+       do: Map.new(results, &{&1.tool_call_id, &1})
 
-  defp results_in_hand(%{status: :waiting_timer, pending_wait: %{pending_results: results}}) when is_list(results),
-    do: Map.new(results, &{&1.tool_call_id, &1})
+  defp results_in_hand(%{status: :waiting_timer, pending_wait: %{pending_results: results}})
+       when is_list(results),
+       do: Map.new(results, &{&1.tool_call_id, &1})
 
   defp results_in_hand(_state), do: %{}
 
@@ -2135,7 +2536,10 @@ defmodule Norns.Subagents.Process do
       end
 
     if should_checkpoint do
-      maybe_invoke_test_hook(state, :before_checkpoint_write, %{context: context, step: state.step})
+      maybe_invoke_test_hook(state, :before_checkpoint_write, %{
+        context: context,
+        step: state.step
+      })
 
       # A marker, not a snapshot. The history at this point is the opening
       # history plus the events before it, which is how replay rebuilds it
@@ -2170,7 +2574,12 @@ defmodule Norns.Subagents.Process do
           state.conversation_key
         )
 
-      %{state | conversation: conversation, messages: Messages.normalize(conversation.messages), summary: conversation.summary}
+      %{
+        state
+        | conversation: conversation,
+          messages: Messages.normalize(conversation.messages),
+          summary: conversation.summary
+      }
     end
   end
 
@@ -2239,7 +2648,8 @@ defmodule Norns.Subagents.Process do
   # child run id) agreeing on a string each derived separately — and when they
   # disagreed it failed closed, killing a live run with "worker may have
   # disconnected" and leaving nothing in the log to say which side was wrong.
-  defp waiting_only_on_subagents?(%{pending_tool_tasks: %{tasks: tasks}}) when map_size(tasks) > 0 do
+  defp waiting_only_on_subagents?(%{pending_tool_tasks: %{tasks: tasks}})
+       when map_size(tasks) > 0 do
     Enum.all?(Map.values(tasks), &match?({:subagent, _}, &1))
   end
 
@@ -2247,7 +2657,9 @@ defmodule Norns.Subagents.Process do
 
   # Asked of the log, not of this process's memory, so it still answers when
   # the two have drifted apart.
-  defp live_child_run?(%{run: %{id: run_id}}) when is_integer(run_id), do: Runs.live_children?(run_id)
+  defp live_child_run?(%{run: %{id: run_id}}) when is_integer(run_id),
+    do: Runs.live_children?(run_id)
+
   defp live_child_run?(_state), do: false
 
   # Keyed by child *run* id, not child subagent id: one parent step can launch the

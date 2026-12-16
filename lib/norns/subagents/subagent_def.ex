@@ -19,6 +19,7 @@ defmodule Norns.Subagents.SubagentDef do
     subagents: %Norns.Subagents.SubagentPolicy{},
     subagent_conversation: :per_launch,
     tool_policy: %Norns.Subagents.ToolPolicy{},
+    caller_policy: %Norns.Subagents.CallerPolicy{},
     input_policy: :queue,
     debounce_ms: 0
   ]
@@ -51,6 +52,7 @@ defmodule Norns.Subagents.SubagentDef do
           subagents: Norns.Subagents.SubagentPolicy.t(),
           subagent_conversation: Norns.Subagents.SubagentConversation.t(),
           tool_policy: Norns.Subagents.ToolPolicy.t(),
+          caller_policy: Norns.Subagents.CallerPolicy.t(),
           input_policy: input_policy(),
           debounce_ms: non_neg_integer()
         }
@@ -71,10 +73,21 @@ defmodule Norns.Subagents.SubagentDef do
          {:ok, model} <- fetch_required_string(attrs, "model"),
          {:ok, system_prompt} <- fetch_required_string(attrs, "system_prompt"),
          {:ok, context_strategy} <-
-           parse_enum(attrs, "context_strategy", %{"sliding_window" => :sliding_window, "none" => :none}),
+           parse_enum(attrs, "context_strategy", %{
+             "sliding_window" => :sliding_window,
+             "none" => :none
+           }),
          {:ok, checkpoint_policy} <-
-           parse_enum(attrs, "checkpoint_policy", %{"every_step" => :every_step, "on_tool_call" => :on_tool_call, "manual" => :manual}),
-         {:ok, on_failure} <- parse_enum(attrs, "on_failure", %{"stop" => :stop, "retry_last_step" => :retry_last_step}),
+           parse_enum(attrs, "checkpoint_policy", %{
+             "every_step" => :every_step,
+             "on_tool_call" => :on_tool_call,
+             "manual" => :manual
+           }),
+         {:ok, on_failure} <-
+           parse_enum(attrs, "on_failure", %{
+             "stop" => :stop,
+             "retry_last_step" => :retry_last_step
+           }),
          {:ok, context_window} <- parse_positive_integer(attrs, "context_window"),
          {:ok, context_policy} <- parse_context_policy(attrs),
          {:ok, max_steps} <- parse_positive_integer(attrs, "max_steps"),
@@ -118,6 +131,7 @@ defmodule Norns.Subagents.SubagentDef do
       subagents: Norns.Subagents.SubagentPolicy.from_config(config),
       subagent_conversation: Norns.Subagents.SubagentConversation.from_config(config),
       tool_policy: Norns.Subagents.ToolPolicy.from_config(config),
+      caller_policy: Norns.Subagents.CallerPolicy.from_config(config),
       input_policy: parse_input_policy(config),
       debounce_ms: parse_debounce_ms(config)
     }
@@ -183,7 +197,13 @@ defmodule Norns.Subagents.SubagentDef do
     do: {:ok, value}
 
   def parse_max_tokens(%{"max_tokens" => _other}),
-    do: {:error, %{code: "invalid_field", message: "max_tokens must be a positive integer", field: "max_tokens"}}
+    do:
+      {:error,
+       %{
+         code: "invalid_field",
+         message: "max_tokens must be a positive integer",
+         field: "max_tokens"
+       }}
 
   def parse_max_tokens(_attrs), do: {:ok, nil}
 
@@ -204,19 +224,38 @@ defmodule Norns.Subagents.SubagentDef do
   end
 
   defp parse_context_policy(%{"context_policy" => _other}),
-    do: {:error, %{code: "invalid_field", message: "context_policy must be a map", field: "context_policy"}}
+    do:
+      {:error,
+       %{code: "invalid_field", message: "context_policy must be a map", field: "context_policy"}}
 
   defp parse_context_policy(_attrs), do: {:ok, nil}
 
   defp policy_integer(policy, key, default) do
     case Map.get(policy, key, default) do
-      value when is_integer(value) and value > 0 -> {:ok, value}
+      value when is_integer(value) and value > 0 ->
+        {:ok, value}
+
       value when is_binary(value) ->
         case Integer.parse(value) do
-          {parsed, ""} when parsed > 0 -> {:ok, parsed}
-          _ -> {:error, %{code: "invalid_field", message: "context_policy.#{key} must be a positive integer", field: "context_policy"}}
+          {parsed, ""} when parsed > 0 ->
+            {:ok, parsed}
+
+          _ ->
+            {:error,
+             %{
+               code: "invalid_field",
+               message: "context_policy.#{key} must be a positive integer",
+               field: "context_policy"
+             }}
         end
-      _ -> {:error, %{code: "invalid_field", message: "context_policy.#{key} must be a positive integer", field: "context_policy"}}
+
+      _ ->
+        {:error,
+         %{
+           code: "invalid_field",
+           message: "context_policy.#{key} must be a positive integer",
+           field: "context_policy"
+         }}
     end
   end
 
@@ -259,7 +298,8 @@ defmodule Norns.Subagents.SubagentDef do
         {:error, %{code: "missing_required_field", message: "#{field} is required", field: field}}
 
       _other ->
-        {:error, %{code: "invalid_field", message: "#{field} must be a non-empty string", field: field}}
+        {:error,
+         %{code: "invalid_field", message: "#{field} must be a non-empty string", field: field}}
     end
   end
 
@@ -277,7 +317,8 @@ defmodule Norns.Subagents.SubagentDef do
             {:error,
              %{
                code: "invalid_field",
-               message: "#{field} must be one of: #{allowed |> Map.keys() |> Enum.sort() |> Enum.join(", ")}",
+               message:
+                 "#{field} must be one of: #{allowed |> Map.keys() |> Enum.sort() |> Enum.join(", ")}",
                field: field
              }}
         end
@@ -296,11 +337,15 @@ defmodule Norns.Subagents.SubagentDef do
         {:ok, value}
 
       _other ->
-        {:error, %{code: "invalid_field", message: "#{field} must be a positive integer", field: field}}
+        {:error,
+         %{code: "invalid_field", message: "#{field} must be a positive integer", field: field}}
     end
   end
 
   defp parse_tools(%{"tools" => tools}) when is_list(tools), do: {:ok, tools}
-  defp parse_tools(%{"tools" => _other}), do: {:error, %{code: "invalid_field", message: "tools must be a list", field: "tools"}}
+
+  defp parse_tools(%{"tools" => _other}),
+    do: {:error, %{code: "invalid_field", message: "tools must be a list", field: "tools"}}
+
   defp parse_tools(_attrs), do: {:ok, Map.fetch!(@defaults, "tools")}
 end

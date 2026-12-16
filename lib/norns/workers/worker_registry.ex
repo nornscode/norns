@@ -229,6 +229,7 @@ defmodule Norns.Workers.WorkerRegistry do
       last_wake_at: previous[:last_wake_at],
       last_woken_at: previous[:last_woken_at] || worker.last_woken_at
     }
+
     state = put_in(state.serverless[key], entry)
 
     # Work may already be waiting for what this worker declares — a task
@@ -237,7 +238,12 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
-  def handle_call({:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features, agents}, _from, state) do
+  def handle_call(
+        {:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features,
+         agents},
+        _from,
+        state
+      ) do
     key = {account_id, worker_id}
 
     # A registration under a key that already holds a worker means a reconnect
@@ -295,7 +301,13 @@ defmodule Norns.Workers.WorkerRegistry do
         |> TaskQueue.flush("__llm__", gard: gard, agents: agents)
         |> Enum.reduce(state, fn task, pending_state ->
           push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
-          put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, account_id: account_id, type: :llm, worker_key: key})
+
+          put_in(pending_state.pending[task.task_id], %{
+            from_pid: task.from_pid,
+            account_id: account_id,
+            type: :llm,
+            worker_key: key
+          })
         end)
       else
         state
@@ -415,7 +427,8 @@ defmodule Norns.Workers.WorkerRegistry do
           agent: agent
         })
 
-        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, account_id, gard, agent, "__llm__")}
+        {:reply, {:ok, task_id, %{worker: nil, caches?: false}},
+         wake_for(state, account_id, gard, agent, "__llm__")}
     end
   end
 
@@ -428,6 +441,9 @@ defmodule Norns.Workers.WorkerRegistry do
       from_pid: Keyword.get(opts, :from_pid, self()),
       subagent_id: Keyword.get(opts, :subagent_id),
       run_id: Keyword.get(opts, :run_id),
+      # Who the run acts for (Norns.Runs.Caller), so a tool can act as that
+      # person or refuse to.
+      caller: Keyword.get(opts, :caller) || %{},
       gard: Keyword.get(opts, :gard),
       agent: Keyword.get(opts, :agent),
       # The same call re-dispatched after a worker dies carries the same key.
@@ -484,18 +500,26 @@ defmodule Norns.Workers.WorkerRegistry do
   def handle_cast({:deliver_result, task_id, payload}, state) do
     case Map.pop(state.pending, task_id) do
       {%{from_pid: pid}, pending} ->
-
         result =
           case payload do
             # LLM result — pass through the full map
-            %{"status" => "ok", "content" => _} = full -> {:ok, full}
+            %{"status" => "ok", "content" => _} = full ->
+              {:ok, full}
+
             # Tool result. `duplicate` is the worker saying it recognised the
             # idempotency key and answered from the result it kept, rather
             # than doing the side effect a second time.
-            %{"status" => "ok", "result" => result, "duplicate" => true} -> {:ok, result, :duplicate}
-            %{"status" => "ok", "result" => result} -> {:ok, result}
-            %{"status" => "error", "error" => error} -> {:error, error}
-            _ -> {:error, "invalid result payload"}
+            %{"status" => "ok", "result" => result, "duplicate" => true} ->
+              {:ok, result, :duplicate}
+
+            %{"status" => "ok", "result" => result} ->
+              {:ok, result}
+
+            %{"status" => "error", "error" => error} ->
+              {:error, error}
+
+            _ ->
+              {:error, "invalid result payload"}
           end
 
         send(pid, {:task_result, task_id, result})
@@ -613,7 +637,8 @@ defmodule Norns.Workers.WorkerRegistry do
       rescue
         e -> Logger.warning("failed to record wake of #{w.worker_id}: #{Exception.message(e)}")
       catch
-        :exit, reason -> Logger.warning("failed to record wake of #{w.worker_id}: #{inspect(reason)}")
+        :exit, reason ->
+          Logger.warning("failed to record wake of #{w.worker_id}: #{inspect(reason)}")
       end
     end)
 
@@ -628,7 +653,9 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp serves?(%ServerlessWorker{} = w, "__llm__"), do: "llm" in w.capabilities
-  defp serves?(%ServerlessWorker{} = w, tool_name), do: tool_name in ServerlessWorker.tool_names(w)
+
+  defp serves?(%ServerlessWorker{} = w, tool_name),
+    do: tool_name in ServerlessWorker.tool_names(w)
 
   # Put a tool task on a worker, or in the queue if none can take it.
   #
@@ -682,7 +709,9 @@ defmodule Norns.Workers.WorkerRegistry do
   defp tool_defs_serving(state, account_id, gard, agent) do
     connected =
       state.workers
-      |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and w.gard == gard and serves_agent?(w, agent) end)
+      |> Enum.filter(fn {{tid, _}, w} ->
+        tid == account_id and w.gard == gard and serves_agent?(w, agent)
+      end)
       |> Enum.flat_map(fn {_, worker} -> worker.tools end)
 
     declared =
@@ -768,7 +797,8 @@ defmodule Norns.Workers.WorkerRegistry do
       rescue
         e -> Logger.warning("failed to mark gard #{gard} disconnected: #{Exception.message(e)}")
       catch
-        :exit, reason -> Logger.warning("failed to mark gard #{gard} disconnected: #{inspect(reason)}")
+        :exit, reason ->
+          Logger.warning("failed to mark gard #{gard} disconnected: #{inspect(reason)}")
       end
     end)
 
@@ -785,7 +815,15 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :idempotency_key])
+    Map.take(task, [
+      :task_id,
+      :tool_name,
+      :input,
+      :subagent_id,
+      :run_id,
+      :caller,
+      :idempotency_key
+    ])
   end
 
   defp llm_task_payload(task) do
@@ -817,7 +855,9 @@ defmodule Norns.Workers.WorkerRegistry do
   defp serves_agent?(_scope, nil), do: true
   defp serves_agent?(:all, _agent), do: true
   defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
-  defp serves_agent?(%{} = worker, agent), do: serves_agent?(Map.get(worker, :agents, :all), agent)
+
+  defp serves_agent?(%{} = worker, agent),
+    do: serves_agent?(Map.get(worker, :agents, :all), agent)
 
   # Pick a worker for one task, rotating through every worker that matches
   # so consecutive tasks for the same tool land on different workers. The

@@ -19,7 +19,8 @@ defmodule NornsWeb.JSON do
       purpose: subagent.purpose,
       system_prompt: subagent.system_prompt,
       model: subagent.model,
-      context_strategy: Map.get(subagent.model_config || %{}, "context_strategy", "sliding_window"),
+      context_strategy:
+        Map.get(subagent.model_config || %{}, "context_strategy", "sliding_window"),
       context_window: Map.get(subagent.model_config || %{}, "context_window", 20),
       context_policy: Map.get(subagent.model_config || %{}, "context_policy"),
       max_steps: subagent.max_steps,
@@ -39,6 +40,7 @@ defmodule NornsWeb.JSON do
       origin_run_id: run.origin_run_id,
       superseded_by_run_id: run.superseded_by_run_id,
       origin: run.origin || %{},
+      caller: run.caller || %{},
       definition_version: run.definition_version,
       depth: run.depth,
       gard_id: run.gard_id,
@@ -59,7 +61,8 @@ defmodule NornsWeb.JSON do
   end
 
   # Dollars as a decimal string, so no client rounds them through a float.
-  defp cost(%{usd: usd, unpriced: unpriced}), do: %{usd: Decimal.to_string(usd, :normal), unpriced: unpriced}
+  defp cost(%{usd: usd, unpriced: unpriced}),
+    do: %{usd: Decimal.to_string(usd, :normal), unpriced: unpriced}
 
   # Never includes the claim token — that's returned once, on create.
   def gard(gard) do
