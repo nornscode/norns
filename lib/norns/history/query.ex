@@ -1,198 +1,319 @@
 defmodule Norns.History.Query do
   @moduledoc """
-  Read-only SQL over one Agent's history: the `history_query` built-in.
+  Structured queries over one Agent's history: the `history_query` built-in.
 
-  The model writes a SELECT against four views — `runs`, `events`,
-  `conversations`, `subagents` (schema `history`, see the
-  `AddHistoryQueryViews` migration). Postgres, not this module, keeps it in
-  scope:
+  The model sends JSON, not SQL; this module builds the Ecto query, so the
+  only things a model can ask for are the fields and filters named here, and
+  scope comes from the same base query `Norns.History.search/3` uses.
 
-    * The SQL runs on its own pool, logged in as a role whose only grants are
-      SELECT on those views. It can read no table, so naming `public.runs`
-      or `accounts` is a permission error.
-    * Each view shows only rows the current grant covers. Before the query,
-      core writes a grant (account, Agent ids, a 60 second expiry) under a
-      random token and the reader connection sets that token for its
-      transaction. The reader cannot read `history.grants`, so it cannot find
-      another query's token, and the grant is deleted when the query ends.
-    * The transaction is READ ONLY with a statement timeout, the SQL is one
-      statement wrapped as a subquery, and rows and cell sizes are capped.
+      %{
+        "from" => "events",
+        "where" => %{"tool" => "send_email", "is_error" => true, "since" => "2026-12-01"},
+        "group_by" => ["tool", "day"],
+        "order" => "count",
+        "limit" => 20
+      }
 
-  Off unless configured: set `HISTORY_DATABASE_URL` to a login that is a
-  member of `norns_history_reader` (see `docs/history.md`). While it is off
-  the tool is not offered.
+  Without `group_by` it returns rows (events in order, or runs); with it, one
+  row per group with a `count`.
   """
 
-  require Logger
+  import Ecto.Query
 
-  alias Norns.Repo
+  alias Norns.{History, Repo}
+  alias Norns.Runs.RunEvent
 
-  @pool __MODULE__.Pool
-  @max_rows 100
-  @max_cell 2_000
-  @max_sql 10_000
-  @timeout_ms 5_000
-  @grant_ttl_s 60
+  @default_limit 20
+  @max_limit 100
+  @text_chars 1_000
 
-  @views %{
-    "runs" =>
-      "id, subagent, conversation (key), status, trigger_type, task (opening message), output, error, parent_run_id, origin_run_id, origin, input_tokens, output_tokens, started_at, updated_at",
-    "events" =>
-      "run_id, sequence, event_type, tool (tool_call/tool_result), is_error (tool_result), text (plaintext of the event, null for envelope-only events), payload (jsonb, the raw event), at",
-    "conversations" => "id, key, subagent, title, summary, message_count, started_at, updated_at",
-    "subagents" => "id, name, purpose, created_at"
+  @group_fields %{
+    "events" => ~w(event_type tool is_error agent run_id conversation day),
+    "runs" => ~w(status trigger agent conversation day)
   }
 
-  @doc "Child spec for the reader pool, or nil when `history_query` is not configured."
-  def child_spec_or_nil do
-    case url() do
-      nil ->
-        nil
+  @where_keys %{
+    "events" => ~w(agent_name conversation run_id since until text event_type tool is_error from_sequence to_sequence),
+    "runs" => ~w(agent_name conversation run_id since until text status trigger)
+  }
 
-      url ->
-        opts = Ecto.Repo.Supervisor.parse_url(url)
-
-        Supervisor.child_spec(
-          {Postgrex,
-           opts
-           |> Keyword.put(:name, @pool)
-           |> Keyword.put(:pool_size, config(:pool_size, 2))
-           |> Keyword.put(:backoff_type, :exp)},
-          id: @pool
-        )
-    end
-  end
-
-  @doc "Whether `history_query` can run here."
-  def available?, do: url() != nil and Process.whereis(@pool) != nil
-
-  @doc "The views the model may query, or that the tool is off."
+  @doc "What `history_describe` tells the model about this tool."
   def describe do
-    if available?() do
-      %{
-        "tool" => "history_query",
-        "available" => true,
-        "views" => @views,
-        "rules" => "One SELECT (WITH is fine). Read only, #{div(@timeout_ms, 1000)}s timeout, first #{@max_rows} rows, cells cut at #{@max_cell} characters. Postgres SQL; payload is jsonb (payload ->> 'name')."
-      }
-    else
-      %{"tool" => "history_query", "available" => false}
-    end
+    %{
+      "tool" => "history_query",
+      "from" => %{
+        "events" => "one row per event: run_id, sequence, event_type, tool, is_error, at, agent, conversation, text",
+        "runs" => "one row per run: run_id, agent, status, trigger, conversation, task, output, error, started_at, tokens"
+      },
+      "where" => @where_keys,
+      "group_by" => @group_fields,
+      "order" => "newest (default), oldest, or count (with group_by)",
+      "limit" => "default #{@default_limit}, max #{@max_limit}"
+    }
   end
 
   @doc """
-  Run `sql` over the history of `agents` (a list of Agent ids) in the account.
+  Run a query over the history of `agents` in the account.
 
-  Returns `{:ok, %{"columns" => [...], "rows" => [[...]], "truncated" => bool}}`
-  or `{:error, reason}`, where reason is a code (`"history_query_unavailable"`,
-  `"sql_required"`, `"sql_too_long"`) or Postgres's own error message, which
-  the model can act on.
+  Returns `{:ok, %{"rows" => [...]}}` or `{:error, reason}` with a code the
+  model can act on, such as `"invalid_from"` or `"invalid_group_by: name"`.
   """
-  def run(account_id, sql, agents) when is_list(agents) do
-    with true <- available?() || {:error, "history_query_unavailable"},
-         {:ok, sql} <- clean(sql) do
-      token = 24 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
-      grant!(token, account_id, agents)
+  def run(account_id, args, agents) when is_map(args) do
+    with {:ok, from} <- parse_from(args["from"]),
+         {:ok, where} <- parse_where(from, args["where"]),
+         {:ok, group_by} <- parse_group_by(from, args["group_by"]),
+         {:ok, order} <- parse_order(args["order"], group_by),
+         {:ok, query} <- base(from, account_id, agents),
+         {:ok, query} <- apply_where(query, from, where) do
+      limit = limit(args["limit"])
 
-      try do
-        execute(token, sql)
-      after
-        Repo.query!("DELETE FROM history.grants WHERE token = $1 OR expires_at < now()", [token])
+      rows =
+        if group_by == [],
+          do: rows(query, from, order, limit),
+          else: groups(query, from, group_by, order, limit)
+
+      {:ok, %{"rows" => rows}}
+    end
+  end
+
+  def run(_account_id, _args, _agents), do: {:error, "invalid_arguments"}
+
+  # -- base queries: scoped runs, with named bindings for every field
+
+  defp base("runs", account_id, agents) do
+    {:ok,
+     from(r in subquery(History.scoped_runs(account_id, agents)),
+       as: :r,
+       left_join: s in assoc(r, :subagent),
+       as: :s,
+       left_join: c in assoc(r, :conversation),
+       as: :c
+     )}
+  end
+
+  defp base("events", account_id, agents) do
+    {:ok,
+     from(e in RunEvent,
+       as: :e,
+       join: r in subquery(History.scoped_runs(account_id, agents)),
+       as: :r,
+       on: r.id == e.run_id,
+       left_join: s in assoc(r, :subagent),
+       as: :s,
+       left_join: c in assoc(r, :conversation),
+       as: :c,
+       where: e.account_id == ^account_id
+     )}
+  end
+
+  # -- filters
+
+  defp apply_where(query, from, where) do
+    Enum.reduce_while(where, {:ok, query}, fn {key, value}, {:ok, q} ->
+      case filter(q, from, key, value) do
+        {:ok, q} -> {:cont, {:ok, q}}
+        {:error, _} = error -> {:halt, error}
       end
+    end)
+  end
+
+  defp filter(q, _from, _key, nil), do: {:ok, q}
+  defp filter(q, _from, "agent_name", name) when is_binary(name), do: {:ok, where(q, [s: s], s.name == ^name)}
+  defp filter(q, _from, "conversation", key) when is_binary(key), do: {:ok, where(q, [c: c], c.key == ^key)}
+
+  defp filter(q, _from, "run_id", id) do
+    case int(id) do
+      {:ok, id} -> {:ok, where(q, [r: r], r.id == ^id)}
+      :error -> {:error, "invalid_run_id"}
     end
   end
 
-  def run(_account_id, _sql, _agents), do: {:error, "history_query_unavailable"}
-
-  defp grant!(token, account_id, agents) do
-    Repo.query!(
-      "INSERT INTO history.grants (token, account_id, agent_ids, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
-      [token, account_id, agents, @grant_ttl_s]
-    )
-  end
-
-  defp execute(token, sql) do
-    result =
-      Postgrex.transaction(
-        @pool,
-        fn conn ->
-          Postgrex.query!(conn, "SET TRANSACTION READ ONLY", [])
-          Postgrex.query!(conn, "SET LOCAL statement_timeout = #{@timeout_ms}", [])
-          Postgrex.query!(conn, "SET LOCAL search_path = history, pg_catalog", [])
-          Postgrex.query!(conn, "SELECT set_config('norns.history_token', $1, true)", [token])
-
-          # A subquery admits one SELECT and nothing else; the newline keeps a
-          # trailing `--` comment from swallowing the wrapper.
-          case Postgrex.query(conn, "SELECT * FROM (\n#{sql}\n) AS q LIMIT #{@max_rows + 1}", []) do
-            {:ok, result} -> result
-            {:error, error} -> Postgrex.rollback(conn, error)
-          end
-        end,
-        timeout: @timeout_ms + 2_000
-      )
-
-    case result do
-      {:ok, %Postgrex.Result{columns: columns, rows: rows}} ->
-        {:ok,
-         %{
-           "columns" => columns,
-           "rows" => rows |> Enum.take(@max_rows) |> Enum.map(fn row -> Enum.map(row, &cell/1) end),
-           "truncated" => length(rows) > @max_rows
-         }}
-
-      {:error, %Postgrex.Error{postgres: %{message: message}}} ->
-        {:error, message}
-
-      {:error, %{__exception__: true} = error} ->
-        {:error, Exception.message(error)}
-
-      {:error, reason} ->
-        {:error, inspect(reason)}
-    end
-  rescue
-    error in [DBConnection.ConnectionError, Postgrex.Error] ->
-      Logger.warning("history_query failed: #{Exception.message(error)}")
-      {:error, Exception.message(error)}
-  end
-
-  defp clean(sql) when is_binary(sql) do
-    sql = sql |> String.trim() |> String.trim_trailing(";") |> String.trim()
-
-    cond do
-      sql == "" -> {:error, "sql_required"}
-      byte_size(sql) > @max_sql -> {:error, "sql_too_long"}
-      true -> {:ok, sql}
+  defp filter(q, from, key, value) when key in ["since", "until"] do
+    with {:ok, %DateTime{} = t} <- History.parse_time(value) do
+      {:ok, time_filter(q, from, key, t)}
+    else
+      _ -> {:error, "invalid_time"}
     end
   end
 
-  defp clean(_), do: {:error, "sql_required"}
-
-  defp cell(nil), do: nil
-  defp cell(value) when is_boolean(value) or is_number(value), do: value
-  defp cell(%Decimal{} = d), do: Decimal.to_string(d)
-  defp cell(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
-  defp cell(%NaiveDateTime{} = dt), do: NaiveDateTime.to_iso8601(dt)
-  defp cell(%Date{} = d), do: Date.to_iso8601(d)
-  defp cell(%Time{} = t), do: Time.to_iso8601(t)
-
-  defp cell(value) when is_binary(value) do
-    if String.valid?(value), do: truncate(value), else: "[binary]"
+  defp filter(q, "events", "text", text) when is_binary(text) do
+    {:ok,
+     where(
+       q,
+       [e: e],
+       fragment(
+         "to_tsvector('english', norns_event_text(?, ?)) @@ websearch_to_tsquery('english', ?)",
+         e.event_type,
+         e.payload,
+         ^text
+       ) and fragment("norns_event_text(?, ?) IS NOT NULL", e.event_type, e.payload)
+     )}
   end
 
-  defp cell(value) when is_map(value) or is_list(value) do
-    value |> Jason.encode!() |> truncate()
-  rescue
-    _ -> inspect(value) |> truncate()
+  defp filter(q, "runs", "text", text) when is_binary(text) do
+    {:ok,
+     where(
+       q,
+       [r: r],
+       fragment("to_tsvector('english', ? ->> 'user_message') @@ websearch_to_tsquery('english', ?)", r.input, ^text)
+     )}
   end
 
-  defp cell(value), do: value |> inspect() |> truncate()
+  defp filter(q, "events", "event_type", type) when is_binary(type), do: {:ok, where(q, [e: e], e.event_type == ^type)}
 
-  defp truncate(s) when byte_size(s) <= @max_cell, do: s
-  defp truncate(s), do: String.slice(s, 0, @max_cell) <> "…"
-
-  defp url, do: config(:url, nil)
-
-  defp config(key, default) do
-    :norns |> Application.get_env(__MODULE__, []) |> Keyword.get(key, default)
+  defp filter(q, "events", "event_type", types) when is_list(types) do
+    if Enum.all?(types, &is_binary/1),
+      do: {:ok, where(q, [e: e], e.event_type in ^types)},
+      else: {:error, "invalid_event_type"}
   end
+
+  defp filter(q, "events", "tool", tool) when is_binary(tool) do
+    {:ok, where(q, [e: e], e.event_type in ["tool_call", "tool_result"] and fragment("? ->> 'name'", e.payload) == ^tool)}
+  end
+
+  defp filter(q, "events", "is_error", flag) when is_boolean(flag) do
+    {:ok, where(q, [e: e], e.event_type == "tool_result" and fragment("(? ->> 'is_error')::boolean", e.payload) == ^flag)}
+  end
+
+  defp filter(q, "events", "from_sequence", n) when is_integer(n), do: {:ok, where(q, [e: e], e.sequence >= ^n)}
+  defp filter(q, "events", "to_sequence", n) when is_integer(n), do: {:ok, where(q, [e: e], e.sequence <= ^n)}
+  defp filter(q, "runs", "status", status) when is_binary(status), do: {:ok, where(q, [r: r], r.status == ^status)}
+  defp filter(q, "runs", "trigger", trigger) when is_binary(trigger), do: {:ok, where(q, [r: r], r.trigger_type == ^trigger)}
+  defp filter(_q, _from, key, _value), do: {:error, "invalid_where: #{key}"}
+
+  defp time_filter(q, "events", "since", t), do: where(q, [e: e], e.inserted_at >= ^t)
+  defp time_filter(q, "events", "until", t), do: where(q, [e: e], e.inserted_at <= ^t)
+  defp time_filter(q, "runs", "since", t), do: where(q, [r: r], r.inserted_at >= ^t)
+  defp time_filter(q, "runs", "until", t), do: where(q, [r: r], r.inserted_at <= ^t)
+
+  # -- plain rows
+
+  defp rows(query, "events", order, limit) do
+    dir = if order == "oldest", do: :asc, else: :desc
+
+    query
+    |> order_by([e: e], [{^dir, e.inserted_at}, {^dir, e.sequence}])
+    |> limit(^limit)
+    |> select([e: e, s: s, c: c], %{
+      "run_id" => e.run_id,
+      "sequence" => e.sequence,
+      "event_type" => e.event_type,
+      "tool" => fragment("CASE WHEN ? IN ('tool_call', 'tool_result') THEN ? ->> 'name' END", e.event_type, e.payload),
+      "is_error" => fragment("CASE WHEN ? = 'tool_result' THEN (? ->> 'is_error')::boolean END", e.event_type, e.payload),
+      "at" => e.inserted_at,
+      "agent" => s.name,
+      "conversation" => c.key,
+      "text" => fragment("left(norns_event_text(?, ?), ?)", e.event_type, e.payload, @text_chars)
+    })
+    |> Repo.all()
+    |> Enum.map(&compact/1)
+  end
+
+  defp rows(query, "runs", order, limit) do
+    dir = if order == "oldest", do: :asc, else: :desc
+
+    query
+    |> order_by([r: r], [{^dir, r.inserted_at}, {^dir, r.id}])
+    |> limit(^limit)
+    |> select([r: r, s: s, c: c], %{
+      "run_id" => r.id,
+      "agent" => s.name,
+      "status" => r.status,
+      "trigger" => r.trigger_type,
+      "conversation" => c.key,
+      "task" => fragment("left(? ->> 'user_message', ?)", r.input, @text_chars),
+      "output" => fragment("left(?, ?)", r.output, @text_chars),
+      "error" => fragment("left(? ->> 'error', ?)", r.failure_metadata, @text_chars),
+      "started_at" => r.inserted_at,
+      "tokens" => r.input_tokens + r.output_tokens
+    })
+    |> Repo.all()
+    |> Enum.map(&compact/1)
+  end
+
+  # -- grouped counts
+
+  defp groups(query, from, group_by, order, limit) do
+    fields = Map.new(group_by, &{&1, group_field(from, &1)})
+    count = count_dynamic(from)
+
+    query =
+      query
+      |> group_by(^Map.values(fields))
+      |> select(^Map.put(fields, "count", count))
+      |> limit(^limit)
+
+    query =
+      case order do
+        "count" -> order_by(query, ^[desc: count])
+        "oldest" -> order_by(query, ^Enum.map(Map.values(fields), &{:asc, &1}))
+        _ -> order_by(query, ^Enum.map(Map.values(fields), &{:desc, &1}))
+      end
+
+    Repo.all(query)
+  end
+
+  defp count_dynamic("events"), do: dynamic([e: e], count(e.id))
+  defp count_dynamic("runs"), do: dynamic([r: r], count(r.id))
+
+  defp group_field("events", "event_type"), do: dynamic([e: e], e.event_type)
+  defp group_field("events", "tool"), do: dynamic([e: e], fragment("? ->> 'name'", e.payload))
+  defp group_field("events", "is_error"), do: dynamic([e: e], fragment("(? ->> 'is_error')::boolean", e.payload))
+  defp group_field("events", "run_id"), do: dynamic([e: e], e.run_id)
+  defp group_field("events", "day"), do: dynamic([e: e], fragment("to_char(?, 'YYYY-MM-DD')", e.inserted_at))
+  defp group_field("runs", "status"), do: dynamic([r: r], r.status)
+  defp group_field("runs", "trigger"), do: dynamic([r: r], r.trigger_type)
+  defp group_field("runs", "day"), do: dynamic([r: r], fragment("to_char(?, 'YYYY-MM-DD')", r.inserted_at))
+  defp group_field(_from, "agent"), do: dynamic([s: s], s.name)
+  defp group_field(_from, "conversation"), do: dynamic([c: c], c.key)
+
+  # -- argument parsing
+
+  defp parse_from(from) when from in ["events", "runs"], do: {:ok, from}
+  defp parse_from(_), do: {:error, "invalid_from: use events or runs"}
+
+  defp parse_where(_from, nil), do: {:ok, %{}}
+
+  defp parse_where(from, where) when is_map(where) do
+    case Enum.find(Map.keys(where), &(&1 not in @where_keys[from])) do
+      nil -> {:ok, where}
+      key -> {:error, "invalid_where: #{key}"}
+    end
+  end
+
+  defp parse_where(_from, _), do: {:error, "invalid_where"}
+
+  defp parse_group_by(_from, nil), do: {:ok, []}
+  defp parse_group_by(from, field) when is_binary(field), do: parse_group_by(from, [field])
+
+  defp parse_group_by(from, fields) when is_list(fields) do
+    case Enum.find(fields, &(&1 not in @group_fields[from])) do
+      nil -> {:ok, Enum.uniq(fields)}
+      field -> {:error, "invalid_group_by: #{inspect(field)}"}
+    end
+  end
+
+  defp parse_group_by(_from, _), do: {:error, "invalid_group_by"}
+
+  defp parse_order(nil, []), do: {:ok, "newest"}
+  defp parse_order(nil, _group_by), do: {:ok, "count"}
+  defp parse_order(order, _group_by) when order in ["newest", "oldest"], do: {:ok, order}
+  defp parse_order("count", [_ | _]), do: {:ok, "count"}
+  defp parse_order(_, _), do: {:error, "invalid_order"}
+
+  defp limit(n) when is_integer(n) and n > 0, do: min(n, @max_limit)
+  defp limit(_), do: @default_limit
+
+  defp int(n) when is_integer(n), do: {:ok, n}
+
+  defp int(s) when is_binary(s) do
+    case Integer.parse(s) do
+      {n, ""} -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp int(_), do: :error
+
+  defp compact(row), do: Map.reject(row, fn {_k, v} -> is_nil(v) end)
 end

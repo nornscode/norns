@@ -6,8 +6,7 @@ defmodule Norns.Tools.Builtins do
   @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run history_describe history_search history_query)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search()] ++
-      if(Norns.History.Query.available?(), do: [history_query()], else: [])
+    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search(), history_query()]
   end
 
   @doc "Built-ins that read the Agent's history (`Norns.History`)."
@@ -170,13 +169,25 @@ defmodule Norns.Tools.Builtins do
   defp history_query do
     %Tool{
       name: "history_query",
-      description: "Run one read-only Postgres SELECT over this agent's history, for questions search can't answer: counts, timelines, every call to a tool, a run's full log. Views: runs, events (run_id, sequence, event_type, tool, is_error, text, payload jsonb, at), conversations, subagents. history_describe lists every column. At most 100 rows.",
+      description: "Query this agent's history with filters, for questions search can't answer: counts, timelines, every call to a tool, or a run's events in order. Without group_by it returns rows; with group_by it returns one row per group with a count. history_describe lists every field.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
-          "sql" => %{"type" => "string", "description" => "One SELECT statement over the history views"}
+          "from" => %{"type" => "string", "enum" => ["events", "runs"], "description" => "Query events (one per message, reply, tool call or result) or runs"},
+          "where" => %{
+            "type" => "object",
+            "description" => "Filters, all optional. Both: agent_name, conversation, run_id, since, until (ISO 8601), text (web search syntax). events: event_type (string or list), tool, is_error, from_sequence, to_sequence. runs: status, trigger.",
+            "additionalProperties" => true
+          },
+          "group_by" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "Count per group. events: event_type, tool, is_error, agent, run_id, conversation, day. runs: status, trigger, agent, conversation, day."
+          },
+          "order" => %{"type" => "string", "enum" => ["newest", "oldest", "count"], "description" => "newest (default for rows), oldest, or count (default with group_by)"},
+          "limit" => %{"type" => "integer", "description" => "How many rows (default 20, max 100)"}
         },
-        "required" => ["sql"]
+        "required" => ["from"]
       },
       source: :builtin
     }

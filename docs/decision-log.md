@@ -9,7 +9,8 @@ Last updated: 2026-12-13
 Subagents remember by searching their Agent's own run log rather than
 through a separate memory store: `history_describe`, `history_search`
 (Postgres full text over messages, replies, tool calls and results) and
-`history_query` (read-only SQL over scoped views). The log is already
+`history_query` (structured JSON queries with filters and counts; raw SQL
+deferred until agents need it). The log is already
 complete and immutable, so nothing has to decide what is worth writing
 down. Following Hatchery's finding that agentic search over raw logs beat
 specialised memory systems. See `docs/history.md`.

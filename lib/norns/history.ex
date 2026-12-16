@@ -13,7 +13,8 @@ defmodule Norns.History do
     * `search/3` — full-text search over what was said and done: messages,
       model replies, tool calls and results, outputs, errors, questions
       (Postgres `websearch_to_tsquery` over `norns_event_text/2`)
-    * `query/3` — read-only SQL over fixed views (`Norns.History.Query`)
+    * `Norns.History.Query` — structured queries (filters, group by, counts)
+      as JSON; the model never writes SQL
 
   Every read is scoped to the caller's account and Agent: a subagent sees the
   runs of every subagent in its own Agent and nothing else. Content a worker
@@ -288,10 +289,11 @@ defmodule Norns.History do
 
   defp required_query(_), do: {:error, "query_required"}
 
-  defp parse_time(nil), do: {:ok, nil}
-  defp parse_time(""), do: {:ok, nil}
+  @doc false
+  def parse_time(nil), do: {:ok, nil}
+  def parse_time(""), do: {:ok, nil}
 
-  defp parse_time(value) when is_binary(value) do
+  def parse_time(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _} ->
         {:ok, dt}
@@ -304,7 +306,7 @@ defmodule Norns.History do
     end
   end
 
-  defp parse_time(_), do: {:error, "invalid_time"}
+  def parse_time(_), do: {:error, "invalid_time"}
 
   defp parse_types(nil), do: {:ok, :all}
   defp parse_types([]), do: {:ok, :all}

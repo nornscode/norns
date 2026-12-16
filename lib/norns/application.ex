@@ -11,7 +11,6 @@ defmodule Norns.Application do
 
     children = [
       Norns.Repo,
-      Norns.History.Query.child_spec_or_nil(),
       {Oban, Application.fetch_env!(:norns, Oban)},
       {Phoenix.PubSub, name: Norns.PubSub},
       {Registry, keys: :unique, name: Norns.SubagentRegistry},
@@ -24,8 +23,6 @@ defmodule Norns.Application do
       NornsWeb.Telemetry,
       NornsWeb.Endpoint
     ]
-
-    children = Enum.reject(children, &is_nil/1)
 
     opts = [strategy: :one_for_one, name: Norns.Supervisor]
     result = Supervisor.start_link(children, opts)

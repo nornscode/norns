@@ -734,7 +734,7 @@ defmodule Norns.Subagents.Process do
               Norns.History.search(state.account_id, args, agent_scope(state))
 
             "history_query" ->
-              Norns.History.Query.run(state.account_id, args["sql"], agent_scope(state))
+              Norns.History.Query.run(state.account_id, args, agent_scope(state))
           end
         end
 

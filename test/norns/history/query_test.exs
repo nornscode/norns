@@ -1,95 +1,108 @@
 defmodule Norns.History.QueryTest do
-  # The reader pool is its own login, so it only sees committed rows: these
-  # tests write outside the sandbox and clean up after themselves.
-  use ExUnit.Case, async: false
+  use Norns.DataCase, async: true
 
-  alias Ecto.Adapters.SQL.Sandbox
-  alias Norns.{Accounts, Agents, Repo, Runs, Subagents}
+  alias Norns.{Agents, Runs}
   alias Norns.History.Query
 
   setup do
-    fixtures =
-      Sandbox.unboxed_run(Repo, fn ->
-        {:ok, account} = Accounts.create_account(%{name: "History", slug: "history-#{System.unique_integer([:positive])}"})
-        {:ok, other_agent} = Agents.create_agent(account.id, %{name: "other", slug: "other"})
-        {:ok, other_account} = Accounts.create_account(%{name: "Other", slug: "other-#{System.unique_integer([:positive])}"})
+    account = create_account()
+    subagent = create_subagent(account, %{name: "steward"})
+    {:ok, other_agent} = Agents.create_agent(account.id, %{name: "other", slug: "other"})
+    outsider = create_subagent(account, %{name: "outsider", agent_id: other_agent.id})
 
-        mine = subagent(account.id, "steward", nil)
-        theirs = subagent(account.id, "outsider", other_agent.id)
-        foreign = subagent(other_account.id, "foreign", nil)
+    r1 = run(account, subagent, %{status: "completed", input: %{"user_message" => "email Bob about the invoice"}})
+    r2 = run(account, subagent, %{status: "failed", failure_metadata: %{"error" => "smtp down"}})
+    o = run(account, outsider, %{status: "completed"})
 
-        for {s, text} <- [{mine, "my words"}, {theirs, "their words"}, {foreign, "foreign words"}] do
-          {:ok, run} = Runs.create_run(%{account_id: s.account_id, subagent_id: s.id, trigger_type: "message", status: "completed", input: %{"user_message" => text}})
-          {:ok, _} = Runs.append_event(run, %{event_type: "user_message", payload: %{"content" => text, "step" => 0}})
-        end
+    for {r, ok?} <- [{r1, true}, {r2, false}, {r2, false}, {o, false}] do
+      call(r, "send_email", ok?)
+    end
 
-        %{account: account, other_account: other_account, mine: mine}
-      end)
-
-    on_exit(fn ->
-      Sandbox.unboxed_run(Repo, fn ->
-        for id <- [fixtures.account.id, fixtures.other_account.id] do
-          Repo.query!("DELETE FROM run_events WHERE account_id = $1", [id])
-          Repo.query!("DELETE FROM runs WHERE account_id = $1", [id])
-          Repo.query!("DELETE FROM subagents WHERE account_id = $1", [id])
-          Repo.query!("DELETE FROM agents WHERE account_id = $1", [id])
-          Repo.query!("DELETE FROM accounts WHERE id = $1", [id])
-        end
-      end)
-    end)
-
-    Map.put(fixtures, :scope, [fixtures.mine.agent_id])
+    %{account: account, scope: [subagent.agent_id], r1: r1, r2: r2}
   end
 
-  defp subagent(account_id, name, agent_id) do
-    attrs = %{account_id: account_id, name: name, system_prompt: "x", status: "idle"}
-    attrs = if agent_id, do: Map.put(attrs, :agent_id, agent_id), else: attrs
-    {:ok, s} = Subagents.create_subagent(attrs)
-    s
+  defp run(account, subagent, attrs) do
+    {:ok, run} = Runs.create_run(Map.merge(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "message"}, attrs))
+    run
   end
 
-  defp run(ctx, sql), do: Sandbox.unboxed_run(Repo, fn -> Query.run(ctx.account.id, sql, ctx.scope) end)
+  defp call(run, tool, ok?) do
+    id = "c#{System.unique_integer([:positive])}"
 
-  test "is available in test", do: assert(Query.available?())
+    {:ok, _} =
+      Runs.append_event(run, %{
+        event_type: "tool_call",
+        payload: %{"name" => tool, "arguments" => %{"to" => "bob"}, "tool_call_id" => id, "step" => 1}
+      })
 
-  test "reads only the Agent's own rows", ctx do
-    assert {:ok, %{"columns" => ["subagent", "task"], "rows" => [["steward", "my words"]]}} =
-             run(ctx, "SELECT subagent, task FROM runs")
-
-    assert {:ok, %{"rows" => [["my words"]]}} = run(ctx, "SELECT text FROM events WHERE event_type = 'user_message';")
-    assert {:ok, %{"rows" => [[1]]}} = run(ctx, "select count(*)::int from subagents")
+    {:ok, _} =
+      Runs.append_event(run, %{
+        event_type: "tool_result",
+        payload: %{
+          "name" => tool,
+          "content" => if(ok?, do: "sent", else: "smtp error"),
+          "is_error" => not ok?,
+          "tool_call_id" => id,
+          "step" => 1
+        }
+      })
   end
 
-  test "cannot read tables or the grants", ctx do
-    assert {:error, msg} = run(ctx, "SELECT * FROM public.runs")
-    assert msg =~ "permission denied"
-    assert {:error, msg} = run(ctx, "SELECT * FROM history.grants")
-    assert msg =~ "permission denied"
-    assert {:error, _} = run(ctx, "SELECT * FROM accounts")
+  test "counts failing tool results, within the Agent only", %{account: account, scope: scope} do
+    assert {:ok, %{"rows" => rows}} =
+             Query.run(
+               account.id,
+               %{"from" => "events", "where" => %{"event_type" => "tool_result"}, "group_by" => ["tool", "is_error"]},
+               scope
+             )
+
+    assert rows == [
+             %{"tool" => "send_email", "is_error" => true, "count" => 2},
+             %{"tool" => "send_email", "is_error" => false, "count" => 1}
+           ]
   end
 
-  test "cannot write or run a second statement", ctx do
-    assert {:error, _} = run(ctx, "SELECT 1; DELETE FROM runs")
-    assert {:error, _} = run(ctx, "WITH d AS (DELETE FROM runs RETURNING id) SELECT * FROM d")
+  test "filters events and returns rows in order", %{account: account, scope: scope, r2: r2} do
+    {:ok, %{"rows" => rows}} =
+      Query.run(account.id, %{"from" => "events", "where" => %{"run_id" => r2.id}, "order" => "oldest"}, scope)
+
+    sequences = Enum.map(rows, & &1["sequence"])
+    assert sequences == Enum.sort(sequences)
+    assert length(rows) == 4
+    assert Enum.all?(rows, &(&1["agent"] == "steward"))
+
+    {:ok, %{"rows" => errors}} =
+      Query.run(account.id, %{"from" => "events", "where" => %{"tool" => "send_email", "is_error" => true}}, scope)
+
+    assert length(errors) == 2
+    assert Enum.all?(errors, &(&1["text"] =~ "smtp error"))
   end
 
-  test "a forged token sees nothing", ctx do
-    assert {:ok, %{"rows" => [[0]]}} =
-             run(ctx, "SELECT count(*)::int FROM (SELECT set_config('norns.history_token', 'guess', true)) t, runs")
+  test "queries runs by status and text", %{account: account, scope: scope, r1: r1} do
+    assert {:ok, %{"rows" => [%{"run_id" => id, "task" => "email Bob about the invoice"}]}} =
+             Query.run(account.id, %{"from" => "runs", "where" => %{"text" => "invoice"}}, scope)
+
+    assert id == r1.id
+
+    assert {:ok, %{"rows" => [%{"error" => "smtp down", "status" => "failed"}]}} =
+             Query.run(account.id, %{"from" => "runs", "where" => %{"status" => "failed"}}, scope)
+
+    assert {:ok, %{"rows" => rows}} = Query.run(account.id, %{"from" => "runs", "group_by" => ["status", "day"]}, scope)
+    assert Enum.sort(Enum.map(rows, & &1["status"])) == ["completed", "failed"]
+    assert Enum.all?(rows, &(&1["day"] =~ ~r/^\d{4}-\d{2}-\d{2}$/))
   end
 
-  test "times out a slow query", ctx do
-    assert {:error, msg} = run(ctx, "SELECT pg_sleep(10)")
-    assert msg =~ "statement timeout"
+  test "never sees another account", %{scope: scope} do
+    other = create_account()
+    assert {:ok, %{"rows" => []}} = Query.run(other.id, %{"from" => "events"}, scope)
   end
 
-  test "leaves no grant behind", ctx do
-    run(ctx, "SELECT 1")
-    assert %{rows: [[0]]} = Sandbox.unboxed_run(Repo, fn -> Repo.query!("SELECT count(*) FROM history.grants") end)
-  end
-
-  test "caps rows", ctx do
-    assert {:ok, %{"rows" => rows, "truncated" => true}} = run(ctx, "SELECT generate_series(1, 500)")
-    assert length(rows) == 100
+  test "rejects unknown fields", %{account: account, scope: scope} do
+    assert {:error, "invalid_from" <> _} = Query.run(account.id, %{"from" => "accounts"}, scope)
+    assert {:error, "invalid_where: payload"} = Query.run(account.id, %{"from" => "events", "where" => %{"payload" => "x"}}, scope)
+    assert {:error, "invalid_where: status"} = Query.run(account.id, %{"from" => "events", "where" => %{"status" => "failed"}}, scope)
+    assert {:error, "invalid_group_by" <> _} = Query.run(account.id, %{"from" => "runs", "group_by" => ["tool"]}, scope)
+    assert {:error, "invalid_order"} = Query.run(account.id, %{"from" => "runs", "order" => "count"}, scope)
+    assert {:error, "invalid_time"} = Query.run(account.id, %{"from" => "runs", "where" => %{"since" => "yesterday"}}, scope)
   end
 end
