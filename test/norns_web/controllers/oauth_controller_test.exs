@@ -127,7 +127,7 @@ defmodule NornsWeb.OAuthControllerTest do
 
     assert ctx.admin |> delete("/api/v2/oauth/grants/#{g["id"]}") |> response(204)
 
-    assert {:error, :not_connected} =
+    assert {:error, :not_connected, _link} =
              OAuth.token_for(ctx.account.id, ctx.pls.id, "google", "slack-acme:U1")
   end
 

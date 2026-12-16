@@ -544,8 +544,11 @@ defmodule Norns.Subagents.Process do
     {schedule_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.schedule_names() end)
 
-    {launch_subagent_blocks, regular_blocks} =
+    {launch_subagent_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
+
+    {ask_agent_blocks, regular_blocks} =
+      Enum.split_with(remaining, fn block -> block["name"] == "ask_agent" end)
 
     denied_results = resolve_denied_tools(state, denied_blocks, log_calls?)
 
@@ -562,7 +565,14 @@ defmodule Norns.Subagents.Process do
     {launch_results, launch_pending, state} =
       resolve_launch_subagents(state, launch_subagent_blocks, log_calls?)
 
-    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ launch_results
+    # ask_agent — a launch into another Agent, through a grant
+    {ask_agent_results, ask_agent_pending, state} =
+      resolve_ask_agents(state, ask_agent_blocks, log_calls?)
+
+    launch_pending = launch_pending ++ ask_agent_pending
+
+    sync_results =
+      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ launch_results ++ ask_agent_results
 
     # Idempotency keys are derived from the run, the step, and the tool call
     # id — all of which survive in the log — so a call re-dispatched after a
@@ -584,8 +594,8 @@ defmodule Norns.Subagents.Process do
     # Personal sign-ins (Norns.OAuth): a tool that acts with the person's own
     # account gets their access token, or the run parks on it and asks them
     # to sign in, the way ask_human parks.
-    {regular_blocks, credential_results, ask_blocks, credentials} =
-      resolve_credentials(state, regular_blocks, offered, ask_blocks, log_calls?)
+    {regular_blocks, credential_results, ask_blocks} =
+      resolve_sign_ins(state, regular_blocks, offered, ask_blocks, log_calls?)
 
     sync_results = sync_results ++ credential_results
 
@@ -618,16 +628,29 @@ defmodule Norns.Subagents.Process do
     if has_async do
       worker_pending =
         Enum.map(all_async_blocks, fn tc ->
+          credentials =
+            Norns.Credentials.stand_ins(
+              state.account_id,
+              subagent_agent(state),
+              state.subagent_def.tool_policy.credentials,
+              %{
+                run_id: state.run.id,
+                task_id: tc["id"],
+                caller: state.run.caller,
+                owners: state.subagent_def.caller_policy.owners
+              }
+            )
+
           {:ok, task_id} =
             WorkerRegistry.dispatch_task(state.account_id, tc["name"], tc["arguments"],
               from_pid: self(),
               subagent_id: state.subagent_id,
               run_id: state.run.id,
               caller: state.run.caller,
+              credentials: credentials,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
-              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key),
-              credentials: Map.get(credentials, tc["id"])
+              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
             )
 
           {task_id, {:worker, tc}}
@@ -657,28 +680,34 @@ defmodule Norns.Subagents.Process do
     end
   end
 
-  # Each call to a tool that declared `credentials` gets the access tokens of
-  # the person the run acts for. A call whose person has not signed in
-  # becomes the run's question (the first one only, and not beside an
-  # ask_human: one question at a time); any other such call, and a call with
-  # no person or no app set up, gets an error result the model can act on.
-  defp resolve_credentials(state, blocks, offered, ask_blocks, log_calls?) do
-    needs = Map.new(offered, &{&1.name, Map.get(&1, :credentials) || []})
+  # Personal sign-ins before dispatch. A tool that declares the credentials
+  # it uses (`credentials: ["gmail"]`) is checked against the OAuth ones among
+  # them (`Norns.Credentials` rows with an `oauth_provider` that this
+  # subagent names): when the person the run acts for has not signed in,
+  # the call is not sent, since the gateway could only refuse it. Instead it
+  # becomes the run's question, with a sign-in link (the first such call
+  # only, and not beside an ask_human: one question at a time). Any other
+  # such call, and a call with no person behind it or no app set up, gets an
+  # error result the model can act on. The token itself reaches the tool
+  # only through the gateway, as for any credential.
+  defp resolve_sign_ins(state, blocks, offered, ask_blocks, log_calls?) do
+    declared = Map.new(offered, &{&1.name, Map.get(&1, :credentials) || []})
+    named = state.subagent_def.tool_policy.credentials || []
 
-    if Enum.all?(blocks, &(Map.get(needs, &1["name"], []) == [])) do
-      {blocks, [], ask_blocks, %{}}
+    if Enum.all?(blocks, &((Map.get(declared, &1["name"], []) -- (Map.get(declared, &1["name"], []) -- named)) == [])) do
+      {blocks, [], ask_blocks}
     else
       agent_id = subagent_agent(state)
       person = Norns.OAuth.person_for(state.run.caller, state.subagent_def.caller_policy.owners)
+      providers = oauth_providers(state.account_id, agent_id, named)
 
-      {ready, results, asks, creds} =
-        Enum.reduce(blocks, {[], [], ask_blocks, %{}}, fn block, {ready, results, asks, creds} ->
-          case credentials_for(needs[block["name"]] || [], state.account_id, agent_id, person) do
-            {:ok, map} when map == %{} ->
-              {[block | ready], results, asks, creds}
+      {ready, results, asks} =
+        Enum.reduce(blocks, {[], [], ask_blocks}, fn block, {ready, results, asks} ->
+          wanted = (declared[block["name"]] || []) |> Enum.map(&providers[&1]) |> Enum.reject(&is_nil/1)
 
-            {:ok, map} ->
-              {[block | ready], results, asks, Map.put(creds, block["id"], map)}
+          case sign_in_state(wanted, state.account_id, agent_id, person) do
+            :ok ->
+              {[block | ready], results, asks}
 
             {:sign_in, provider} ->
               link = Norns.OAuth.sign_in_link(state.account_id, agent_id, provider, person, state.run.id)
@@ -686,36 +715,44 @@ defmodule Norns.Subagents.Process do
 
               if asks == [] do
                 question = "To do that I need access to your #{label} account. Connect it here: #{link}"
-                {ready, results, [Map.merge(block, %{"credential" => provider.name, "credential_question" => question})], creds}
+                {ready, results, [Map.merge(block, %{"credential" => provider.name, "credential_question" => question})]}
               else
                 content = "#{label} isn't connected for #{person["name"] || person["id"]}. Ask them to open #{link} and then call #{block["name"]} again."
-                {ready, [credential_error(state, block, "credential_missing", provider.name, content, log_calls?) | results], asks, creds}
+                {ready, [credential_error(state, block, "credential_missing", provider.name, content, log_calls?) | results], asks}
               end
 
             {:error, reason, name} ->
               content = Norns.OAuth.explain(reason, name)
-              {ready, [credential_error(state, block, "credential_unavailable", name, content, log_calls?) | results], asks, creds}
+              {ready, [credential_error(state, block, "credential_unavailable", name, content, log_calls?) | results], asks}
           end
         end)
 
-      {Enum.reverse(ready), Enum.reverse(results), asks, creds}
+      {Enum.reverse(ready), Enum.reverse(results), asks}
     end
   end
 
-  defp credentials_for([], _account_id, _agent_id, _person), do: {:ok, %{}}
-  defp credentials_for([name | _], _account_id, _agent_id, nil), do: {:error, :needs_person, name}
+  # Credential name => OAuth app name, for the OAuth credentials among `names`
+  # this Agent may use.
+  defp oauth_providers(account_id, agent_id, names) do
+    account_id
+    |> Norns.Credentials.list_credentials()
+    |> Enum.filter(&(&1.name in names and &1.oauth_provider != nil and Norns.Credentials.usable_by?(&1, agent_id)))
+    |> Map.new(&{&1.name, &1.oauth_provider})
+  end
 
-  defp credentials_for(names, account_id, agent_id, person) do
-    Enum.reduce_while(names, {:ok, %{}}, fn name, {:ok, acc} ->
-      case Norns.OAuth.credential_for(account_id, agent_id, name, person["id"]) do
-        {:ok, cred} ->
-          {:cont, {:ok, Map.put(acc, name, cred)}}
+  defp sign_in_state([], _account_id, _agent_id, _person), do: :ok
+  defp sign_in_state([name | _], _account_id, _agent_id, nil), do: {:error, :needs_person, name}
 
-        {:error, :no_provider} ->
+  defp sign_in_state(names, account_id, agent_id, person) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      case Norns.OAuth.provider_for(account_id, agent_id, name) do
+        nil ->
           {:halt, {:error, :no_provider, name}}
 
-        {:error, _} ->
-          {:halt, {:sign_in, Norns.OAuth.provider_for(account_id, agent_id, name)}}
+        provider ->
+          if Norns.OAuth.connected?(agent_id, provider, person["id"]),
+            do: {:cont, :ok},
+            else: {:halt, {:sign_in, provider}}
       end
     end)
   end
@@ -970,7 +1007,7 @@ defmodule Norns.Subagents.Process do
   defp reattach_subagent(block, child_run_id, {results, pending, st}) do
     case Runs.get_run(child_run_id) do
       nil ->
-        result = make_system_result(st, block, "launch_agent", "subagent_missing", %{"run_id" => child_run_id}, "", true)
+        result = make_system_result(st, block, launch_tool(block), "subagent_missing", %{"run_id" => child_run_id}, "", true)
         {results ++ [result], pending, st}
 
       child_run ->
@@ -982,30 +1019,51 @@ defmodule Norns.Subagents.Process do
     end
   end
 
-  defp reattach_to_status(block, %{status: "completed"} = child_run, {results, pending, st}) do
-    {kind, data, content} = subagent_outcome(child_run.id, "completed", child_run.output)
-    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, false)], pending, st}
-  end
-
-  defp reattach_to_status(block, %{status: "failed"} = child_run, {results, pending, st}) do
-    error = get_in(child_run.failure_metadata, ["error"]) || "sub-agent run failed"
-    {kind, data, content} = subagent_outcome(child_run.id, "failed", error)
-    {results ++ [make_system_result(st, block, "launch_agent", kind, data, content, true)], pending, st}
+  defp reattach_to_status(block, %{status: status} = child_run, {results, pending, st}) when status in ["completed", "failed"] do
+    {ok_or_error, {:kind, kind, data, content}} = child_result(pending_entry(block), child_run, status)
+    {results ++ [make_system_result(st, block, launch_tool(block), kind, data, content, ok_or_error == :error)], pending, st}
   end
 
   defp reattach_to_status(block, child_run, {results, pending, st}) do
-    ensure_child_running(child_run)
-    task_id = "subagent_#{block["id"]}"
+    entry = pending_entry(block)
 
-    st =
-      put_in(st.pending_subagents[child_run.id], %{
-        task_id: task_id,
-        run_id: child_run.id,
-        tool_call_id: block["id"]
-      })
-
-    {results, pending ++ [{task_id, {:subagent, block}}], st}
+    if entry.ask && deadline_passed?(entry.ask) do
+      # The deadline passed while this process was down.
+      {:ok, {:kind, kind, data, content}} = ask_timed_out(entry.ask, child_run.id)
+      cancel_asked_run(child_run.id)
+      {results ++ [make_system_result(st, block, "ask_agent", kind, data, content, false)], pending, st}
+    else
+      ensure_child_running(child_run)
+      task_id = "subagent_#{block["id"]}"
+      entry = %{entry | task_id: task_id, run_id: child_run.id, tool_call_id: block["id"]}
+      st = put_in(st.pending_subagents[child_run.id], arm_ask_deadline(entry))
+      {results, pending ++ [{task_id, {:subagent, block}}], st}
+    end
   end
+
+  defp launch_tool(%{"name" => "ask_agent"}), do: "ask_agent"
+  defp launch_tool(_block), do: "launch_agent"
+
+  # What a parked parent keeps per child run. `ask` is set for an ask_agent
+  # call: who was asked, at which door, and the deadline.
+  defp pending_entry(%{"name" => "ask_agent"} = block) do
+    args = block["arguments"] || %{}
+    ask = block["ask"] || %{}
+
+    %{
+      task_id: nil,
+      run_id: nil,
+      tool_call_id: block["id"],
+      ask: %{
+        agent: ask["agent"] || args["agent"],
+        door: ask["door"] || args["door"],
+        deadline_at: parse_deadline(block["deadline_at"]),
+        timer: nil
+      }
+    }
+  end
+
+  defp pending_entry(block), do: %{task_id: nil, run_id: nil, tool_call_id: block["id"], ask: nil}
 
   # A partial crash can leave the parent resumed and the child not. Nothing else
   # will restart it, so the parent would wait out the task timeout for a result
@@ -1130,7 +1188,8 @@ defmodule Norns.Subagents.Process do
               put_in(st.pending_subagents[child_run_id], %{
                 task_id: task_id,
                 run_id: child_run_id,
-                tool_call_id: block["id"]
+                tool_call_id: block["id"],
+                ask: nil
               })
 
             {results, pending ++ [{task_id, {:subagent, synthetic_tc}}], st}
@@ -1151,6 +1210,216 @@ defmodule Norns.Subagents.Process do
         end
     end
   end
+
+  # -- ask_agent ---------------------------------------------------------------
+  #
+  # launch_agent across Agents. The target is another Agent of the account,
+  # at one of its declared doors, and only through a grant
+  # (`Norns.Agents.Grants`). The child run starts on the door's subagent in
+  # a conversation of its own; its caller is this subagent (kind `agent`,
+  # via `ask`), acting for whoever this run acts for. The parent parks like
+  # a launch, with a deadline: a door may wait hours on its own human.
+
+  @default_ask_minutes 240
+  @max_ask_minutes 7 * 24 * 60
+
+  defp resolve_ask_agents(state, blocks, log_calls?) do
+    Enum.reduce(blocks, {[], [], state}, fn block, acc ->
+      case block["child_run_id"] do
+        nil -> ask_child(block, log_calls?, acc)
+        child_run_id -> reattach_subagent(block, child_run_id, acc)
+      end
+    end)
+  end
+
+  defp ask_child(block, log_calls?, {results, pending, st}) do
+    if log_calls? do
+      append(st.run, Events.tool_call(%{
+        "tool_call_id" => block["id"],
+        "name" => "ask_agent",
+        "arguments" => block["arguments"] || %{},
+        "step" => st.step
+      }))
+    end
+
+    args = block["arguments"] || %{}
+    slug = blank_to_nil(args["agent"])
+    door = blank_to_nil(args["door"])
+    message = args["message"] || ""
+    data = %{"agent" => slug, "door" => door}
+
+    from_agent = subagent_agent(st) && Norns.Agents.get_agent(st.account_id, subagent_agent(st))
+    child_depth = (st.run && st.run.depth && st.run.depth + 1) || 1
+    policy = st.subagent_def.subagents
+
+    resolution =
+      cond do
+        is_nil(from_agent) -> {:error, :no_grant}
+        match?({:error, _}, SubagentPolicy.authorize_depth(policy, child_depth)) -> {:error, :max_depth}
+        true -> Norns.Agents.Grants.resolve(st.account_id, from_agent.id, slug, door)
+      end
+
+    case resolution do
+      {:ok, target} ->
+        start_ask(block, target, from_agent, message, child_depth, {results, pending, st})
+
+      {:error, :no_grant} ->
+        append_ask_denied(st, slug, door, "no_grant")
+        {results ++ [make_system_result(st, block, "ask_agent", "ask_no_grant", data, "", true)], pending, st}
+
+      {:error, {:door_required, doors}} ->
+        data = Map.put(data, "doors", doors)
+        {results ++ [make_system_result(st, block, "ask_agent", "ask_door_required", data, "", true)], pending, st}
+
+      {:error, :max_depth} ->
+        append_ask_denied(st, slug, door, "max_depth")
+        data = Map.merge(data, %{"reason" => "max_depth", "max_depth" => policy.max_depth})
+        {results ++ [make_system_result(st, block, "ask_agent", "ask_failed", data, "", true)], pending, st}
+    end
+  end
+
+  defp start_ask(block, target, from_agent, message, child_depth, {results, pending, st}) do
+    %{agent: to, door: door, subagent: door_subagent} = target
+    data = %{"agent" => to.slug, "door" => door}
+
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{door_subagent.id}")
+
+    spawn_opts = [
+      conversation_key: "ask:#{st.run.id}:#{block["id"]}",
+      parent_run_id: st.run.id,
+      depth: child_depth,
+      origin: %{"kind" => "ask", "run_id" => st.run.id, "agent" => from_agent.slug, "door" => door}
+    ]
+
+    case Norns.Subagents.Registry.send_message(st.account_id, door_subagent.id, message, spawn_opts) do
+      {:ok, child_run_id} ->
+        deadline_at = DateTime.add(DateTime.utc_now(), ask_minutes(block) * 60, :second)
+
+        append(st.run, Events.subagent_launched(%{
+          "tool_call_id" => block["id"],
+          "tool" => "ask_agent",
+          "child_agent_name" => door_subagent.name,
+          "child_run_id" => to_string(child_run_id),
+          "agent" => to.slug,
+          "door" => door,
+          "deadline_at" => DateTime.to_iso8601(deadline_at),
+          "step" => st.step
+        }))
+
+        broadcast(st, :tool_call, %{name: "ask_agent", arguments: block["arguments"]})
+
+        task_id = "subagent_#{block["id"]}"
+        synthetic_tc = %{"id" => block["id"], "name" => "ask_agent", "arguments" => block["arguments"]}
+
+        entry = %{
+          task_id: task_id,
+          run_id: child_run_id,
+          tool_call_id: block["id"],
+          ask: %{agent: to.slug, door: door, deadline_at: deadline_at, timer: nil}
+        }
+
+        st = put_in(st.pending_subagents[child_run_id], arm_ask_deadline(entry))
+        {results, pending ++ [{task_id, {:subagent, synthetic_tc}}], st}
+
+      {:error, :agent_paused} ->
+        data = Map.put(data, "reason", "agent_paused")
+        {results ++ [make_system_result(st, block, "ask_agent", "ask_failed", data, "", true)], pending, st}
+
+      {:error, reason} ->
+        data = Map.put(data, "reason", inspect(reason))
+        {results ++ [make_system_result(st, block, "ask_agent", "ask_failed", data, "", true)], pending, st}
+    end
+  end
+
+  defp ask_minutes(block) do
+    case get_in(block, ["arguments", "deadline_minutes"]) do
+      n when is_integer(n) and n > 0 -> min(n, @max_ask_minutes)
+      _ -> @default_ask_minutes
+    end
+  end
+
+  defp append_ask_denied(st, slug, door, reason) do
+    payload =
+      %{
+        "requesting_agent_id" => st.subagent_id,
+        "requesting_agent_name" => (st.subagent && st.subagent.name) || "",
+        "target_agent" => slug,
+        "door" => door,
+        "reason" => reason,
+        "step" => st.step
+      }
+      |> Map.reject(fn {_k, v} -> is_nil(v) end)
+
+    append(st.run, Events.build("ask_agent_denied", payload))
+  end
+
+  defp arm_ask_deadline(%{ask: %{deadline_at: %DateTime{} = at} = ask, run_id: run_id} = entry) do
+    ms = max(DateTime.diff(at, DateTime.utc_now(), :millisecond), 0)
+    %{entry | ask: %{ask | timer: Process.send_after(self(), {:ask_deadline, run_id}, ms)}}
+  end
+
+  defp arm_ask_deadline(entry), do: entry
+
+  defp deadline_passed?(%{deadline_at: %DateTime{} = at}), do: DateTime.compare(at, DateTime.utc_now()) != :gt
+  defp deadline_passed?(_ask), do: false
+
+  defp parse_deadline(%DateTime{} = at), do: at
+
+  defp parse_deadline(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _} -> at
+      _ -> nil
+    end
+  end
+
+  defp parse_deadline(_), do: nil
+
+  defp ask_data(ask, run_id), do: %{"run_id" => run_id, "agent" => ask.agent, "door" => ask.door}
+
+  defp ask_timed_out(ask, run_id), do: {:ok, {:kind, "ask_timed_out", ask_data(ask, run_id), ""}}
+
+  # Nobody waits for the answer any more; stop the door's run so it doesn't
+  # keep working (or keep its human waiting) for nothing.
+  defp cancel_asked_run(run_id) do
+    case Runs.get_run(run_id) do
+      nil -> :ok
+      run -> Norns.Runs.Cancel.cancel(run)
+    end
+  end
+
+  # The tool result for a child run that ended. A launch reports completed /
+  # failed; an ask reports answered, declined (the door's run was cancelled:
+  # its owner or worker said no) or failed.
+  defp child_result(%{ask: nil}, child_run, "completed") do
+    {:ok, {:kind, "subagent_completed", %{"run_id" => child_run.id, "status" => "completed"}, child_run.output || ""}}
+  end
+
+  defp child_result(%{ask: nil}, child_run, "failed") do
+    error = get_in(child_run.failure_metadata, ["error"]) || "sub-agent run failed"
+    {:error, {:kind, "subagent_failed", %{"run_id" => child_run.id, "status" => "failed"}, error}}
+  end
+
+  defp child_result(%{ask: ask}, child_run, "completed") do
+    {:ok, {:kind, "ask_answered", ask_data(ask, child_run.id), child_run.output || ""}}
+  end
+
+  defp child_result(%{ask: ask}, child_run, "failed") do
+    if get_in(child_run.failure_metadata, ["error_code"]) == "cancelled" do
+      {:ok, {:kind, "ask_declined", ask_data(ask, child_run.id), ""}}
+    else
+      error = get_in(child_run.failure_metadata, ["error"]) || "the asked agent's run failed"
+      {:error, {:kind, "ask_failed", ask_data(ask, child_run.id), error}}
+    end
+  end
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_value), do: nil
 
   # A tool result the orchestrator resolves itself. Core writes no prose for
   # the model: the message carries a `kind` and envelope `data`, and the LLM
@@ -1256,7 +1525,7 @@ defmodule Norns.Subagents.Process do
       ask_blocks != [] ->
         [ask_block | _] = ask_blocks
         # An ask_human, or a tool call parked until the person signs in
-        # (`resolve_credentials`), which asks its own question.
+        # (`resolve_sign_ins`), which asks its own question.
         question = ask_block["credential_question"] || get_in(ask_block, ["arguments", "question"]) || ""
         name = ask_block["name"] || "ask_human"
 
@@ -1545,18 +1814,40 @@ defmodule Norns.Subagents.Process do
   # Child subagent completed — convert to task_result for existing pipeline
   def handle_info({:completed, %{run_id: child_run_id, output: output}}, %{status: :awaiting_tools} = state) do
     {:noreply,
-     resolve_subagent(state, child_run_id, fn ->
-       {:ok, {:kind, "subagent_completed", %{"run_id" => child_run_id, "status" => "completed"}, output || ""}}
+     resolve_subagent(state, child_run_id, fn entry ->
+       child_result(entry, %{id: child_run_id, output: output}, "completed")
      end)}
   end
 
-  # Child subagent failed — convert to task_result error
+  # Child subagent failed — convert to task_result error. An ask reads the
+  # run for why: a cancelled door run is a decline.
   def handle_info({:error, %{run_id: child_run_id, error: error}}, %{status: :awaiting_tools} = state) do
     {:noreply,
-     resolve_subagent(state, child_run_id, fn ->
-       {:error, {:kind, "subagent_failed", %{"run_id" => child_run_id, "status" => "failed"}, error || ""}}
+     resolve_subagent(state, child_run_id, fn
+       %{ask: nil} = entry ->
+         child_result(entry, %{id: child_run_id, failure_metadata: %{"error" => error}}, "failed")
+
+       entry ->
+         child_run = Runs.get_run(child_run_id) || %{id: child_run_id, failure_metadata: %{"error" => error}}
+         child_result(entry, child_run, "failed")
      end)}
   end
+
+  # An ask's deadline: answer the parent timed_out, then stop the door's run.
+  # Its failure broadcast finds no pending entry and is dropped.
+  def handle_info({:ask_deadline, child_run_id}, %{status: :awaiting_tools} = state) do
+    case state.pending_subagents[child_run_id] do
+      %{ask: %{} = ask} ->
+        state = resolve_subagent(state, child_run_id, fn _entry -> ask_timed_out(ask, child_run_id) end)
+        cancel_asked_run(child_run_id)
+        {:noreply, state}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:ask_deadline, _child_run_id}, state), do: {:noreply, state}
 
   # Ignore child PubSub events we don't act on. A reattached child is resumed
   # by its parent, so `:agent_resumed` reaches us too.
@@ -2533,21 +2824,15 @@ defmodule Norns.Subagents.Process do
       {nil, _pending} ->
         state
 
-      {%{task_id: task_id}, remaining} ->
-        send(self(), {:task_result, task_id, build_result.()})
+      {%{task_id: task_id} = entry, remaining} ->
+        case entry do
+          %{ask: %{timer: ref}} -> cancel_timer(ref)
+          _ -> :ok
+        end
+
+        send(self(), {:task_result, task_id, build_result.(entry)})
         %{state | pending_subagents: remaining}
     end
-  end
-
-  # The launch_subagent result carries the child's run id in the envelope, not
-  # just its text. Without it a parent can see *what* a sub-subagent said but has
-  # no handle to inspect *how* it got there — which is the point of the log.
-  defp subagent_outcome(run_id, "completed", output) do
-    {"subagent_completed", %{"run_id" => run_id, "status" => "completed"}, output || ""}
-  end
-
-  defp subagent_outcome(run_id, "failed", error) do
-    {"subagent_failed", %{"run_id" => run_id, "status" => "failed"}, error || ""}
   end
 
   defp append(run, {:ok, event}), do: Runs.append_event(run, event)

@@ -29,5 +29,6 @@ config :norns, :run_webhook_req_options, plug: {Req.Test, Norns.Runs.RunWebhooks
 # Personal sign-in token and userinfo calls (see Norns.OAuthStub).
 config :norns, :oauth_req_options, plug: Norns.OAuthStub
 config :norns, :public_url, "https://norns.test"
+config :norns, :gateway_req_options, plug: NornsWeb.GatewayStub
 
 config :logger, level: :warning

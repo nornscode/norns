@@ -4,6 +4,19 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Secrets stay in core; tools get stand-ins (proposed 2026-12-16)
+
+Workers held every API secret themselves. Now a credential lives in core
+(encrypted, Agent-scoped, with the hosts it may go to), a tool task gets an
+encrypted stand-in per credential its subagent names, and the gateway route
+`/gateway/<host>/...` swaps the secret in on the outbound request. Swap by
+substitution, not per-API injection rules, so any client works by changing
+its base URL and key. Checked on every call, so delete and rotate take
+effect at once; every call is a `credential_used` event on the run. The
+gateway relays bytes only, so the orchestrator still runs no tools. OAuth
+credentials resolve the run's person's own token at call time. See
+`docs/credentials.md`.
+
 ### Pause, spend caps and a loop guard per Agent (proposed 2026-12-16)
 
 Cancelling one run does not stop an agent; it wakes on its next trigger or
@@ -24,6 +37,24 @@ every subagent and sub-run in it.
 The **loop guard** fails a run with `loop_detected` when it makes the same
 tool calls with the same arguments five steps in a row
 (`config :norns, :loop_guard_repeats`); `max_steps` still caps length.
+
+### Agents ask each other through grants (built 2026-12-16)
+
+One Agent can ask another with the `ask_agent` built-in: `launch_agent`
+across Agents, at one of the target's declared `doors` (definition field:
+name -> subagent), and only through a row in `agent_grants` (from Agent, to
+Agent, door, optional expiry) that the target's key or dashboard created.
+No grant, an unknown Agent, an archived one, an expired grant: all read as
+`no_grant`, so an asker can't probe what exists, and nothing reaches the
+target. The door's run starts in a conversation of its own, with caller kind
+`agent` via `ask` (asking Agent slug and door on it), acting for the asking
+run's principal. The parent parks like a launch; replay reattaches. Each ask
+has a deadline (default 4 hours, max 7 days) stored on `subagent_launched`,
+so a resumed parent keeps it; past it the parent hears `ask_timed_out` and
+the door's run is cancelled. A door's run that is cancelled (its owner or
+worker said no) is `ask_declined`. `ask_agent` is the first opt-in built-in:
+leaving `builtins` out does not offer it. Native, not Google A2A; same
+account only for now. Cross-account grants (the coworker door) come later.
 
 ### Runs know who they act for (decided 2026-12-16)
 

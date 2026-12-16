@@ -11,7 +11,8 @@ defmodule Norns.OAuth do
       `/oauth/callback` (`complete/2`).
     * `token_for/4` — the access token for a person, refreshed when close to
       expiry. The refresh token never leaves here. The credential gateway
-      resolves per-person tokens through this function too.
+      (`Norns.Credentials`) calls it for a credential with an
+      `oauth_provider`, so tools only ever see stand-ins.
 
   Core makes these HTTP calls itself (code exchange, refresh, userinfo):
   the refresh token is what must not reach a worker, so the one party that
@@ -145,12 +146,27 @@ defmodule Norns.OAuth do
   refresh failed (they must sign in again).
   """
   @spec token_for(integer(), integer(), String.t(), String.t()) ::
-          {:ok, String.t()} | {:error, atom()}
+          {:ok, String.t()} | {:error, atom()} | {:error, :not_connected, String.t()}
   def token_for(account_id, agent_id, provider_name, person_id) do
     case credential_for(account_id, agent_id, provider_name, person_id) do
-      {:ok, %{"access_token" => token}} -> {:ok, token}
-      error -> error
+      {:ok, %{"access_token" => token}} ->
+        {:ok, token}
+
+      # With a link to sign in, which the gateway hands back to the tool.
+      {:error, :not_connected} ->
+        provider = provider_for(account_id, agent_id, provider_name)
+
+        {:error, :not_connected,
+         sign_in_link(account_id, agent_id, provider, %{"id" => person_id})}
+
+      error ->
+        error
     end
+  end
+
+  @doc "Whether the person has a working sign-in for `provider` on the Agent. No refresh, no HTTP."
+  def connected?(agent_id, %Provider{id: provider_id}, person_id) do
+    match?(%Grant{status: "active"}, find_grant(agent_id, provider_id, person_id))
   end
 
   @doc """

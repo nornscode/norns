@@ -24,16 +24,23 @@ Two tables, one sign-in link, one tool flag.
   example `slack-acme:U123`. Access and refresh tokens are encrypted; the
   grant keeps the signed-in account (`dana@gmail.com`), scopes, expiry and
   status. Revoking deletes the tokens.
-* **Tool flag**: a worker tool declares `credentials: ["google"]`. Core
-  resolves the token for whoever the run acts for and puts the access token
-  in the task (`credentials: {"google": {...}}`). The refresh token never
-  leaves core. Tools without the flag see nothing.
+* **Credential** (`docs/credentials.md`): an Agent's OAuth credential is a
+  `credentials` row with `oauth_provider: "google"` and its hosts. The
+  subagent names it (`model_config.tools.credentials`) like any other, and
+  each tool task gets a stand-in. At request time the gateway calls
+  `Norns.OAuth.token_for/4` for the run's person and swaps in their access
+  token (refreshed when close to expiry). Refresh and access tokens never
+  reach a worker.
+* **Tool flag** (optional): a worker tool that declares the credentials it
+  uses (`credentials: ["gmail"]`) lets core check the sign-in *before*
+  sending the call, and ask for it, rather than the gateway refusing the
+  request mid-tool.
 
 ## Signing in from the conversation
 
 When a run calls a flagged tool and the person has no grant:
 
-1. Core does not dispatch the call. It parks the run on it, the way
+1. For a tool that declared the credential, core does not dispatch the call. It parks the run on it, the way
    `ask_human` parks, with the question "To do that I need access to your
    Google account. Connect it here: <link>". Channel runs send that to the
    person through the connection, like any `ask_human` question.
@@ -52,13 +59,12 @@ first `person:` entry in the subagent's `owners`, so the owner's morning
 digest can read the owner's mail. Otherwise the call fails with
 "needs a person".
 
-## Where it meets the credential gateway
+## Without the tool flag
 
-The gateway (separate PR) keeps Agent-owned secrets and swaps stand-in
-tokens for real ones at the HTTP layer. It resolves per-person tokens
-through `Norns.OAuth.token_for(account_id, agent_id, provider, person_id)`,
-so there is one token store. Once the gateway is in, flagged tools can get a
-stand-in instead of the raw access token, and the payload path goes away.
+A tool that doesn't declare its credentials still works: the gateway answers
+a request for someone who hasn't signed in with `not_connected` and a sign-in
+link (`connect_url`), which the tool can hand back to the model to pass on.
+The run isn't parked, so the person asks again after signing in.
 
 ## Not in the prototype
 

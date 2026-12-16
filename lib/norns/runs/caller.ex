@@ -14,7 +14,7 @@ defmodule Norns.Runs.Caller do
         "id" => "slack-acme:U123",   # stable within its kind; see below
         "name" => "Dana",            # display only, when known
         "via" => "channel" | "api" | "socket" | "dashboard" | "schedule"
-                 | "event" | "webhook" | "launch" | "run",
+                 | "event" | "webhook" | "launch" | "run" | "ask",
         "shared" => true,            # the message came from a shared channel
         "for" => %{...}              # agent callers: the caller the parent
                                      # run was acting for, already resolved
@@ -24,7 +24,9 @@ defmodule Norns.Runs.Caller do
 
     * `person`: `"<connection name>:<sender id>"`, from a channel connection.
     * `agent`: `"subagent:<id>"`, the subagent whose run launched this one
-      or whose tool called the API.
+      or whose tool called the API. A run another Agent asked for
+      (`ask_agent`, via `ask`) also carries the asking Agent's slug as
+      `agent` and the door it asked at as `door`.
     * `trigger`: `"trigger:<id>"` or `"hook:<id>"`.
     * `api`: the API key's name, `"dashboard"` for the dashboard, or
       `"socket"` for the subagent socket.
@@ -67,7 +69,7 @@ defmodule Norns.Runs.Caller do
     |> compact()
   end
 
-  def from_origin(%{"kind" => kind} = origin, parent) when kind in ["launch", "run"] do
+  def from_origin(%{"kind" => kind} = origin, parent) when kind in ["launch", "run", "ask"] do
     case parent do
       %Run{} = parent ->
         %{
@@ -78,6 +80,8 @@ defmodule Norns.Runs.Caller do
           "for" => principal(parent.caller)
         }
         |> maybe_put("api_key", kind == "run" && origin["api_key"])
+        |> maybe_put("agent", kind == "ask" && origin["agent"])
+        |> maybe_put("door", kind == "ask" && origin["door"])
         |> compact()
 
       nil ->
@@ -157,6 +161,7 @@ defmodule Norns.Runs.Caller do
   def label(%{"kind" => "person"} = c),
     do: if(c["name"], do: "#{c["name"]} (#{c["id"]})", else: c["id"])
 
+  def label(%{"kind" => "agent", "agent" => agent} = c) when is_binary(agent), do: "#{agent} (#{c["id"]})"
   def label(%{"kind" => "agent"} = c), do: c["id"]
   def label(%{"kind" => "api", "id" => "dashboard"}), do: "dashboard"
   def label(%{"kind" => "api", "id" => "socket"}), do: "socket"

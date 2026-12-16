@@ -77,7 +77,7 @@ defmodule Norns.OAuthTest do
     assert {:ok, "access-1"} =
              OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
 
-    assert {:error, :not_connected} =
+    assert {:error, :not_connected, "https://norns.test/oauth/start/" <> _} =
              OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U2")
 
     assert {:error, :no_provider} =

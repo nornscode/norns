@@ -156,4 +156,38 @@ defmodule NornsWeb.AgentLiveTest do
       assert has_element?(view, "#paused-until")
     end
   end
+
+  describe "asks from other agents" do
+    test "shows doors and grants both ways, grants and revokes", %{conn: conn, account: account} do
+      {:ok, family} = Agents.create_agent(account.id, %{name: "Family", slug: "family"})
+      {:ok, sam} = Agents.create_agent(account.id, %{name: "Sam", slug: "sam"})
+      {:ok, _} = Agents.Definition.push(account.id, family, %{"subagents" => [%{"name" => "manager", "system_prompt" => "x"}]})
+
+      {:ok, _} =
+        Agents.Definition.push(account.id, sam, %{
+          "subagents" => [%{"name" => "sam-main", "system_prompt" => "x"}, %{"name" => "sam-family", "system_prompt" => "x"}],
+          "doors" => [%{"name" => "family", "subagent" => "sam-family"}]
+        })
+
+      {:ok, view, html} = live(conn, "/agents/sam")
+      assert html =~ "sam-family"
+      assert has_element?(view, "#grants-in", "Nobody yet")
+
+      view |> form("#grant-form", %{from: "family", door: "family"}) |> render_submit()
+      assert has_element?(view, "#grants-in a[href='/agents/family']")
+
+      {:ok, family_view, _} = live(conn, "/agents/family")
+      assert has_element?(family_view, "#grants-out a[href='/agents/sam']")
+
+      [grant] = Agents.Grants.list_incoming(sam)
+      view |> element("#grant-#{grant.id} button") |> render_click()
+      assert has_element?(view, "#grants-in", "Nobody yet")
+    end
+
+    test "an agent with no doors and no grants shows no section", %{conn: conn, account: account} do
+      create_subagent(account, %{name: "solo"})
+      {:ok, view, _} = live(conn, "/agents/#{Agents.default_agent!(account.id).slug}")
+      refute has_element?(view, "#agent-asks")
+    end
+  end
 end

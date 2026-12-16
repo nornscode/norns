@@ -7,7 +7,7 @@ defmodule NornsWeb.Layouts do
   # The first section has no heading: its links sit at the top level.
   @core_nav [
     {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
-    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"connections", "/connections"}]}
+    {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"connections", "/connections"}, {"credentials", "/credentials"}]}
   ]
 
   # Collapsed by default and always last (see the app layout).

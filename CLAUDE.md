@@ -34,6 +34,7 @@ lib/norns/
   gards/            — Gard + GardPort schemas; Gards context (worker affinity)
   hooks/            — Hook schema, Signature verification; Hooks context (webhook ingress)
   connections/      — Connection + Message schemas, Vault, Router (inbound), Outbound (replies), Gateways, Catalog
+  credentials/      — Credential schema; Credentials context (secrets kept in core, stand-ins for tool tasks)
   oauth.ex, oauth/  — Personal sign-ins: OAuth apps, per-person grants keyed by the run's verified caller, sign-in links, refresh (docs/user-oauth.md)
   triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
   schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
@@ -45,7 +46,7 @@ lib/norns_web/
   router.ex         — API routes (authed + public hook ingest) + LiveView routes
   plugs/            — Auth (API bearer token), SessionAuth (browser cookies)
   cache_body_reader.ex — caches raw request body for hook signature verification
-  controllers/      — Subagent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker
+  controllers/      — Subagent, Run, Conversation, Trigger, Event, Hook, HookIngest, Gard, Tool, Worker, ServerlessWorker, Credential, Gateway (swaps stand-ins for secrets)
   channels/         — SubagentSocket/Channel (streaming), WorkerSocket/Channel (task dispatch)
   live/             — SubagentsLive, SubagentLive, RunLive, ToolsLive, GardsLive, AgentsLive, CostsLive
   components/       — Layouts (root + app)
@@ -85,7 +86,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 ## Conventions
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
-- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, and the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`, and the opt-in `ask_agent` for asking another Agent through a grant) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `account_id` — multi-tenancy enforced at the data model level
@@ -99,9 +100,9 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - **Workers** connect via `/worker` WebSocket, register capabilities `[:llm, :tools]`, receive task pushes
 - **Conversations:** persistent chat history, keyed by external ID (auto-generated if not provided)
 - **Events:** versioned (`schema_version: 1`), validated, provider-neutral format
-- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` reattaches to its in-flight child run instead of relaunching
+- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` or `ask_agent` reattaches to its in-flight child run instead of relaunching
 - **Idempotency:** deterministic keys for side-effecting tools; core issues and records them, the worker skips the repeat and reports `tool_duplicate`
 
 ## Design docs
 
-`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/user-oauth.md` is personal sign-ins (each person's own OAuth tokens).
+`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/credentials.md` is credentials and the gateway; `docs/user-oauth.md` is personal sign-ins (each person's own OAuth tokens).

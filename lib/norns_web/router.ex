@@ -33,6 +33,7 @@ defmodule NornsWeb.Router do
     live "/gards", GardsLive
     live "/connections", ConnectionsLive, :index
     live "/connections/:id", ConnectionsLive, :show
+    live "/credentials", CredentialsLive
     live "/keys", KeysLive
     live "/costs", CostsLive
     live "/costs/:subagent_id", CostsLive
@@ -60,6 +61,17 @@ defmodule NornsWeb.Router do
 
   pipeline :api_public do
     plug :accepts, ["json"]
+  end
+
+  # The credential gateway: the stand-in on the request is the credential
+  # (Norns.Credentials). Anything a tool sends goes on to the named host.
+  pipeline :gateway do
+  end
+
+  scope "/gateway", NornsWeb do
+    pipe_through :gateway
+
+    match :*, "/:host/*path", GatewayController, :forward
   end
 
   scope "/api/v2", NornsWeb do
@@ -90,6 +102,12 @@ defmodule NornsWeb.Router do
     post "/agents/:agent/pause", AgentController, :pause
     post "/agents/:agent/resume", AgentController, :resume
     get "/agents/:agent/spend", AgentController, :spend
+
+    # Grants: which other Agents may ask this one (ask_agent), and at which
+    # of its doors. A key that can see the Agent manages who may ask it.
+    get "/agents/:agent/grants", AgentController, :grants
+    post "/agents/:agent/grants", AgentController, :create_grant
+    delete "/agents/:agent/grants/:id", AgentController, :revoke_grant
 
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message
@@ -125,6 +143,9 @@ defmodule NornsWeb.Router do
     resources "/oauth/providers", OAuthProviderController, only: [:create, :index, :show, :update, :delete]
     get "/oauth/grants", OAuthProviderController, :grants
     delete "/oauth/grants/:id", OAuthProviderController, :revoke_grant
+    # Credentials: secrets tools use through the gateway without seeing
+    # them. The secret is write-only.
+    resources "/credentials", CredentialController, only: [:create, :index, :show, :update, :delete]
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do
       post "/fire", TriggerController, :fire
