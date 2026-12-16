@@ -78,6 +78,9 @@ defmodule Norns.Connections.Gateways do
       not connection.enabled ->
         "It is paused."
 
+      connection.hosted ->
+        "#{Norns.Connections.Host.title() || "The host"} hasn't started it."
+
       true ->
         case serving(connection.account_id, connection.connector) do
           [] ->

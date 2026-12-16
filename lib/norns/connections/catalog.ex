@@ -16,7 +16,7 @@ defmodule Norns.Connections.Catalog do
       "title" => "Slack",
       "summary" => "Messages in channels the bot is in, mentions, and DMs to the bot.",
       "needs" =>
-        "A Slack app with Socket Mode on: its bot token (xoxb-) and an app-level token (xapp-) with connections:write.",
+        "A Slack app. Hosted: create it from the manifest Norns gives you. On your own gateway: Socket Mode on, its bot token (xoxb-) and an app-level token (xapp-).",
       "secrets" => ["bot_token", "app_token"],
       "config" => [],
       "listens" => "socket"
@@ -74,7 +74,11 @@ defmodule Norns.Connections.Catalog do
     first =
       Enum.map(
         @entries,
-        &Map.merge(&1, %{"served" => MapSet.member?(served, &1["name"]), "first_party" => true})
+        &Map.merge(&1, %{
+          "served" => MapSet.member?(served, &1["name"]),
+          "hosted" => Norns.Connections.Host.hosts?(&1["name"]),
+          "first_party" => true
+        })
       )
 
     own =
@@ -87,6 +91,7 @@ defmodule Norns.Connections.Catalog do
       |> Enum.map(
         &Map.merge(&1, %{
           "served" => true,
+          "hosted" => false,
           "first_party" => false,
           "title" => &1["title"] || &1["name"]
         })
