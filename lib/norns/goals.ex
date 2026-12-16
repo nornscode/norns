@@ -26,6 +26,7 @@ defmodule Norns.Goals do
   """
 
   import Ecto.Query
+  require Logger
 
   alias Ecto.Multi
   alias Norns.Repo
@@ -485,7 +486,7 @@ defmodule Norns.Goals do
     Task.start(fn ->
       case Norns.Subagents.Registry.send_message(account_id, checker_id, message, opts) do
         {:ok, _run_id} -> :ok
-        {:error, reason} -> require Logger; Logger.warning("Goal #{goal.id}: checker run for milestone #{milestone.id} did not start: #{inspect(reason)}")
+        {:error, reason} -> Logger.warning("Goal #{goal.id}: checker run for milestone #{milestone.id} did not start: #{inspect(reason)}")
       end
     end)
   end
@@ -746,9 +747,8 @@ defmodule Norns.Goals do
   defp set_status(repo, goal, status, reason, opts) do
     with {:ok, updated} <- goal |> Goal.update_changeset(%{status: status}) |> repo.update(),
          {:ok, _} <-
-           insert_entry(repo, updated, "status", %{"from" => goal.status, "to" => status, "reason" => reason}, opts),
-         {:ok, updated} <- sync_review_trigger(updated) do
-      {:ok, updated}
+           insert_entry(repo, updated, "status", %{"from" => goal.status, "to" => status, "reason" => reason}, opts) do
+      sync_review_trigger(updated)
     end
   end
 
