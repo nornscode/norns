@@ -158,12 +158,12 @@ defmodule Norns.Credentials do
   where `detail` is a map safe to return to the tool (an OAuth sign-in link,
   for one).
   """
-  def resolve(stand_in, host) do
+  def resolve(stand_in, host, opts \\ []) do
     with {:ok, claims} <- verify_stand_in(stand_in),
          %Credential{} = credential <- Repo.get(Credential, claims["c"]) || {:error, :unknown_credential},
          true <- credential.account_id == claims["a"] || {:error, :unknown_credential},
          true <- host in credential.hosts || {:error, :host_not_allowed},
-         {:ok, secret} <- secret(credential, claims) do
+         {:ok, secret} <- secret(credential, claims, opts[:account]) do
       {:ok, secret, credential, claims}
     else
       {:error, reason} -> {:error, reason, %{}}
@@ -171,21 +171,23 @@ defmodule Norns.Credentials do
     end
   end
 
-  defp secret(%Credential{oauth_provider: nil, secret: encrypted}, _claims) do
+  defp secret(%Credential{oauth_provider: nil, secret: encrypted}, _claims, _account) do
     case Vault.decrypt(encrypted) do
       {:ok, %{"secret" => secret}} when is_binary(secret) -> {:ok, secret}
       _ -> {:error, :undecryptable}
     end
   end
 
-  defp secret(%Credential{oauth_provider: _}, %{"p" => nil}), do: {:error, :no_person}
+  defp secret(%Credential{oauth_provider: _}, %{"p" => nil}, _account), do: {:error, :no_person}
 
   # An OAuth grant is a person's, within the Agent whose run made the call.
-  defp secret(%Credential{oauth_provider: provider} = credential, %{"p" => person} = claims) do
+  # `account` picks one of that person's accounts there (an email); nil is
+  # their default.
+  defp secret(%Credential{oauth_provider: provider} = credential, %{"p" => person} = claims, account) do
     oauth = Application.get_env(:norns, :oauth_tokens, Norns.OAuth)
 
-    if Code.ensure_loaded?(oauth) and function_exported?(oauth, :token_for, 4) do
-      case oauth.token_for(credential.account_id, claims["g"], provider, person) do
+    if Code.ensure_loaded?(oauth) and function_exported?(oauth, :token_for, 5) do
+      case oauth.token_for(credential.account_id, claims["g"], provider, person, account) do
         {:ok, token} when is_binary(token) -> {:ok, token}
         {:ok, %{"access_token" => token}} -> {:ok, token}
         {:error, :not_connected, link} -> {:error, :not_connected, %{"connect_url" => link}}
@@ -194,6 +196,29 @@ defmodule Norns.Credentials do
       end
     else
       {:error, :oauth_unavailable}
+    end
+  end
+
+  @doc """
+  The accounts the person behind an OAuth credential's stand-in has signed
+  in, and a link to add another: `{:ok, %{"credential", "accounts",
+  "connect_url"}}`. For a tool to list them and say which to use.
+  """
+  def accounts(stand_in) do
+    with {:ok, claims} <- verify_stand_in(stand_in),
+         %Credential{} = credential <- Repo.get(Credential, claims["c"]) || {:error, :unknown_credential},
+         true <- credential.account_id == claims["a"] || {:error, :unknown_credential},
+         provider_name when is_binary(provider_name) <- credential.oauth_provider || {:error, :not_oauth},
+         person when is_binary(person) <- claims["p"] || {:error, :no_person},
+         {:ok, accounts} <- Norns.OAuth.accounts(claims["a"], claims["g"], provider_name, person) do
+      provider = Norns.OAuth.provider_for(claims["a"], claims["g"], provider_name)
+
+      {:ok,
+       %{
+         "credential" => credential.name,
+         "accounts" => accounts,
+         "connect_url" => Norns.OAuth.sign_in_link(claims["a"], claims["g"], provider, %{"id" => person})
+       }}
     end
   end
 

@@ -71,6 +71,7 @@ defmodule NornsWeb.Router do
   scope "/gateway", NornsWeb do
     pipe_through :gateway
 
+    get "/_accounts", GatewayController, :accounts
     match :*, "/:host/*path", GatewayController, :forward
   end
 

@@ -36,6 +36,20 @@ Two tables, one sign-in link, one tool flag.
   sending the call, and ask for it, rather than the gateway refusing the
   request mid-tool.
 
+## Several accounts
+
+A person may connect more than one account at the same app (a personal and a
+work Gmail). Each sign-in for a new account adds a grant beside the others,
+keyed by its `identity`; signing in again with the same account refreshes that
+grant. Google's consent screen is shown with `select_account` so the person
+can pick which one. The oldest active grant is the default.
+
+A tool picks an account by sending `X-Norns-Account: work@acme.com` with its
+gateway request; without it the default is used, and an account the person
+hasn't connected gets `404 no_such_account`. `GET /gateway/_accounts` with the
+stand-in lists the person's connected accounts and a `connect_url` for adding
+another.
+
 ## Signing in from the conversation
 
 When a run calls a flagged tool and the person has no grant:
