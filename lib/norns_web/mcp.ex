@@ -125,7 +125,7 @@ defmodule NornsWeb.MCP do
         end
 
       _ ->
-        conn |> send_json(400, error_reply(nil, -32700, "expected a JSON-RPC message")) |> halt()
+        conn |> send_json(400, error_reply(nil, -32_700, "expected a JSON-RPC message")) |> halt()
     end
   end
 
@@ -144,7 +144,7 @@ defmodule NornsWeb.MCP do
     end
   end
 
-  def handle_message(message, _caller), do: error_reply(Map.get(message, "id"), -32600, "invalid request")
+  def handle_message(message, _caller), do: error_reply(Map.get(message, "id"), -32_600, "invalid request")
 
   defp dispatch("initialize", params, _caller) do
     requested = Map.get(params, "protocolVersion")
@@ -167,13 +167,13 @@ defmodule NornsWeb.MCP do
 
   defp dispatch("tools/call", %{"name" => name} = params, caller) do
     case Tools.get(name) do
-      nil -> {:error, -32602, "unknown tool: #{name}"}
+      nil -> {:error, -32_602, "unknown tool: #{name}"}
       tool -> {:ok, call_tool(tool, Map.get(params, "arguments") || %{}, caller)}
     end
   end
 
-  defp dispatch("tools/call", _params, _caller), do: {:error, -32602, "tools/call needs a name"}
-  defp dispatch(method, _params, _caller), do: {:error, -32601, "method not found: #{method}"}
+  defp dispatch("tools/call", _params, _caller), do: {:error, -32_602, "tools/call needs a name"}
+  defp dispatch(method, _params, _caller), do: {:error, -32_601, "method not found: #{method}"}
 
   defp error_reply(id, code, message), do: %{jsonrpc: "2.0", id: id, error: %{code: code, message: message}}
 
@@ -192,7 +192,7 @@ defmodule NornsWeb.MCP do
     args = Map.merge(Map.get(tool, :defaults, %{}), args)
 
     # A path param is a URL segment: a string. `{arg, param}` renames.
-    path_keys = Enum.map(path_keys, fn {arg, param} -> {arg, param}; key -> {key, key} end)
+    path_keys = Enum.map(path_keys, &path_key/1)
     path_params = Map.new(path_keys, fn {arg, param} -> {param, stringify(Map.get(args, arg))} end)
     rest = Map.drop(args, Enum.map(path_keys, &elem(&1, 0)))
     missing = for {arg, param} <- path_keys, path_params[param] in [nil, ""], do: arg
@@ -209,6 +209,9 @@ defmodule NornsWeb.MCP do
   end
 
   def call_tool(_tool, _args, _caller), do: tool_error("arguments must be an object")
+
+  defp path_key({arg, param}), do: {arg, param}
+  defp path_key(key), do: {key, key}
 
   defp run_action(controller, action, method, path_params, params, caller) do
     method = method |> Atom.to_string() |> String.upcase()

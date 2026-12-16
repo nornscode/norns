@@ -51,7 +51,7 @@ defmodule NornsWeb.MCPTest do
 
     test "ping, and an unknown method", %{conn: conn} do
       assert %{"result" => %{}} = rpc(conn, "ping")
-      assert %{"error" => %{"code" => -32601}} = rpc(conn, "resources/list")
+      assert %{"error" => %{"code" => -32_601}} = rpc(conn, "resources/list")
     end
 
     test "a batch gets a reply per request", %{conn: conn} do
@@ -182,7 +182,7 @@ defmodule NornsWeb.MCPTest do
 
     test "a missing path argument and an unknown tool", %{conn: conn} do
       assert %{"isError" => true, "content" => [%{"text" => "missing argument: run_id"}]} = call_tool(conn, "get_run")
-      assert %{"error" => %{"code" => -32602}} = rpc(conn, "tools/call", %{name: "drop_tables"})
+      assert %{"error" => %{"code" => -32_602}} = rpc(conn, "tools/call", %{name: "drop_tables"})
     end
   end
 end
