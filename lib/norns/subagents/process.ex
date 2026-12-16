@@ -13,7 +13,7 @@ defmodule Norns.Subagents.Process do
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
-  alias Norns.Tools.{Catalog, Idempotency, Tool}
+  alias Norns.Tools.{Catalog, Idempotency, OnDemand, Tool}
   @task_timeout_ms 300_000  # 5 minutes
   # A burst keeps the debounce window open at most this many windows long.
   @burst_cap 4
@@ -524,6 +524,13 @@ defmodule Norns.Subagents.Process do
     # so a withheld built-in is denied rather than executed.
     packs = tool_packs(state)
 
+    # find_tools exists only for a subagent that loads tools on demand;
+    # anywhere else the name falls through to the policy like any other.
+    {find_blocks, tool_use_blocks} =
+      if OnDemand.enabled?(state.subagent_def.tool_policy),
+        do: Enum.split_with(tool_use_blocks, &(&1["name"] == OnDemand.name())),
+        else: {[], tool_use_blocks}
+
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
         Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, packs, block["name"])) != :ok
@@ -561,6 +568,8 @@ defmodule Norns.Subagents.Process do
     # schedule / list_schedules / cancel_schedule write and read triggers
     schedule_results = resolve_schedules(state, schedule_blocks, log_calls?)
 
+    find_results = resolve_find_tools(state, find_blocks, log_calls?)
+
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
     {launch_results, launch_pending, state} =
       resolve_launch_subagents(state, launch_subagent_blocks, log_calls?)
@@ -572,7 +581,8 @@ defmodule Norns.Subagents.Process do
     launch_pending = launch_pending ++ ask_agent_pending
 
     sync_results =
-      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ launch_results ++ ask_agent_results
+      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ find_results ++ launch_results ++
+        ask_agent_results
 
     # Idempotency keys are derived from the run, the step, and the tool call
     # id — all of which survive in the log — so a call re-dispatched after a
@@ -950,6 +960,40 @@ defmodule Norns.Subagents.Process do
 
         {:error, reason} ->
           make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  # find_tools (Norns.Tools.OnDemand): what it loads is in its result,
+  # which the next step reads back out of the history.
+  defp resolve_find_tools(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => OnDemand.name(),
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      allowed =
+        Catalog.for_account(state.account_id,
+          extra: state.subagent_def.tools,
+          policy: state.subagent_def.tool_policy,
+          gard: state.gard_id,
+          agent: subagent_agent(state)
+        )
+        |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
+
+      case OnDemand.find(allowed, args) do
+        {:ok, data} ->
+          make_system_result(state, block, OnDemand.name(), OnDemand.name(), data, OnDemand.content(data), false)
+
+        {:error, reason} ->
+          make_system_result(state, block, OnDemand.name(), "find_tools_error", %{"error" => reason}, reason, true)
       end
     end)
   end
@@ -1910,9 +1954,16 @@ defmodule Norns.Subagents.Process do
       )
       |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 
-    tools = Enum.map(all_tools, &Tool.to_api_format/1)
-
     messages_for_llm = apply_context_strategy(state)
+
+    # With tools loaded on demand, the model gets most of its tools by name
+    # only, inside find_tools, and the definitions of what it loaded.
+    {all_tools, deferred} =
+      if OnDemand.enabled?(state.subagent_def.tool_policy),
+        do: OnDemand.split(all_tools, state.subagent_def.tool_policy, messages_for_llm),
+        else: {all_tools, []}
+
+    tools = Enum.map(all_tools, &Tool.to_api_format/1)
 
     # The def's prompt goes out verbatim. The conversation summary and the
     # date ride in the envelope; the worker composes the prompt the model
@@ -1935,6 +1986,7 @@ defmodule Norns.Subagents.Process do
           # bloat every row for no analytical gain.
           "tools" => Enum.map(all_tools, & &1.name)
         }
+        |> Messages.maybe_put("deferred_tools", if(deferred != [], do: length(deferred)))
         |> put_opening_history(state, messages_for_llm)
       )
     )

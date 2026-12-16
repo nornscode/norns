@@ -4,6 +4,22 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Tools loaded on demand (proposed 2026-12-16)
+
+Every allowed tool's definition went to the model on every step. pls's
+manager has 127 tools, about 24k tokens of its 32k-token fixed prompt.
+With `"load": "on_demand"` in a subagent's tool policy, the model gets the
+built-ins, the tools or packs in `always_loaded`, and a `find_tools`
+built-in whose description lists every other tool by name, grouped by
+pack. It loads definitions by name, pack or search, and they are offered
+from the next step for as long as the load stays in the history it is
+sent. Core, not the worker, so it works with every provider. Loading
+changes the tool list, which is the front of the provider's cache prefix,
+so a load costs one cache miss: hence one call for everything a task
+needs, and `always_loaded` for what nearly every turn uses. Anthropic's
+own tool search (`defer_loading`) keeps the cache, but needs the worker to
+carry its server-tool blocks through the history; a later step.
+
 ### Secrets stay in core; tools get stand-ins (proposed 2026-12-16)
 
 Workers held every API secret themselves. Now a credential lives in core

@@ -52,6 +52,19 @@ defmodule Norns.Subagents.ToolPolicy do
         }
       }
 
+  `load` set to `"on_demand"` sends the model only the names of its
+  worker tools, and a `find_tools` built-in to load the definitions it
+  needs (`Norns.Tools.OnDemand`). Built-ins, and the tools or packs named
+  in `always_loaded`, are always sent in full. It changes what the model
+  is shown, not what it may call:
+
+      {
+        "tools": {
+          "load": "on_demand",
+          "always_loaded": ["now", "messaging"]
+        }
+      }
+
   A pack is resolved each time tools are offered and each time a call is
   authorized, so a tool the worker adds to the pack later is allowed without
   changing the subagent.
@@ -78,7 +91,7 @@ defmodule Norns.Subagents.ToolPolicy do
 
   alias Norns.Tools.Builtins
 
-  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: []
+  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: [], load: :all, always_loaded: []
 
   @type mode :: :open | :allowlist
 
@@ -87,7 +100,9 @@ defmodule Norns.Subagents.ToolPolicy do
           allowed_tools: [String.t()],
           packs: [String.t()],
           builtins: :all | [String.t()],
-          credentials: [String.t()]
+          credentials: [String.t()],
+          load: :all | :on_demand,
+          always_loaded: [String.t()]
         }
 
   @doc "Parse a policy out of a subagent's `model_config`. Unknown values fall back to the permissive default."
@@ -100,7 +115,9 @@ defmodule Norns.Subagents.ToolPolicy do
           allowed_tools: parse_allowed(Map.get(settings, "allowed_tools")),
           packs: parse_allowed(Map.get(settings, "packs")),
           builtins: parse_builtins(Map.get(settings, "builtins")),
-          credentials: parse_allowed(Map.get(settings, "credentials"))
+          credentials: parse_allowed(Map.get(settings, "credentials")),
+          load: parse_load(Map.get(settings, "load")),
+          always_loaded: parse_allowed(Map.get(settings, "always_loaded"))
         }
 
       _ ->
@@ -168,6 +185,9 @@ defmodule Norns.Subagents.ToolPolicy do
 
   defp parse_mode("allowlist"), do: :allowlist
   defp parse_mode(_), do: :open
+
+  defp parse_load("on_demand"), do: :on_demand
+  defp parse_load(_), do: :all
 
   defp parse_allowed(names) when is_list(names), do: Enum.filter(names, &is_binary/1)
   defp parse_allowed(_), do: []

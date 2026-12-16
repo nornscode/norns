@@ -173,4 +173,15 @@ defmodule Norns.Subagents.ToolPolicyTest do
       refute ToolPolicy.uses_packs?(%ToolPolicy{mode: :open, packs: ["coding"]})
     end
   end
+
+  describe "on-demand loading" do
+    test "load and always_loaded parse, defaulting to loading everything" do
+      assert %ToolPolicy{load: :all, always_loaded: []} = ToolPolicy.from_config(%{})
+
+      assert %ToolPolicy{load: :on_demand, always_loaded: ["now", "mail"]} =
+               ToolPolicy.from_config(%{"tools" => %{"load" => "on_demand", "always_loaded" => ["now", "mail", 3]}})
+
+      assert %ToolPolicy{load: :all} = ToolPolicy.from_config(%{"tools" => %{"load" => "lazy"}})
+    end
+  end
 end
