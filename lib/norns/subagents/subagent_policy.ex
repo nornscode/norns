@@ -24,8 +24,9 @@ defmodule Norns.Subagents.SubagentPolicy do
     * `:disabled` — may not launch sub-agents at all
 
   `allow_list_agents` controls whether `list_agents` is permitted, and
-  `allow_inspect_runs` whether `list_runs` and `inspect_run` are. Both read
-  only within the subagent's account.
+  `allow_inspect_runs` whether `list_runs`, `inspect_run` and the history
+  built-ins (`history_describe`, `history_search`, `history_query`) are. All
+  read only within the subagent's account and Agent.
 
   `max_depth` bounds how deeply runs may nest, counted from the root run (which
   is depth 0). It stops runaway recursion — a subagent that launches a subagent that

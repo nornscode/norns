@@ -20,7 +20,8 @@ defmodule Norns.Subagents.ToolPolicy do
 
   `mode` and `allowed_tools` govern worker-provided tools and the subagent's
   own. Built-ins (`wait`, `ask_human`, `launch_agent`, `list_agents`,
-  `list_runs`, `inspect_run`) are orchestrator semantics and are never
+  `list_runs`, `inspect_run`, `history_describe`, `history_search`,
+  `history_query`) are orchestrator semantics and are never
   selected by the allowlist; they have a separate `builtins` list instead,
   naming the ones the subagent is offered:
 

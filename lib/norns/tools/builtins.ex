@@ -3,11 +3,15 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run)
+  @names ~w(wait ask_human launch_agent list_agents list_runs inspect_run history_describe history_search history_query)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), list_runs(), inspect_run(), history_describe(), history_search()] ++
+      if(Norns.History.Query.available?(), do: [history_query()], else: [])
   end
+
+  @doc "Built-ins that read the Agent's history (`Norns.History`)."
+  def history_names, do: ~w(history_describe history_search history_query)
 
   @doc "Names of every built-in, in `all/0` order."
   @spec names() :: [String.t()]
@@ -123,6 +127,56 @@ defmodule Norns.Tools.Builtins do
           "run_id" => %{"type" => "integer", "description" => "The run to inspect"}
         },
         "required" => ["run_id"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp history_describe do
+    %Tool{
+      name: "history_describe",
+      description: "Describe what this agent's history holds: every run and conversation it and its sibling agents have had, kept forever. Shows the subagents, run counts, date range, event types, and how to search or query it. Call this before history_search or history_query when you are not sure what is there.",
+      input_schema: %{"type" => "object", "properties" => %{}, "required" => []},
+      source: :builtin
+    }
+  end
+
+  defp history_search do
+    %Tool{
+      name: "history_search",
+      description: "Search everything said and done in past runs: user messages, your replies, tool calls and their results, outputs, errors, and questions asked. This is your memory. Use it to recall what someone told you, what you decided, or what a tool returned before. Returns the best matches with their run id, so you can follow up with inspect_run or history_query.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "query" => %{"type" => "string", "description" => ~s(Words to find. Web search syntax: "exact phrase", OR, -exclude.)},
+          "agent_name" => %{"type" => "string", "description" => "Only runs of this agent"},
+          "conversation" => %{"type" => "string", "description" => "Only runs in the conversation with this key"},
+          "run_id" => %{"type" => "integer", "description" => "Only this run"},
+          "event_types" => %{
+            "type" => "array",
+            "items" => %{"type" => "string", "enum" => Norns.History.searchable_event_types()},
+            "description" => "Only these kinds of event. \"task\" is a run's opening message."
+          },
+          "since" => %{"type" => "string", "description" => "Only events at or after this ISO 8601 date or time"},
+          "until" => %{"type" => "string", "description" => "Only events at or before this ISO 8601 date or time"},
+          "limit" => %{"type" => "integer", "description" => "How many hits (default 10, max 50)"}
+        },
+        "required" => ["query"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp history_query do
+    %Tool{
+      name: "history_query",
+      description: "Run one read-only Postgres SELECT over this agent's history, for questions search can't answer: counts, timelines, every call to a tool, a run's full log. Views: runs, events (run_id, sequence, event_type, tool, is_error, text, payload jsonb, at), conversations, subagents. history_describe lists every column. At most 100 rows.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "sql" => %{"type" => "string", "description" => "One SELECT statement over the history views"}
+        },
+        "required" => ["sql"]
       },
       source: :builtin
     }

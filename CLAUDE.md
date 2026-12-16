@@ -82,7 +82,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 ## Conventions
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
-- Six built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `list_runs`, `inspect_run`) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `list_runs`, `inspect_run`, and the history tools `history_describe`, `history_search`, `history_query`) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `account_id` — multi-tenancy enforced at the data model level
@@ -101,4 +101,4 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 
 ## Design docs
 
-`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol.
+`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log.

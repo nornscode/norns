@@ -1,5 +1,10 @@
 import Config
 
+# history_query's reader login (Norns.History.Query); the tool is off without it.
+if history_url = System.get_env("HISTORY_DATABASE_URL") do
+  config :norns, Norns.History.Query, url: history_url
+end
+
 if config_env() == :prod do
   database_url =
     System.get_env("DATABASE_URL") ||

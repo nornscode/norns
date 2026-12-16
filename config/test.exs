@@ -9,6 +9,11 @@ config :norns, Norns.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: 10
 
+# history_query's reader login; test/test_helper.exs creates it.
+config :norns, Norns.History.Query,
+  url:
+    "ecto://norns_history_test:norns_history_test@#{System.get_env("POSTGRES_HOST", "localhost")}/norns_test#{System.get_env("MIX_TEST_PARTITION")}"
+
 config :norns, Oban,
   repo: Norns.Repo,
   plugins: false,

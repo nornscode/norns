@@ -116,6 +116,36 @@ defmodule Norns.Subagents.ProcessSubagentTest do
       assert inspected.payload["data"]["task"] == "fix the build"
     end
 
+    test "an agent can recall an earlier run with history_search and history_describe", %{account: account, subagent: subagent} do
+      {:ok, earlier} =
+        Runs.create_run(%{
+          account_id: account.id,
+          subagent_id: subagent.id,
+          trigger_type: "message",
+          status: "completed",
+          input: %{"user_message" => "my locker code is 4471"}
+        })
+
+      LLM.set_responses([
+        tool_use("call_describe", "history_describe", %{}),
+        tool_use("call_search", "history_search", %{"query" => "locker code"}),
+        %{content: [%{"type" => "text", "text" => "It's 4471."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      subscribe_and_send(pid, subagent.id, "what was my code again?")
+      wait_for(:completed)
+
+      described = tool_result(pid, "history_describe")
+      assert described.payload["is_error"] == false
+      assert described.payload["data"]["runs"] >= 1
+
+      searched = tool_result(pid, "history_search")
+      assert searched.payload["is_error"] == false
+      assert [%{"run_id" => run_id, "event_type" => "task"} | _] = searched.payload["data"]["hits"]
+      assert run_id == earlier.id
+    end
+
     test "an unknown run comes back as a tool error and the run continues", %{account: account, subagent: subagent} do
       LLM.set_responses([
         tool_use("call_inspect", "inspect_run", %{"run_id" => 999_999_999}),
