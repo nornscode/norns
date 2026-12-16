@@ -334,8 +334,8 @@ defmodule Norns.ConnectionsTest do
 
       assert run.conversation.key == "deeptree-slack:C1:1700.1"
 
-      # The model is told who is talking in a shared chat.
-      assert inspect(run.input) =~ "Anson: what broke?"
+      # The model is told where it is and who is talking in a shared chat.
+      assert inspect(run.input) =~ "[Slack via deeptree-slack, in #eng]\\nAnson: what broke?"
 
       {:ok, _} = Norns.Connections.Outbound.delivered(slack.id, payload.message_id, true)
       assert %Message{status: "sent"} = Repo.get!(Message, payload.message_id)
