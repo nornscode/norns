@@ -190,4 +190,16 @@ defmodule NornsWeb.AgentLiveTest do
       refute has_element?(view, "#agent-asks")
     end
   end
+
+  test "the workers section says who serves the Agent and switches it", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "demo-bot"})
+
+    {:ok, view, html} = live(conn, "/agents/#{agent.slug}")
+    assert html =~ "Own: only workers"
+    assert has_element?(view, "#no-llm-worker")
+
+    view |> element("#edit-workers") |> render_click()
+    assert view |> form("#workers-form", %{"workers" => "shared"}) |> render_submit() =~ "Shared: the account"
+    assert Agents.get_agent(account.id, agent.id).workers == "shared"
+  end
 end

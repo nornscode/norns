@@ -40,6 +40,18 @@ defmodule NornsWeb.AgentControlControllerTest do
     assert spend["daily"]["cap_usd"] == "20"
   end
 
+  test "set who serves an Agent's runs", %{conn: conn, agent: agent} do
+    assert json_response(get(conn, "/api/v2/agents/#{agent.slug}"), 200)["data"]["workers"] == "own"
+
+    data = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"workers" => "shared"}), 200)["data"]
+    assert data["workers"] == "shared"
+
+    assert %{"error" => %{"workers" => _}} = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"workers" => "anyone"}), 422)
+
+    data = json_response(post(conn, "/api/v2/agents", %{"name" => "Built", "workers" => "shared"}), 201)["data"]
+    assert data["workers"] == "shared"
+  end
+
   test "renaming still works beside caps", %{conn: conn, account: account} do
     {:ok, agent} = Agents.create_agent(account.id, %{name: "Ops"})
     data = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"name" => "Ops 2", "spend_caps" => %{"daily_usd" => "5"}}), 200)["data"]

@@ -36,7 +36,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil, grant_error: nil)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil, grant_error: nil, editing_workers: false)
        |> assign(tools: Norns.Tools.Catalog.allowed(account.id, agent.id))
        |> load()}
     else
@@ -129,6 +129,8 @@ defmodule NornsWeb.AgentLive do
 
     <.spend_section agent={@agent} usage={@usage} editing={@editing_caps} error={@caps_error} />
 
+    <.workers_section agent={@agent} workers={@workers} editing={@editing_workers} />
+
     <.asks_section :if={@doors != [] or @incoming != [] or @outgoing != []} doors={@doors} incoming={@incoming} outgoing={@outgoing} others={@others} error={@grant_error} />
 
     <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
@@ -209,6 +211,25 @@ defmodule NornsWeb.AgentLive do
     {:noreply, socket |> assign(agent: agent) |> load()}
   end
 
+  def handle_event("toggle_workers", _params, socket) do
+    {:noreply, assign(socket, editing_workers: !socket.assigns.editing_workers)}
+  end
+
+  def handle_event("save_workers", %{"workers" => mode}, socket) do
+    %{account: account, agent: agent} = socket.assigns
+
+    case Agents.update_agent(account.id, agent.id, %{"workers" => mode}) do
+      {:ok, agent} ->
+        # The registry hears of the switch by cast; read the workers again
+        # once it has.
+        Process.send_after(self(), :refresh, 200)
+        {:noreply, socket |> assign(agent: agent, editing_workers: false) |> load()}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event("toggle_caps", _params, socket) do
     {:noreply, assign(socket, editing_caps: !socket.assigns.editing_caps, caps_error: nil)}
   end
@@ -284,6 +305,7 @@ defmodule NornsWeb.AgentLive do
       paused: paused,
       held: if(paused, do: Norns.Agents.Control.held_count(agent), else: 0),
       usage: Norns.Agents.Control.usage(agent, all: true),
+      workers: serving_workers(account.id, agent.id),
       archived: Norns.Subagents.list_archived(account.id, agent.id),
       graph: graph,
       entry_points: Enum.count(graph.nodes, &(&1.role == "entry_point")),
@@ -362,6 +384,62 @@ defmodule NornsWeb.AgentLive do
       <div :if={@error} class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mt-2 text-xs"><%= @error %></div>
     </div>
     """
+  end
+
+  attr :agent, :map, required: true
+  attr :workers, :list, required: true
+  attr :editing, :boolean, default: false
+
+  # Who serves its runs: its own workers only, or the account's shared
+  # workers too (`Norns.Workers.WorkerRegistry`), and which are connected.
+  defp workers_section(assigns) do
+    assigns = assign(assigns, :llm?, Enum.any?(assigns.workers, &(:llm in &1.capabilities)))
+
+    ~H"""
+    <div id="agent-workers" class="mt-8">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        Workers
+        <button id="edit-workers" phx-click="toggle_workers" class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">change</button>
+      </h2>
+      <p id="workers-mode" class="text-xs text-gray-500 mb-2">
+        <%= if @agent.workers == "shared" do %>
+          Shared: the account's shared workers serve its runs, along with any worker of its own.
+        <% else %>
+          Own: only workers whose key names this Agent, or that serve every Agent, get its runs.
+        <% end %>
+      </p>
+      <form :if={@editing} id="workers-form" phx-submit="save_workers" class="flex flex-col gap-1.5 mb-3 text-sm text-gray-700 dark:text-gray-300">
+        <label class="flex items-center gap-2">
+          <input type="radio" name="workers" value="own" checked={@agent.workers == "own"} /> Own workers only
+        </label>
+        <label class="flex items-center gap-2">
+          <input type="radio" name="workers" value="shared" checked={@agent.workers == "shared"} /> Shared workers too
+        </label>
+        <button type="submit" class="self-start text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded mt-1">Save</button>
+      </form>
+      <div class="flex flex-wrap gap-2">
+        <span :for={w <- @workers} data-worker={w.worker_id}
+          class="inline-flex items-center gap-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-2.5 py-1 text-xs">
+          <span class="w-1.5 h-1.5 rounded-full bg-green-500"></span>
+          <span class="text-gray-900 dark:text-white"><%= w.worker_id %></span>
+          <span class="text-gray-500"><%= Enum.map_join(w.capabilities, ", ", &to_string/1) %></span>
+          <span :if={w.shared} class="bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 px-1.5 rounded">shared</span>
+        </span>
+      </div>
+      <div :if={not @llm?} id="no-llm-worker" class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-1.5 rounded mt-2 text-xs">
+        No connected worker serves its model calls, so its runs wait at the first one.
+        <%= if @agent.workers == "own" do %>Connect a worker on a key for this Agent, or switch it to shared workers.<% end %>
+      </div>
+    </div>
+    """
+  end
+
+  # The connected workers that take this Agent's runs.
+  defp serving_workers(account_id, agent_id) do
+    account_id
+    |> Norns.Workers.WorkerRegistry.connected_workers()
+    |> Enum.filter(fn w -> w.agents == :all or agent_id in w.agents end)
+    |> Enum.sort_by(&{&1.shared, &1.worker_id})
   end
 
   defp money(d), do: d |> Decimal.round(2) |> Decimal.to_string(:normal)

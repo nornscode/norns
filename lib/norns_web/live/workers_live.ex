@@ -94,6 +94,9 @@ defmodule NornsWeb.WorkersLive do
                 <%= if worker.gard do %>
                   <.link navigate="/gards" class="text-xs text-blue-700 dark:text-blue-500 hover:underline">gard <%= worker.gard %></.link>
                 <% end %>
+                <%= if worker.shared do %>
+                  <span class="text-xs px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300" title="Serves the Agents set to shared workers">shared</span>
+                <% end %>
                 <NornsWeb.AgentBadges.agent_badges agents={worker.agents} names={@agent_names} />
                 <span class="text-xs text-gray-500 ml-auto">
                   connected <.local_time id={"worker-#{worker.worker_id}-at"} at={worker.connected_at} format="time" />

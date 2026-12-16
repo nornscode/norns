@@ -4,6 +4,22 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Shared workers serve only Agents that opt in (2026-12-16)
+
+An Agent built over MCP or in the dashboard has no worker of its own, so
+its runs stalled at the first model call. A worker that serves every
+Agent would fix that, but it would also take pls's, GoodHype's and
+Mimir's calls, and a "fallback when nobody else is connected" rule would
+hand pls's runs to it whenever pls's worker restarts. So it is explicit,
+on the Agent: `workers: "own"` (default) or `"shared"`. A worker joins
+with `agents: "shared"` on a key over every Agent (or some) and serves the
+shared Agents in its key's scope, and no others, ever; a task with no
+Agent never goes to it. The registry keeps each shared worker's list
+current when an Agent is created, switched, archived or restored, and
+flushes queued work to it. `create_agent` over MCP defaults to shared,
+since an Agent built there has nothing else to run on. Shared workers
+hold no connections (a gateway claims its connections once, at join).
+
 ### Tools loaded on demand (proposed 2026-12-16)
 
 Every allowed tool's definition went to the model on every step. pls's

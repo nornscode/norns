@@ -100,6 +100,10 @@ defmodule Norns.Workers.TaskQueue do
     {:reply, length(dropped), state}
   end
 
+  # A shared worker takes only runs of the Agents it names, never a task
+  # with no agent.
+  defp agent_ok?({:shared, _ids}, nil), do: false
+  defp agent_ok?({:shared, ids}, agent), do: agent in ids
   defp agent_ok?(_agents, nil), do: true
   defp agent_ok?(:all, _agent), do: true
   defp agent_ok?(ids, agent), do: agent in ids

@@ -18,6 +18,7 @@ defmodule NornsWeb.WorkerChannel do
          {:ok, agents} <- worker_agents(account_id, Map.get(socket.assigns, :agents, :all), params),
          {:ok, gard_id} <- claim_gard(account_id, params),
          {:ok, connectors} <- parse_connectors(Map.get(params, "connectors")),
+         :ok <- check_shared(agents, connectors),
          :ok <- WorkerRegistry.register_worker(account_id, params["worker_id"], self(), params["tools"],
            capabilities: capabilities,
            features: parse_features(Map.get(params, "features")),
@@ -25,7 +26,7 @@ defmodule NornsWeb.WorkerChannel do
            agents: agents
          ) do
       watch_key(socket.assigns[:api_key] || socket.assigns[:watch_key])
-      Norns.Tools.WorkerTools.record(account_id, params["worker_id"], params["tools"], gard: gard_id, agents: agents)
+      Norns.Tools.WorkerTools.record(account_id, params["worker_id"], params["tools"], gard: gard_id, agents: recorded_agents(account_id, agents))
 
       socket =
         socket
@@ -361,6 +362,10 @@ defmodule NornsWeb.WorkerChannel do
     end
   end
 
+  defp worker_agents(_account_id, key_agents, %{"agents" => "shared"}) do
+    {:ok, {:shared, key_agents}}
+  end
+
   defp worker_agents(account_id, key_agents, params) do
     case Map.get(params, "agents") do
       # Python SDKs before 0.13 sent their subagent definitions under
@@ -383,6 +388,17 @@ defmodule NornsWeb.WorkerChannel do
         end
     end
   end
+
+  # A shared worker serves Agents that may change under it; it does not
+  # also hold connections, which are claimed once, at join.
+  defp check_shared({:shared, _}, [_ | _]),
+    do: {:error, %{reason: "shared_worker_no_connectors", code: "agent_scope"}}
+
+  defp check_shared(_agents, _connectors), do: :ok
+
+  # The tools page names the Agents a worker served when it joined.
+  defp recorded_agents(account_id, {:shared, key_scope}), do: Agents.shared_ids(account_id, key_scope)
+  defp recorded_agents(_account_id, agents), do: agents
 
   defp default_agents(account_id, key_agents, worker_id) do
     declared =
