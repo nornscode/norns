@@ -185,7 +185,7 @@ defmodule Norns.Goals do
     with {:ok, milestones} <- parse_milestones(Map.get(attrs, "milestones", [])) do
       goal_attrs =
         attrs
-        |> Map.take(~w(title target done_when metric deadline budget_usd status_note))
+        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note))
         |> Map.merge(%{
           "account_id" => account_id,
           "agent_id" => subagent.agent_id,
@@ -222,7 +222,7 @@ defmodule Norns.Goals do
   """
   def update_goal(%Goal{} = goal, attrs, by \\ nil) when is_map(attrs) do
     attrs = stringify(attrs)
-    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd status status_note))
+    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note))
 
     with {:ok, added} <- parse_milestones(Map.get(attrs, "add_milestones", [])),
          {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])) do
@@ -493,6 +493,104 @@ defmodule Norns.Goals do
     end
   end
 
+  # -- budget and deadline -----------------------------------------------------
+
+  @warn_at [50, 80]
+
+  @doc """
+  Check the goal of a run against its budget before an LLM call. `:ok`, or
+  `{:over, %{goal:, spent:, budget:}}` once its runs have spent the budget.
+  On the way, the first check past 50% and past 80% writes a `budget`
+  entry, so the log and the page show the warning.
+  """
+  def check_budget(nil), do: :ok
+
+  def check_budget(goal_id) when is_integer(goal_id) do
+    case Repo.get(Goal, goal_id) do
+      %Goal{status: "active", budget_usd: %Decimal{} = budget} = goal ->
+        spent = spend(goal).usd
+        pct = spent |> Decimal.div(budget) |> Decimal.mult(100) |> Decimal.to_float()
+        warn(goal, pct, spent, budget)
+
+        if Decimal.compare(spent, budget) != :lt,
+          do: {:over, %{goal: goal, spent: spent, budget: budget}},
+          else: :ok
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp warn(goal, pct, spent, budget) do
+    for threshold <- @warn_at, pct >= threshold, pct < 100 do
+      unless Repo.exists?(
+               from e in Entry,
+                 where: e.goal_id == ^goal.id and e.kind == "budget" and fragment("(?->>'threshold')::int", e.data) == ^threshold
+             ) do
+        Repo.insert!(
+          Entry.changeset(%Entry{}, %{
+            goal_id: goal.id,
+            kind: "budget",
+            data: %{
+              "threshold" => threshold,
+              "spent_usd" => num(spent),
+              "budget_usd" => num(budget),
+              "message" => "#{threshold}% of the budget spent ($#{money(spent)} of $#{money(budget)})"
+            }
+          })
+        )
+      end
+    end
+
+    :ok
+  end
+
+  @doc "The message a run fails with when its goal is over budget."
+  def budget_message(%{spent: spent, budget: budget}) do
+    "Goal budget reached: spent $#{money(spent)} of $#{money(budget)}. " <>
+      "The goal is paused until someone raises its budget or resumes it."
+  end
+
+  @doc "Pause the goal because its budget is spent, and log it."
+  def pause_for_budget(%{goal: goal, spent: spent, budget: budget}) do
+    Repo.insert!(
+      Entry.changeset(%Entry{}, %{
+        goal_id: goal.id,
+        kind: "budget",
+        data: %{"threshold" => 100, "spent_usd" => num(spent), "budget_usd" => num(budget), "message" => "Budget spent; goal paused"}
+      })
+    )
+
+    set_status(goal, "paused", "budget_exceeded")
+  end
+
+  @doc """
+  Mark every open goal whose deadline has passed `missed`. Called minutely
+  by `Norns.Workers.TriggerScheduler`. Returns how many.
+  """
+  def expire_due(now \\ DateTime.utc_now()) do
+    Goal
+    |> where([g], g.status in ^Goal.open_statuses() and not is_nil(g.deadline) and g.deadline <= ^now)
+    |> Repo.all()
+    |> Enum.count(fn goal -> match?({:ok, _}, set_status(goal, "missed", "deadline passed")) end)
+  end
+
+  @doc """
+  How a trigger's run should start for `subagent_id`, given its goal:
+  `:skip` while the goal is paused (a scheduled run would work without it
+  and spend outside its budget), `:fresh` when the active goal starts each
+  scheduled run in a new conversation, else `:as_is`.
+  """
+  def trigger_start(subagent_id) do
+    case open_goal(subagent_id) do
+      %Goal{status: "paused"} -> :skip
+      %Goal{status: "active", fresh_runs: true, id: id} -> {:fresh, id}
+      _ -> :as_is
+    end
+  end
+
+  defp money(%Decimal{} = d), do: d |> Decimal.round(2) |> Decimal.to_string(:normal)
+
   # -- descriptions ------------------------------------------------------------
 
   @doc """
@@ -517,6 +615,7 @@ defmodule Norns.Goals do
       "started_at" => iso(goal.started_at),
       "deadline" => iso(goal.deadline),
       "days_left" => if(stable?, do: nil, else: days_left(goal.deadline)),
+      "fresh_runs" => goal.fresh_runs,
       "milestones" => milestones |> Enum.reject(&(&1.status == "dropped")) |> Enum.map(&describe_milestone/1)
     }
     |> put_some("metric", describe_metric(goal))

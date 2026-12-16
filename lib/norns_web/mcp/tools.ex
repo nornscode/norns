@@ -648,7 +648,8 @@ defmodule NornsWeb.MCP.Tools do
                 }
               },
               deadline: %{type: "string", description: "ISO 8601."},
-              budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal."},
+              budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal; over it, the goal pauses."},
+              fresh_runs: %{type: "boolean", description: "Default true: each scheduled or event run starts a new conversation, carrying only the goal and its note."},
               status_note: %{type: "string", description: "A starting note."},
               milestones: %{
                 type: "array",
@@ -682,6 +683,7 @@ defmodule NornsWeb.MCP.Tools do
               done_when: %{type: "array", items: %{type: "string"}},
               deadline: %{type: "string"},
               budget_usd: %{type: "number"},
+              fresh_runs: %{type: "boolean"},
               status: %{type: "string", enum: ["active", "paused", "done", "abandoned"]},
               status_note: %{type: "string"},
               add_milestones: %{

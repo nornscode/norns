@@ -63,6 +63,7 @@ defmodule NornsWeb.GoalLive do
       · started <.local_time id="goal-started" at={@goal.started_at} format="date" />
       <%= if @goal.deadline do %>· due <.local_time id="goal-deadline" at={@goal.deadline} format="date" /><%= days_left(@goal) %><% end %>
       · <%= @run_count %> <%= if @run_count == 1, do: "run", else: "runs" %>
+      <%= if @goal.fresh_runs do %>· scheduled runs start fresh<% end %>
       <%= if @goal.created_by do %>· set by <%= @goal.created_by %><% end %>
     </p>
 

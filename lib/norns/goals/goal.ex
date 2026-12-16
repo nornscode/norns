@@ -5,6 +5,9 @@ defmodule Norns.Goals.Goal do
   `target` says what done looks like and `done_when` lists the checks that
   prove it. `metric` is an optional number to move (a name, a unit, a
   target and which way is better) and `metric_value` its latest reading.
+  `fresh_runs` (default true): scheduled and event runs start a new
+  conversation rather than carrying on the trigger's (`Norns.Triggers`).
+
   `status_note` is the short note the subagent keeps on where things stand;
   every version is kept as a `note` entry.
 
@@ -27,6 +30,7 @@ defmodule Norns.Goals.Goal do
     field :metric_value, :float
     field :deadline, :utc_datetime_usec
     field :budget_usd, :decimal
+    field :fresh_runs, :boolean, default: true
     field :status, :string, default: "active"
     field :status_note, :string
     field :note_version, :integer, default: 0
@@ -48,7 +52,7 @@ defmodule Norns.Goals.Goal do
   @doc "Whether runs still work on the goal (active or paused)."
   def open?(%__MODULE__{status: status}), do: status in @open
 
-  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :status, :status_note]
+  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note]
 
   def create_changeset(goal, attrs) do
     goal

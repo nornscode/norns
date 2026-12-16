@@ -251,3 +251,120 @@ defmodule Norns.GoalsTest do
     end
   end
 end
+
+defmodule Norns.GoalsHorizonTest do
+  use Norns.DataCase, async: false
+
+  alias Norns.{Goals, Repo, Runs, Triggers}
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.TestWorker.LLM
+
+  setup do
+    account = create_account()
+    subagent = create_subagent(account)
+
+    {:ok, goal} =
+      Goals.create_goal(account.id, subagent, %{
+        "title" => "Grow",
+        "target" => "More followers",
+        "metric" => %{"name" => "followers"},
+        "budget_usd" => 1
+      })
+
+    %{account: account, subagent: subagent, goal: goal}
+  end
+
+  # Spend on a goal run: one llm_response worth `usd` at Sonnet 5.5 output rates ($10/M).
+  defp spend(account, subagent, usd) do
+    {:ok, run} = Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "schedule", status: "completed"})
+
+    Repo.insert!(%Norns.Runs.RunEvent{
+      account_id: account.id,
+      run_id: run.id,
+      sequence: 1,
+      event_type: "llm_response",
+      payload: %{"model" => "claude-sonnet-5-5", "step" => 1, "usage" => %{"input_tokens" => 0, "output_tokens" => round(usd * 100_000)}}
+    })
+
+    run
+  end
+
+  test "budget warnings at 50% and 80%, once each, then over", %{account: a, subagent: s, goal: g} do
+    spend(a, s, 0.55)
+    assert :ok = Goals.check_budget(g.id)
+    assert :ok = Goals.check_budget(g.id)
+    spend(a, s, 0.30)
+    assert :ok = Goals.check_budget(g.id)
+
+    thresholds = g |> Goals.entries(kind: "budget") |> Enum.map(& &1.data["threshold"]) |> Enum.sort()
+    assert thresholds == [50, 80]
+
+    spend(a, s, 0.20)
+    assert {:over, %{spent: spent}} = Goals.check_budget(g.id)
+    assert Decimal.compare(spent, Decimal.new(1)) == :gt
+  end
+
+  test "a run over its goal's budget fails and the goal pauses", %{account: a, subagent: s, goal: g} do
+    spend(a, s, 1.5)
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "should not run"}], stop_reason: "end_turn"}])
+
+    {:ok, pid} = SubagentProcess.start_link(subagent_id: s.id, account_id: a.id)
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{s.id}")
+    {:ok, run_id} = SubagentProcess.send_message(pid, "daily run")
+
+    receive do
+      {:error, _} -> :ok
+      {:completed, _} -> flunk("run should have failed")
+    after
+      5000 -> flunk("run did not finish")
+    end
+
+    run = Runs.get_run!(run_id)
+    assert run.status == "failed"
+    assert run.failure_metadata["error_code"] == "budget_exceeded" or inspect(run.failure_metadata) =~ "budget"
+
+    wait_until(fn -> Goals.get_goal(a.id, g.id).status == "paused" end)
+    assert Goals.trigger_start(s.id) == :skip
+  end
+
+  test "scheduled runs of a goal start fresh; a paused goal holds them", %{account: a, subagent: s, goal: g} do
+    {:ok, trigger} =
+      Triggers.create_trigger(%{account_id: a.id, subagent_id: s.id, name: "daily", cron: "0 9 * * *", message: "daily run", conversation_key: "standing"})
+
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}])
+    {:ok, run_id} = Triggers.fire(trigger)
+    run = Runs.get_run!(run_id) |> Repo.preload(:conversation)
+    assert run.goal_id == g.id
+    assert run.conversation.key =~ "goal-#{g.id}-"
+
+    {:ok, _} = Goals.update_goal(g, %{"fresh_runs" => false})
+    wait_until(fn -> Runs.get_run!(run_id).status == "completed" end)
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}])
+    {:ok, run2} = Triggers.fire(trigger)
+    assert (Runs.get_run!(run2) |> Repo.preload(:conversation)).conversation.key == "standing"
+    wait_until(fn -> Runs.get_run!(run2).status == "completed" end)
+
+    {:ok, _} = Goals.update_goal(Goals.reload(g), %{"status" => "paused"})
+    assert {:error, :goal_paused} = Triggers.fire(trigger)
+  end
+
+  test "goals past their deadline are missed", %{account: a, subagent: s, goal: g} do
+    {:ok, _} = Goals.update_goal(g, %{"deadline" => DateTime.add(DateTime.utc_now(), -60)})
+    other = create_subagent(a, %{name: "other"})
+    {:ok, future} = Goals.create_goal(a.id, other, %{"title" => "Later", "target" => "x", "deadline" => DateTime.add(DateTime.utc_now(), 86_400)})
+
+    assert Goals.expire_due() == 1
+    assert Goals.get_goal(a.id, g.id).status == "missed"
+    assert Goals.get_goal(a.id, future.id).status == "active"
+    assert Goals.get_goal(a.id, g.id).finished_at
+    _ = s
+  end
+
+  defp wait_until(fun, tries \\ 50) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(50) && wait_until(fun, tries - 1)
+    end
+  end
+end

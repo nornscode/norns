@@ -40,6 +40,20 @@ so a call replayed after a crash changes nothing twice. The subagent cannot
 abandon or pause its goal, move its deadline or change its budget: people
 do that through the API, MCP or the dashboard.
 
+## Over weeks
+
+- `fresh_runs` (default true): a scheduled or event run of the subagent
+  starts a new conversation (`goal-<id>-<n>`) instead of the trigger's, so
+  no conversation grows for weeks. Replies still go where the run's origin
+  says. People's messages are not affected.
+- `budget_usd` is checked before each LLM call of a goal run, over the
+  goal's whole life. The log gets a `budget` entry at 50% and 80%. At 100%
+  the run fails with `budget_exceeded` and the goal pauses.
+- While a goal is paused, the subagent's scheduled and event runs are
+  skipped (`goal_paused`), so it does not work, or spend, without its goal.
+- A goal still open at its deadline is marked `missed` by the minutely
+  scheduler.
+
 ## API
 
     GET   /api/v2/agents/:agent/goals              ?status=

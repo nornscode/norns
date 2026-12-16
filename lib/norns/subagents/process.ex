@@ -418,6 +418,9 @@ defmodule Norns.Subagents.Process do
       over = over_budget(state) ->
         {:noreply, fail_over_budget(state, over)}
 
+      over = goal_over_budget(state) ->
+        {:noreply, fail_goal_over_budget(state, over)}
+
       compaction = compaction_needed(state) ->
         dispatch_compaction(state, compaction)
 
@@ -2325,6 +2328,33 @@ defmodule Norns.Subagents.Process do
     account_id = state.account_id
     agent_id = state.subagent.agent_id
     Task.start(fn -> Norns.Agents.Control.pause_for_budget(account_id, agent_id, over) end)
+    state
+  end
+
+  # The run's goal against its own budget (`Norns.Goals`), over the whole
+  # life of the goal rather than an hour or a day.
+  defp goal_over_budget(%{run: %{goal_id: goal_id}}) when is_integer(goal_id) do
+    case Norns.Goals.check_budget(goal_id) do
+      {:over, over} -> over
+      :ok -> nil
+    end
+  end
+
+  defp goal_over_budget(_state), do: nil
+
+  # The run fails and the goal pauses until a person raises its budget or
+  # resumes it; the subagent's scheduled runs wait meanwhile.
+  defp fail_goal_over_budget(state, over) do
+    error = Errors.classify({:policy, :budget_exceeded, Norns.Goals.budget_message(over)})
+
+    details = %{
+      goal_id: over.goal.id,
+      budget_usd: Decimal.to_string(over.budget, :normal),
+      spent_usd: Decimal.to_string(Decimal.round(over.spent, 4), :normal)
+    }
+
+    state = complete_with_error(state, %{error | details: details}, "terminal")
+    Task.start(fn -> Norns.Goals.pause_for_budget(over) end)
     state
   end
 
