@@ -141,12 +141,20 @@ defmodule Norns.Connections do
   @doc "The topic gateways and the Connections page hear an account's connection changes on."
   def topic(account_id), do: "connections:#{account_id}"
 
+  @doc """
+  The topic every account's connection changes are also heard on, as
+  `{:connection_changed, id}`: for the host (`Norns.Connections.Host`).
+  """
+  def changes_topic, do: "connections"
+
   def broadcast_changed(%Connection{} = connection) do
     Phoenix.PubSub.broadcast(
       Norns.PubSub,
       topic(connection.account_id),
       {:connection_changed, connection.id}
     )
+
+    Phoenix.PubSub.broadcast(Norns.PubSub, changes_topic(), {:connection_changed, connection.id})
   end
 
   def broadcast_message(%Message{} = message) do
@@ -208,10 +216,21 @@ defmodule Norns.Connections do
     end
   end
 
+  @doc "Every account's hosted connections of `connectors`: what the host holds."
+  def list_hosted(connectors) do
+    from(c in Connection,
+      where: c.hosted == true and c.connector in ^connectors,
+      order_by: c.id
+    )
+    |> Repo.all()
+  end
+
   @doc "Enabled connections of the account a gateway serving `connectors` for `agents` may hold."
   def claimable(account_id, agents, connectors) do
     from(c in Connection,
-      where: c.account_id == ^account_id and c.enabled == true and c.connector in ^connectors,
+      where:
+        c.account_id == ^account_id and c.enabled == true and c.hosted == false and
+          c.connector in ^connectors,
       order_by: c.id
     )
     |> Repo.all()
