@@ -119,9 +119,17 @@ defmodule NornsWeb.JSON do
       name: agent.name,
       slug: agent.slug,
       archived_at: agent.archived_at,
+      paused: Norns.Agents.Control.paused?(agent),
+      paused_at: agent.paused_at,
+      paused_reason: agent.paused_reason,
+      paused_until: agent.paused_until,
+      spend_caps: %{hourly_usd: usd(agent.hourly_cap_usd), daily_usd: usd(agent.daily_cap_usd)},
       inserted_at: agent.inserted_at
     }
   end
+
+  defp usd(nil), do: nil
+  defp usd(%Decimal{} = d), do: Decimal.to_string(d, :normal)
 
   def api_key(key) do
     %{

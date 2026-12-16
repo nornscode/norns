@@ -301,8 +301,11 @@ defmodule NornsWeb.RunLive do
 
     if message do
       case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
-        :ok ->
+        {:ok, _run_id} ->
           {:noreply, socket |> put_flash(:info, "Retrying: #{String.slice(message, 0, 60)}")}
+
+        {:error, :agent_paused} ->
+          {:noreply, socket |> put_flash(:error, "Its Agent is paused. Resume it on the Agent page.")}
 
         {:error, _reason} ->
           {:noreply, socket |> put_flash(:error, "Failed to retry")}

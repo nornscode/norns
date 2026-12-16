@@ -4,6 +4,27 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Pause, spend caps and a loop guard per Agent (proposed 2026-12-16)
+
+Cancelling one run does not stop an agent; it wakes on its next trigger or
+message. **Pause** is per Agent and lives in core, since self-hosters need
+it as much as Cloud: runs under way are cancelled, new runs are refused
+(`agent_paused`), schedules skip, hook deliveries are held and connection
+messages queued until resume. Resume delivers what waited and replays no
+skipped schedule.
+
+**Spend caps** are dollars per UTC hour and UTC day, checked before each LLM
+call from the same usage and prices as `/costs`. Dollars rather than tokens
+because that is what a team budgets and models differ ~40x per token; a
+model with no price is not counted, and the Agent page says so. At a cap
+the run fails with `budget_exceeded` and the Agent pauses until the window
+ends. This replaces the "descendant budget" idea: a cap per Agent covers
+every subagent and sub-run in it.
+
+The **loop guard** fails a run with `loop_detected` when it makes the same
+tool calls with the same arguments five steps in a row
+(`config :norns, :loop_guard_repeats`); `max_steps` still caps length.
+
 ### Memory is search over the run log (proposed 2026-12-16)
 
 Subagents remember by searching their Agent's own run log rather than

@@ -79,6 +79,8 @@ defmodule Norns.Triggers do
       else
         false -> {fired, skipped}
         :already_fired -> {fired, skipped}
+        # A paused Agent's schedules don't fire; resume replays nothing.
+        {:error, :agent_paused} -> {fired, skipped + 1}
         {:error, reason} ->
           Logger.warning("Trigger #{trigger.id} (#{trigger.name}) did not fire: #{inspect(reason)}")
           {fired, skipped + 1}
@@ -192,6 +194,7 @@ defmodule Norns.Triggers do
   end
 
   defp skip_reason(:busy), do: "busy"
+  defp skip_reason(:agent_paused), do: "paused"
   defp skip_reason(reason), do: inspect(reason)
 
   defp mark_fired(trigger) do

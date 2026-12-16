@@ -362,6 +362,9 @@ defmodule NornsWeb.SubagentLive do
       {:error, :busy} ->
         {:noreply, socket |> put_flash(:error, "Subagent is busy")}
 
+      {:error, :agent_paused} ->
+        {:noreply, socket |> put_flash(:error, "Its Agent is paused. Resume it on the Agent page.")}
+
       {:error, reason} ->
         {:noreply, socket |> put_flash(:error, "Error: #{inspect(reason)}")}
     end

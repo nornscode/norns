@@ -21,6 +21,17 @@ defmodule Norns.Agents.Agent do
     field :slug, :string
     field :archived_at, :utc_datetime_usec
 
+    # Paused: nothing new starts (see `Norns.Agents.Control`). The reason is
+    # "manual" or "budget_exceeded"; `paused_until` is when a spend-cap
+    # pause lifts on its own.
+    field :paused_at, :utc_datetime_usec
+    field :paused_reason, :string
+    field :paused_until, :utc_datetime_usec
+
+    # Spend ceilings in US dollars per UTC hour and UTC day. nil: no cap.
+    field :hourly_cap_usd, :decimal
+    field :daily_cap_usd, :decimal
+
     belongs_to :account, Norns.Accounts.Account
 
     timestamps(type: :utc_datetime_usec)
@@ -37,6 +48,16 @@ defmodule Norns.Agents.Agent do
     )
     |> unique_constraint(:slug, name: :agents_account_id_slug_index, message: "an agent with this slug already exists")
     |> foreign_key_constraint(:account_id)
+  end
+
+  @doc "Set or clear the spend caps. A blank or nil cap removes it."
+  def caps_changeset(agent, attrs) do
+    attrs = Map.new(attrs, fn {k, v} -> {to_string(k), if(v == "", do: nil, else: v)} end)
+
+    agent
+    |> cast(attrs, [:hourly_cap_usd, :daily_cap_usd])
+    |> validate_number(:hourly_cap_usd, greater_than: 0, message: "must be more than 0")
+    |> validate_number(:daily_cap_usd, greater_than: 0, message: "must be more than 0")
   end
 
   # A slug left out is made from the name: "GoodHype Prod" -> "goodhype-prod".

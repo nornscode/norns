@@ -29,6 +29,7 @@ defmodule NornsWeb.SubagentChannel do
     else
       {:error, :gard_not_found} -> {:reply, {:error, %{reason: "gard not found"}}, socket}
       {:error, :busy} -> {:reply, {:error, %{reason: "agent is busy"}}, socket}
+      {:error, :agent_paused} -> {:reply, {:error, %{reason: "agent_paused"}}, socket}
       {:error, reason} -> {:reply, {:error, %{reason: inspect(reason)}}, socket}
     end
   end

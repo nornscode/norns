@@ -397,6 +397,9 @@ defmodule Norns.Subagents.Process do
       state.step >= max_steps ->
         {:noreply, complete_with_error(state, "Max steps (#{max_steps}) exceeded")}
 
+      over = over_budget(state) ->
+        {:noreply, fail_over_budget(state, over)}
+
       compaction = compaction_needed(state) ->
         dispatch_compaction(state, compaction)
 
@@ -1689,7 +1692,19 @@ defmodule Norns.Subagents.Process do
         {:noreply, complete_successfully(state, response)}
 
       "tool_call" ->
-        {:noreply, state, {:continue, {:execute_tools, response.tool_calls}}}
+        repeats = repeated_steps(state.messages)
+
+        if repeats >= loop_guard_repeats() do
+          error =
+            Errors.classify(
+              {:policy, :loop_detected,
+               "Loop detected: the same tool calls #{repeats} steps in a row (#{Enum.map_join(response.tool_calls, ", ", &call_name/1)})"}
+            )
+
+          {:noreply, complete_with_error(state, %{error | details: %{repeats: repeats}}, "terminal")}
+        else
+          {:noreply, state, {:continue, {:execute_tools, response.tool_calls}}}
+        end
 
       "length" ->
         # The turn hit the output cap. What came back is real, only cut
@@ -1707,6 +1722,75 @@ defmodule Norns.Subagents.Process do
         {:noreply, complete_successfully(state, response)}
     end
   end
+
+  # -- Spend caps and loop guard --
+
+  # The Agent's spend this hour and today against its caps
+  # (`Norns.Agents.Control`), checked before every LLM call.
+  defp over_budget(%{subagent: %{agent_id: agent_id}, account_id: account_id}) when not is_nil(agent_id) do
+    case Norns.Agents.Control.check_budget(account_id, agent_id) do
+      {:over, over} -> over
+      :ok -> nil
+    end
+  end
+
+  defp over_budget(_state), do: nil
+
+  # The run fails, then the Agent pauses until the window ends. The pause
+  # cancels the Agent's other runs, so it runs outside this process: a
+  # cancel of a run this process held would call back into it.
+  defp fail_over_budget(state, over) do
+    error = Errors.classify({:policy, :budget_exceeded, Norns.Agents.Control.budget_message(over)})
+
+    details = %{
+      window: Atom.to_string(over.window),
+      cap_usd: Decimal.to_string(over.cap, :normal),
+      spent_usd: Decimal.to_string(Decimal.round(over.spent, 4), :normal),
+      resets_at: DateTime.to_iso8601(over.resets_at)
+    }
+
+    state = complete_with_error(state, %{error | details: details}, "terminal")
+    account_id = state.account_id
+    agent_id = state.subagent.agent_id
+    Task.start(fn -> Norns.Agents.Control.pause_for_budget(account_id, agent_id, over) end)
+    state
+  end
+
+  # How many steps in a row, ending with the latest, asked for the same tool
+  # calls with the same arguments. A run that keeps doing exactly the same
+  # thing is stuck; it fails at `loop_guard_repeats/0` instead of spending
+  # until max_steps or the Agent's cap. Steps that differ in between (a
+  # `wait`, another tool) reset the count.
+  defp repeated_steps(messages) do
+    fingerprints =
+      messages
+      |> Enum.reverse()
+      |> Enum.filter(&(msg_field(&1, :role) == "assistant"))
+      |> Enum.map(&step_fingerprint/1)
+
+    case fingerprints do
+      [nil | _] -> 0
+      [latest | _] -> Enum.take_while(fingerprints, &(&1 == latest)) |> length()
+      [] -> 0
+    end
+  end
+
+  defp step_fingerprint(msg) do
+    case msg_field(msg, :tool_calls) do
+      calls when is_list(calls) and calls != [] ->
+        calls |> Enum.map(&{call_name(&1), msg_field(&1, :arguments)}) |> Enum.sort()
+
+      _ ->
+        nil
+    end
+  end
+
+  defp call_name(call), do: msg_field(call, :name)
+
+  defp msg_field(map, key) when is_map(map), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+  defp msg_field(_other, _key), do: nil
+
+  defp loop_guard_repeats, do: Application.get_env(:norns, :loop_guard_repeats, 5)
 
   defp handle_llm_error(state, reason) do
     error = Errors.classify(reason)

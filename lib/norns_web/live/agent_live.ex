@@ -35,7 +35,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil)
        |> assign(tools: Norns.Tools.Catalog.allowed(account.id, agent.id))
        |> load()}
     else
@@ -54,6 +54,18 @@ defmodule NornsWeb.AgentLive do
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
       <button id="rename-agent" phx-click="toggle_rename" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
+      <%= if @paused do %>
+        <span id="paused-badge" class="text-xs bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300 px-2 py-0.5 rounded">paused</span>
+      <% end %>
+      <%= if is_nil(@agent.archived_at) do %>
+        <%= if @paused do %>
+          <button id="resume-agent" phx-click="resume" class="ml-auto text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-1 rounded">Resume</button>
+        <% else %>
+          <button id="pause-agent" phx-click="pause"
+            data-confirm={"Pause #{@agent.name}? Runs under way are cancelled. Until you resume it, triggers don't fire, new runs are refused, and hook and connection messages wait."}
+            class="ml-auto text-xs border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-500 px-3 py-1 rounded">Pause</button>
+        <% end %>
+      <% end %>
       <%= if @agent.archived_at do %>
         <span id="archived-badge" class="text-xs bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded">archived</span>
         <button id="restore-agent" phx-click="restore" class="ml-auto text-xs text-blue-600 hover:text-blue-700">Restore</button>
@@ -84,6 +96,20 @@ defmodule NornsWeb.AgentLive do
       · <.link navigate={"/subagents?agent=#{@agent.slug}&subagents=1"} class="hover:text-gray-700 dark:hover:text-gray-400">list subagents &rarr;</.link>
     </p>
 
+    <%= if @paused do %>
+      <div id="paused-banner" class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-2 rounded mb-4 text-xs leading-5">
+        <%= if @agent.paused_reason == "budget_exceeded" do %>
+          Paused <.local_time id="paused-at" at={@agent.paused_at} /> because it reached a spend cap.
+          <%= if @agent.paused_until do %>It resumes on its own <.local_time id="paused-until" at={@agent.paused_until} />.<% end %>
+        <% else %>
+          Paused <.local_time id="paused-at" at={@agent.paused_at} />.
+        <% end %>
+        Triggers don't fire and new runs are refused.
+        <%= if @held > 0 do %><%= @held %> hook <%= if @held == 1, do: "message is", else: "messages are" %> waiting.<% end %>
+        Hook and connection messages are delivered on resume.
+      </div>
+    <% end %>
+
     <%= if @notice do %>
       <div class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-1.5 rounded mb-4 text-xs"><%= @notice %></div>
     <% end %>
@@ -99,6 +125,8 @@ defmodule NornsWeb.AgentLive do
       </div>
       <.graph_legend />
     <% end %>
+
+    <.spend_section agent={@agent} usage={@usage} editing={@editing_caps} error={@caps_error} />
 
     <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
 
@@ -168,6 +196,33 @@ defmodule NornsWeb.AgentLive do
     end
   end
 
+  def handle_event("pause", _params, socket) do
+    {:ok, agent} = Norns.Agents.Control.pause(socket.assigns.agent)
+    {:noreply, socket |> assign(agent: agent) |> load()}
+  end
+
+  def handle_event("resume", _params, socket) do
+    {:ok, agent} = Norns.Agents.Control.resume(socket.assigns.agent)
+    {:noreply, socket |> assign(agent: agent) |> load()}
+  end
+
+  def handle_event("toggle_caps", _params, socket) do
+    {:noreply, assign(socket, editing_caps: !socket.assigns.editing_caps, caps_error: nil)}
+  end
+
+  def handle_event("save_caps", params, socket) do
+    attrs = %{hourly_cap_usd: params["hourly"], daily_cap_usd: params["daily"]}
+
+    case socket.assigns.agent |> Agents.Agent.caps_changeset(attrs) |> Norns.Repo.update() do
+      {:ok, agent} ->
+        {:noreply, socket |> assign(agent: agent, editing_caps: false, caps_error: nil) |> load()}
+
+      {:error, cs} ->
+        msg = cs |> Ecto.Changeset.traverse_errors(fn {m, _} -> m end) |> Enum.map_join("; ", fn {k, v} -> "#{cap_label(k)} #{Enum.join(v, ", ")}" end)
+        {:noreply, assign(socket, caps_error: msg)}
+    end
+  end
+
   def handle_event("restore", _params, socket) do
     %{account: account, agent: agent} = socket.assigns
 
@@ -189,6 +244,11 @@ defmodule NornsWeb.AgentLive do
     {:noreply, assign(socket, refresh_queued: true)}
   end
 
+  def handle_info({:agent_control, _id}, socket) do
+    %{account: account, agent: agent} = socket.assigns
+    {:noreply, socket |> assign(agent: Agents.get_agent(account.id, agent.id)) |> load()}
+  end
+
   def handle_info(:refresh, socket), do: {:noreply, socket |> assign(refresh_queued: false) |> load()}
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -199,7 +259,12 @@ defmodule NornsWeb.AgentLive do
     graph = Graph.for_agent(account.id, agent.id)
     active = Runs.active_runs(account.id, agent.id)
 
+    paused = Norns.Agents.Control.paused?(agent)
+
     assign(socket,
+      paused: paused,
+      held: if(paused, do: Norns.Agents.Control.held_count(agent), else: 0),
+      usage: Norns.Agents.Control.usage(agent, all: true),
       archived: Norns.Subagents.list_archived(account.id, agent.id),
       graph: graph,
       entry_points: Enum.count(graph.nodes, &(&1.role == "entry_point")),
@@ -226,6 +291,76 @@ defmodule NornsWeb.AgentLive do
 
     for {cause, to} <- causes, from = subagent_of[cause], into: MapSet.new(), do: {from, to}
   end
+
+  attr :agent, :map, required: true
+  attr :usage, :list, required: true
+  attr :editing, :boolean, default: false
+  attr :error, :string, default: nil
+
+  # This UTC hour's and today's spend against the caps. At a cap, the run
+  # making the next LLM call fails and the Agent pauses until the window ends.
+  defp spend_section(assigns) do
+    ~H"""
+    <div id="agent-spend" class="mt-8">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        Spend
+        <button id="edit-caps" phx-click="toggle_caps" class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">set caps</button>
+        <.link navigate={"/costs?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">costs &rarr;</.link>
+      </h2>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
+        <div :for={u <- @usage} id={"spend-#{u.window}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
+          <div class="text-xs text-gray-500"><%= if u.window == :hourly, do: "This hour (UTC)", else: "Today (UTC)" %></div>
+          <div class="flex items-baseline gap-1.5 mt-0.5">
+            <span class="text-lg tabular-nums text-gray-900 dark:text-white">$<%= money(u.spent) %></span>
+            <span class="text-xs text-gray-500"><%= if u.cap, do: "of $#{money(u.cap)} cap", else: "no cap" %></span>
+          </div>
+          <div :if={u.cap} class="mt-1.5 h-1.5 bg-gray-200 dark:bg-gray-800 rounded overflow-hidden">
+            <div class={["h-full rounded", bar_color(u)]} style={"width: #{bar_pct(u)}%"}></div>
+          </div>
+          <div :if={u.unpriced != []} class="mt-1 text-xs text-yellow-700 dark:text-yellow-500">
+            Not counted: <%= Enum.map_join(u.unpriced, ", ", & &1.model) %> (no price)
+          </div>
+        </div>
+      </div>
+      <form :if={@editing} id="caps-form" phx-submit="save_caps" class="flex flex-col sm:flex-row sm:items-end gap-2 mt-3">
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Hourly cap (USD)</label>
+          <input type="number" name="hourly" step="0.01" min="0" value={@agent.hourly_cap_usd && Decimal.to_string(@agent.hourly_cap_usd, :normal)} placeholder="none"
+            class="w-full sm:w-32 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Daily cap (USD)</label>
+          <input type="number" name="daily" step="0.01" min="0" value={@agent.daily_cap_usd && Decimal.to_string(@agent.daily_cap_usd, :normal)} placeholder="none"
+            class="w-full sm:w-32 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <button type="submit" class="self-start sm:self-auto text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Save</button>
+        <span class="text-xs text-gray-500 sm:pb-2">Leave blank for no cap. At a cap, the Agent pauses until the hour or day ends.</span>
+      </form>
+      <div :if={@error} class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mt-2 text-xs"><%= @error %></div>
+    </div>
+    """
+  end
+
+  defp money(d), do: d |> Decimal.round(2) |> Decimal.to_string(:normal)
+
+  defp bar_pct(%{spent: spent, cap: cap}) do
+    pct = spent |> Decimal.div(cap) |> Decimal.mult(100) |> Decimal.to_float()
+    pct |> min(100.0) |> Float.round(1)
+  end
+
+  defp bar_color(u) do
+    pct = bar_pct(u)
+
+    cond do
+      pct >= 100 -> "bg-red-500"
+      pct >= 80 -> "bg-yellow-500"
+      true -> "bg-green-500"
+    end
+  end
+
+  defp cap_label(:hourly_cap_usd), do: "hourly cap"
+  defp cap_label(:daily_cap_usd), do: "daily cap"
+  defp cap_label(other), do: to_string(other)
 
   attr :tools, :map, required: true
   attr :agent, :map, required: true

@@ -124,6 +124,7 @@ defmodule NornsWeb.AgentsLive do
                 <div class="whitespace-nowrap">
                   <.link navigate={"/agents/#{agent.slug}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
                   <code class="ml-2 text-xs text-gray-500"><%= agent.slug %></code>
+                  <span :if={Norns.Agents.Control.paused?(agent)} id={"paused-#{agent.id}"} class="ml-2 text-xs bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300 px-1.5 py-0.5 rounded">paused</span>
                 </div>
                 <%!-- Phones have no room for the count and entry point columns: show them under the name. --%>
                 <div class="sm:hidden mt-1 text-xs text-gray-500"><% n = Map.get(@counts, agent.id, 0) %><%= n %> <%= if n == 1, do: "subagent", else: "subagents" %></div>
