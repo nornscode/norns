@@ -44,4 +44,18 @@ defmodule NornsWeb.GoalLiveTest do
     assert Goals.get_goal(goal.account_id, goal.id).status == "paused"
     assert has_element?(view, "#resume-goal")
   end
+
+  test "a person approves a milestone awaiting approval", %{conn: conn, agent: agent, goal: goal} do
+    [m] = goal.milestones
+    Norns.Repo.update!(Ecto.Changeset.change(m, status: "awaiting_approval", evidence: "Post is live"))
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
+    assert render(view) =~ "1 awaiting your approval"
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#milestone-#{m.id}", "awaiting approval")
+    view |> element("#approve-#{m.id}") |> render_click()
+    assert Norns.Repo.reload(m).status == "done"
+    assert Norns.Repo.reload(m).approved_by == "dashboard"
+  end
 end

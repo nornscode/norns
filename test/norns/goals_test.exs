@@ -368,3 +368,138 @@ defmodule Norns.GoalsHorizonTest do
     end
   end
 end
+
+defmodule Norns.GoalsChecksTest do
+  use Norns.DataCase, async: false
+
+  alias Norns.{Goals, Repo, Runs}
+  alias Norns.Triggers.Trigger
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.TestWorker.LLM
+
+  setup do
+    account = create_account()
+    worker = create_subagent(account, %{name: "grower"})
+    checker = create_subagent(account, %{name: "judge", agent_id: worker.agent_id})
+
+    {:ok, goal} =
+      Goals.create_goal(account.id, worker, %{
+        "title" => "Grow",
+        "target" => "More followers",
+        "checker" => "judge",
+        "milestones" => [
+          %{"title" => "First 100", "check" => "followers >= 100"},
+          %{"title" => "Launch post", "check" => "posted", "needs_approval" => true}
+        ]
+      })
+
+    {:ok, run} = Runs.create_run(%{account_id: account.id, subagent_id: worker.id, trigger_type: "schedule", status: "running"})
+    %{account: account, worker: worker, checker: checker, goal: goal, run: run}
+  end
+
+  defp wait_until(fun, tries \\ 60) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(50) && wait_until(fun, tries - 1)
+    end
+  end
+
+  test "a checker must be a subagent of the same Agent", %{account: a, worker: w} do
+    {:ok, other} = Norns.Agents.create_agent(a.id, %{"slug" => "other", "name" => "Other"})
+    create_subagent(a, %{name: "outsider", agent_id: other.id})
+    {:ok, g} = Goals.create_goal(a.id, create_subagent(a, %{name: "w2", agent_id: w.agent_id}), %{"title" => "t", "target" => "t"})
+    assert {:error, "checker \"outsider\" is not" <> _} = Goals.update_goal(g, %{"checker" => "outsider"})
+  end
+
+  test "with a checker, a completed milestone waits for the verdict, and a fail sends it back",
+       %{account: a, worker: w, checker: c, goal: g, run: r} do
+    [first, _] = g.milestones
+
+    # The checker's run: it fails the milestone first.
+    LLM.set_responses([
+      %{content: [%{"type" => "tool_use", "id" => "v1", "name" => "milestone_verdict",
+                    "input" => %{"milestone_id" => first.id, "pass" => false, "reason" => "Profile shows 87, not 100"}}], stop_reason: "tool_use"},
+      %{content: [%{"type" => "text", "text" => "Failed it."}], stop_reason: "end_turn"}
+    ])
+
+    {:ok, res} = Goals.tool_complete_milestone(%{run: r, tool_call_id: "c1"}, g, %{"milestone_id" => first.id, "evidence" => "100 followers"})
+    assert res["milestone"]["status"] == "checking"
+    assert res["next"] =~ "checker"
+
+    wait_until(fn -> Repo.reload(first).status == "pending" end)
+    m = Repo.reload(first)
+    assert m.check_result == "Profile shows 87, not 100"
+
+    check_run = Repo.one(from r in Norns.Runs.Run, where: r.subagent_id == ^c.id)
+    assert check_run.origin["kind"] == "goal_check"
+    assert check_run.origin["milestone_id"] == first.id
+    assert [%{kind: "check", data: %{"pass" => false}}] = Goals.entries(g, kind: "check")
+    assert Goals.envelope(Goals.reload(g))["milestones"] |> hd() |> Map.get("check_result") =~ "87"
+    _ = w
+  end
+
+  test "a pass on a milestone that needs approval waits for a person", %{goal: g, run: r, checker: c} do
+    [_, launch] = g.milestones
+    Repo.update!(Ecto.Changeset.change(launch, status: "checking"))
+
+    assert {:ok, %{"recorded" => "pass"}} =
+             Goals.tool_verdict(%{run: r, tool_call_id: "v"}, c.id, %{"milestone_id" => launch.id, "pass" => true, "reason" => "Post is live"})
+
+    assert Repo.reload(launch).status == "awaiting_approval"
+    assert {:error, "2 milestone(s)" <> _} = Goals.tool_update(%{run: r, tool_call_id: "d"}, g, %{"status" => "done"})
+
+    {:ok, g} = Goals.decide_milestone(g, launch.id, false, "anson", "Tone it down")
+    assert Repo.reload(launch).status == "pending"
+    assert Repo.reload(launch).check_result == "Tone it down"
+
+    Repo.update!(Ecto.Changeset.change(Repo.reload(launch), status: "awaiting_approval"))
+    {:ok, _} = Goals.decide_milestone(g, launch.id, true, "anson")
+    assert %{status: "done", approved_by: "anson"} = Repo.reload(launch)
+  end
+
+  test "only the goal's checker can give a verdict, and only on a milestone being checked", %{goal: g, run: r, worker: w, checker: c} do
+    [first, _] = g.milestones
+    assert {:error, "no milestone" <> _} = Goals.tool_verdict(%{run: r, tool_call_id: "x"}, w.id, %{"milestone_id" => first.id, "pass" => true, "reason" => "ok"})
+    assert {:error, "milestone " <> _} = Goals.tool_verdict(%{run: r, tool_call_id: "y"}, c.id, %{"milestone_id" => first.id, "pass" => true, "reason" => "ok"})
+    assert Goals.checker?(c.id)
+    refute Goals.checker?(w.id)
+  end
+
+  test "a review schedule is a trigger kept in step with the goal", %{account: a, goal: g, run: r} do
+    {:ok, g} = Goals.update_goal(g, %{"review_cron" => "0 9 * * 1", "review_timezone" => "America/Toronto"})
+    t = Repo.get!(Trigger, g.review_trigger_id)
+    assert t.cron == "0 9 * * 1" and t.timezone == "America/Toronto" and t.enabled
+    assert t.message =~ "goal_update with a review"
+
+    {:ok, g} = Goals.update_goal(g, %{"status" => "paused"})
+    refute Repo.get!(Trigger, g.review_trigger_id).enabled
+
+    {:ok, g} = Goals.update_goal(g, %{"status" => "active"})
+    {:ok, _} = Goals.tool_update(%{run: r, tool_call_id: "rv"}, g, %{"review" => "Replies work; threads don't."})
+    assert [%{kind: "review"}] = Goals.entries(g, kind: "review")
+
+    {:ok, g} = Goals.update_goal(g, %{"review_cron" => nil})
+    assert g.review_trigger_id == nil
+    assert Repo.aggregate(Trigger, :count) == 0
+    assert {:error, msg} = Goals.update_goal(g, %{"review_cron" => "nope"})
+    assert Goals.changeset_message(msg) =~ "cron"
+    _ = a
+  end
+
+  test "the checker is offered milestone_verdict, the worker is not", %{account: a, worker: w, checker: c} do
+    {:ok, tw} = Norns.TestWorker.start_link(account: a.id, name: nil, tools: [], observer: self())
+    on_exit(fn -> if Process.alive?(tw), do: GenServer.stop(tw) end)
+    names = fn task -> Enum.map(task.tools, &(&1[:name] || &1["name"])) end
+
+    for {sub, expect, refuse} <- [{c, "milestone_verdict", "goal_update"}, {w, "goal_update", "milestone_verdict"}] do
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "hi"}], stop_reason: "end_turn"}])
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: sub.id, account_id: a.id)
+      {:ok, _} = SubagentProcess.send_message(pid, "hello")
+      assert_receive {:llm_task, task}, 5000
+      assert expect in names.(task)
+      refute refuse in names.(task)
+      Process.sleep(100)
+    end
+  end
+end

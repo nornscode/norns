@@ -93,6 +93,7 @@ defmodule NornsWeb.GoalComponents do
 
   attr :milestones, :list, required: true
   attr :run_link, :any, default: nil, doc: "fn run_id -> path, or nil for no links"
+  attr :can_decide, :boolean, default: false, doc: "show approve / send back on milestones awaiting approval"
 
   def milestones(assigns) do
     assigns = assign(assigns, shown: Enum.reject(assigns.milestones, &(&1.status == "dropped")))
@@ -102,12 +103,20 @@ defmodule NornsWeb.GoalComponents do
       <%= for m <- @shown do %>
         <li id={"milestone-#{m.id}"} class="flex gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
           <span class={["mt-0.5 w-4 h-4 shrink-0 rounded-full border flex items-center justify-center text-[10px]",
-            if(m.status == "done", do: "bg-green-500 border-green-500 text-white", else: "border-gray-400 dark:border-gray-600")]}>
+            case m.status do
+              "done" -> "bg-green-500 border-green-500 text-white"
+              "checking" -> "border-blue-500 border-dashed"
+              "awaiting_approval" -> "border-yellow-500 bg-yellow-100 dark:bg-yellow-900/40"
+              _ -> "border-gray-400 dark:border-gray-600"
+            end]}>
             <%= if m.status == "done", do: "✓" %>
           </span>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-baseline gap-x-3">
               <span class="text-sm text-gray-900 dark:text-white"><%= m.title %></span>
+              <%= if m.status == "checking" do %><span class="text-xs text-blue-600 dark:text-blue-400">being checked</span><% end %>
+              <%= if m.status == "awaiting_approval" do %><span class="text-xs text-yellow-700 dark:text-yellow-400">awaiting approval</span><% end %>
+              <%= if m.needs_approval && m.status == "pending" do %><span class="text-xs text-gray-500">needs approval</span><% end %>
               <%= if m.due_at && m.status != "done" do %>
                 <span class="text-xs text-gray-500">due <.local_time id={"milestone-#{m.id}-due"} at={m.due_at} format="date" /></span>
               <% end %>
@@ -121,6 +130,18 @@ defmodule NornsWeb.GoalComponents do
             </div>
             <%= if m.check do %><p class="text-xs text-gray-500 mt-0.5">Check: <%= m.check %></p><% end %>
             <%= if m.evidence do %><p class="text-xs text-gray-700 dark:text-gray-300 mt-1 whitespace-pre-wrap break-words"><%= m.evidence %></p><% end %>
+            <%= if m.check_result do %>
+              <p class={["text-xs mt-1 whitespace-pre-wrap break-words", if(m.status == "pending", do: "text-red-700 dark:text-red-400", else: "text-gray-500")]}>
+                <%= if m.status == "pending", do: "Sent back: ", else: "Checker: " %><%= m.check_result %>
+              </p>
+            <% end %>
+            <%= if m.approved_by do %><p class="text-xs text-gray-500 mt-0.5">Approved by <%= m.approved_by %></p><% end %>
+            <%= if @can_decide and m.status == "awaiting_approval" do %>
+              <div class="flex gap-2 mt-2">
+                <button id={"approve-#{m.id}"} phx-click="decide" phx-value-id={m.id} phx-value-approve="true" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-1 rounded">Approve</button>
+                <button id={"send-back-#{m.id}"} phx-click="decide" phx-value-id={m.id} phx-value-approve="false" class="text-xs border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-500 px-3 py-1 rounded">Send back</button>
+              </div>
+            <% end %>
           </div>
         </li>
       <% end %>
@@ -162,6 +183,12 @@ defmodule NornsWeb.GoalComponents do
   def entry_text(%{kind: "status", data: d}), do: "#{d["from"]} → #{d["to"]}#{if d["reason"], do: " (#{d["reason"]})"}"
   def entry_text(%{kind: "edit", data: d}), do: "Changed #{Enum.join(d["fields"] || [], ", ")}"
   def entry_text(%{kind: "budget", data: d}), do: d["message"] || "Budget"
+
+  def entry_text(%{kind: "review", data: d}), do: d["text"] || ""
+  def entry_text(%{kind: "check", data: d}), do: "#{if d["pass"], do: "Passed", else: "Failed"}: #{d["title"]} — #{d["reason"]}"
+
+  def entry_text(%{kind: "milestone", data: %{"action" => "submitted"} = d}),
+    do: "Submitted: #{d["title"]}#{if d["evidence"], do: " — #{d["evidence"]}"}"
 
   def entry_text(%{kind: "milestone", data: %{"action" => "done"} = d}),
     do: "Done: #{d["title"]}#{if d["evidence"], do: " — #{d["evidence"]}"}"

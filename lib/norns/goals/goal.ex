@@ -31,6 +31,8 @@ defmodule Norns.Goals.Goal do
     field :deadline, :utc_datetime_usec
     field :budget_usd, :decimal
     field :fresh_runs, :boolean, default: true
+    field :review_cron, :string
+    field :review_timezone, :string
     field :status, :string, default: "active"
     field :status_note, :string
     field :note_version, :integer, default: 0
@@ -41,6 +43,9 @@ defmodule Norns.Goals.Goal do
     belongs_to :account, Norns.Accounts.Account
     belongs_to :agent, Norns.Agents.Agent
     belongs_to :subagent, Norns.Subagents.Subagent
+    # Judges each milestone the subagent says is done (`milestone_verdict`).
+    belongs_to :checker_subagent, Norns.Subagents.Subagent
+    belongs_to :review_trigger, Norns.Triggers.Trigger
     has_many :milestones, Norns.Goals.Milestone, preload_order: [asc: :position, asc: :id]
 
     timestamps(type: :utc_datetime_usec)
@@ -52,7 +57,7 @@ defmodule Norns.Goals.Goal do
   @doc "Whether runs still work on the goal (active or paused)."
   def open?(%__MODULE__{status: status}), do: status in @open
 
-  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note]
+  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note, :checker_subagent_id, :review_cron, :review_timezone]
 
   def create_changeset(goal, attrs) do
     goal
@@ -76,6 +81,12 @@ defmodule Norns.Goals.Goal do
     |> validate_inclusion(:status, @statuses)
     |> validate_number(:budget_usd, greater_than: 0)
     |> validate_change(:metric, &validate_metric/2)
+    |> validate_change(:review_cron, fn :review_cron, cron ->
+      case Oban.Cron.Expression.parse(cron) do
+        {:ok, _} -> []
+        _ -> [review_cron: "is not a valid cron expression"]
+      end
+    end)
     |> unique_constraint(:subagent_id,
       name: :goals_one_open_per_subagent,
       message: "already has an open goal; finish or abandon it first"

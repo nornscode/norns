@@ -9,6 +9,9 @@ defmodule Norns.Goals.Entry do
       (`%{"milestone_id", "title", "action", "evidence"?}`)
     * `status` — the goal's status changed (`%{"from", "to", "reason"?}`)
     * `edit` — a person changed the goal's fields (`%{"fields"}`)
+    * `budget` — spend passed 50%, 80% or 100% of the budget
+    * `check` — the checker's verdict on a milestone (`%{"milestone_id", "pass", "reason"}`)
+    * `review` — a review the subagent wrote (`%{"text"}`)
 
   `run_id` and `tool_call_id` name the call that made it, when a subagent
   did; `by` names a person or key otherwise.
@@ -17,7 +20,7 @@ defmodule Norns.Goals.Entry do
   use Ecto.Schema
   import Ecto.Changeset
 
-  @kinds ~w(created note metric milestone status edit budget)
+  @kinds ~w(created note metric milestone status edit budget check review)
 
   schema "goal_entries" do
     field :kind, :string

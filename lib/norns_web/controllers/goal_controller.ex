@@ -8,6 +8,7 @@ defmodule NornsWeb.GoalController do
       GET   /api/v2/agents/:agent/goals/:id          the goal, its spend and its latest entries
       PATCH /api/v2/agents/:agent/goals/:id          any field, status, add_milestones, drop_milestones
       GET   /api/v2/agents/:agent/goals/:id/entries  its log, newest first (?kind=, ?limit=, ?before_id=)
+      POST  /api/v2/agents/:agent/goals/:id/milestones/:milestone_id/decide  {approve: true|false, note}
   """
   use NornsWeb, :controller
 
@@ -56,6 +57,19 @@ defmodule NornsWeb.GoalController do
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
       json(conn, %{data: Enum.map(Goals.entries(goal, opts), &Goals.describe_entry/1)})
+    end
+  end
+
+  # A person approves a milestone awaiting approval, or sends it back.
+  def decide(conn, %{"agent" => ref, "id" => id, "milestone_id" => mid} = params) do
+    with {:ok, agent} <- fetch_agent(conn, ref),
+         {:ok, goal} <- fetch_goal(conn, agent, id) do
+      approve? = params["approve"] in [true, "true"]
+
+      case Goals.decide_milestone(goal, mid, approve?, by(conn), params["note"]) do
+        {:ok, goal} -> json(conn, %{data: NornsWeb.JSON.goal(goal, detail: true)})
+        {:error, reason} -> unprocessable(conn, reason)
+      end
     end
   end
 

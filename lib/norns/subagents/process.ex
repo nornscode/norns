@@ -997,6 +997,7 @@ defmodule Norns.Subagents.Process do
 
       result =
         case {name, goal} do
+          {"milestone_verdict", _} -> Norns.Goals.tool_verdict(ctx, state.subagent_id, args)
           {_, nil} -> {:error, "you have no active goal"}
           {"goal_read", goal} -> Norns.Goals.tool_read(goal)
           {"goal_update", goal} -> Norns.Goals.tool_update(ctx, goal, args)
@@ -2000,13 +2001,17 @@ defmodule Norns.Subagents.Process do
     # the envelope for the worker to put in the prompt.
     goal = Norns.Goals.active_goal(state.subagent_id)
 
+    goal_tools =
+      if(goal, do: Norns.Goals.builtin_names(), else: []) ++
+        if(Norns.Goals.checker?(state.subagent_id), do: Norns.Goals.checker_builtin_names(), else: [])
+
     all_tools =
       Catalog.for_account(state.account_id,
         extra: state.subagent_def.tools,
         policy: state.subagent_def.tool_policy,
         gard: state.gard_id,
         agent: subagent_agent(state),
-        goal: goal != nil
+        goal_tools: goal_tools
       )
       |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 

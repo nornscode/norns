@@ -3,14 +3,14 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent goal_read goal_update milestone_complete)
+  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent goal_read goal_update milestone_complete milestone_verdict)
 
   # Offered only to a subagent whose `builtins` names them; leaving `builtins`
   # out (every built-in) does not include these.
   @opt_in ~w(ask_agent)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent(), goal_read(), goal_update(), milestone_complete()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent(), goal_read(), goal_update(), milestone_complete(), milestone_verdict()]
   end
 
   @doc "Built-ins a subagent gets only by naming them in `builtins`."
@@ -20,10 +20,11 @@ defmodule Norns.Tools.Builtins do
   def schedule_names, do: ~w(schedule list_schedules cancel_schedule)
 
   @doc """
-  Built-ins for the subagent's goal (`Norns.Goals`). Offered only while the
-  subagent has an active goal.
+  Built-ins for goals (`Norns.Goals`). The first three are offered only
+  while the subagent has an active goal; `milestone_verdict` only while it
+  is the checker of one.
   """
-  def goal_names, do: ~w(goal_read goal_update milestone_complete)
+  def goal_names, do: ~w(goal_read goal_update milestone_complete milestone_verdict)
 
   @doc "Built-ins that read the Agent's history (`Norns.History`)."
   def history_names, do: ~w(history_describe history_search history_query)
@@ -267,6 +268,7 @@ defmodule Norns.Tools.Builtins do
         "type" => "object",
         "properties" => %{
           "note" => %{"type" => "string", "description" => "The new status note, replacing the current one. Under about 300 words."},
+          "review" => %{"type" => "string", "description" => "A review of the goal so far, for the log: what worked, what didn't, what you will change. Write one when asked to review."},
           "metric_value" => %{"type" => "number", "description" => "The metric's latest reading, as measured now"},
           "add_milestones" => %{
             "type" => "array",
@@ -276,7 +278,8 @@ defmodule Norns.Tools.Builtins do
               "properties" => %{
                 "title" => %{"type" => "string"},
                 "check" => %{"type" => "string", "description" => "What shows it is reached, concretely enough to check"},
-                "due_at" => %{"type" => "string", "description" => "ISO 8601 date, optional"}
+                "due_at" => %{"type" => "string", "description" => "ISO 8601 date, optional"},
+                "needs_approval" => %{"type" => "boolean", "description" => "A person must approve it before it counts"}
               },
               "required" => ["title", "check"]
             }
@@ -293,7 +296,7 @@ defmodule Norns.Tools.Builtins do
   defp milestone_complete do
     %Tool{
       name: "milestone_complete",
-      description: "Mark one of your goal's pending milestones done. Give the evidence that its check passed: numbers, links, what you looked at. Do not complete a milestone you have not checked.",
+      description: "Mark one of your goal's pending milestones done. Give the evidence that its check passed: numbers, links, what you looked at. Do not complete a milestone you have not checked. If the goal has a checker, or the milestone needs a person's approval, it waits for that before it counts; a milestone sent back is pending again with the reason in check_result.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
@@ -301,6 +304,23 @@ defmodule Norns.Tools.Builtins do
           "evidence" => %{"type" => "string", "description" => "What shows the milestone's check passed"}
         },
         "required" => ["milestone_id", "evidence"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp milestone_verdict do
+    %Tool{
+      name: "milestone_verdict",
+      description: "Record your verdict on a milestone you were asked to check: whether its check passed on the evidence given and what you could verify yourself. Be strict: pass only what you are confident holds. A fail sends it back to the working agent with your reason.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "milestone_id" => %{"type" => "integer"},
+          "pass" => %{"type" => "boolean"},
+          "reason" => %{"type" => "string", "description" => "What you checked and why it passes or fails"}
+        },
+        "required" => ["milestone_id", "pass", "reason"]
       },
       source: :builtin
     }

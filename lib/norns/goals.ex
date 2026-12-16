@@ -34,14 +34,20 @@ defmodule Norns.Goals do
   alias Norns.Subagents.Subagent
 
   @builtins ~w(goal_read goal_update milestone_complete)
+  @checker_builtins ~w(milestone_verdict)
   @llm_events ["llm_response", "context_compacted"]
+
+  @open_milestone ~w(pending checking awaiting_approval)
 
   @max_note 4_000
   @max_evidence 4_000
   @max_milestones 50
 
-  @doc "Names of the goal built-ins."
+  @doc "Names of the goal built-ins a goal's own subagent gets."
   def builtin_names, do: @builtins
+
+  @doc "Names of the built-ins a goal's checker gets."
+  def checker_builtin_names, do: @checker_builtins
 
   # -- reading -----------------------------------------------------------------
 
@@ -182,10 +188,11 @@ defmodule Norns.Goals do
   def create_goal(account_id, %Subagent{} = subagent, attrs, by \\ nil) when is_map(attrs) do
     attrs = stringify(attrs)
 
-    with {:ok, milestones} <- parse_milestones(Map.get(attrs, "milestones", [])) do
+    with {:ok, milestones} <- parse_milestones(Map.get(attrs, "milestones", [])),
+         {:ok, checker} <- resolve_checker(account_id, subagent, attrs) do
       goal_attrs =
         attrs
-        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note))
+        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note review_cron review_timezone))
         |> Map.merge(%{
           "account_id" => account_id,
           "agent_id" => subagent.agent_id,
@@ -193,6 +200,7 @@ defmodule Norns.Goals do
           "created_by" => by,
           "status" => "active"
         })
+        |> put_checker(checker)
 
       Multi.new()
       |> Multi.insert(:goal, Goal.create_changeset(%Goal{}, goal_attrs))
@@ -207,9 +215,10 @@ defmodule Norns.Goals do
       |> Multi.run(:entry, fn repo, %{goal: goal} ->
         insert_entry(repo, goal, "created", %{"title" => goal.title, "target" => goal.target}, by: by)
       end)
+      |> Multi.run(:review, fn _repo, %{goal: goal} -> sync_review_trigger(goal) end)
       |> Repo.transaction()
       |> case do
-        {:ok, %{goal: goal}} -> {:ok, broadcast(reload(goal))}
+        {:ok, %{review: goal}} -> {:ok, broadcast(reload(goal))}
         {:error, _step, reason, _} -> {:error, reason}
       end
     end
@@ -222,10 +231,12 @@ defmodule Norns.Goals do
   """
   def update_goal(%Goal{} = goal, attrs, by \\ nil) when is_map(attrs) do
     attrs = stringify(attrs)
-    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note))
+    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note review_cron review_timezone))
 
     with {:ok, added} <- parse_milestones(Map.get(attrs, "add_milestones", [])),
-         {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])) do
+         {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])),
+         {:ok, checker} <- resolve_checker(goal.account_id, %{agent_id: goal.agent_id}, attrs) do
+      fields = if Map.has_key?(attrs, "checker"), do: put_checker(fields, checker), else: fields
       changeset = Goal.update_changeset(goal, fields)
 
       changeset =
@@ -240,9 +251,10 @@ defmodule Norns.Goals do
       |> Multi.run(:entries, fn repo, %{goal: updated, added: added, dropped: dropped} ->
         record_person_entries(repo, goal, updated, changeset, added, dropped, by)
       end)
+      |> Multi.run(:review, fn _repo, %{goal: updated} -> sync_review_trigger(updated) end)
       |> Repo.transaction()
       |> case do
-        {:ok, %{goal: updated}} -> {:ok, broadcast(reload(updated))}
+        {:ok, %{review: updated}} -> {:ok, broadcast(reload(updated))}
         {:error, _step, reason, _} -> {:error, reason}
       end
     end
@@ -304,11 +316,12 @@ defmodule Norns.Goals do
     else
       with :ok <- writable(goal),
            {:ok, note} <- optional_text(args, "note", @max_note),
+           {:ok, review} <- optional_text(args, "review", @max_note),
            {:ok, value} <- metric_value(goal, args),
            {:ok, added} <- parse_milestones(Map.get(args, "add_milestones") || []),
            {:ok, dropped} <- parse_ids(Map.get(args, "drop_milestones") || []),
            {:ok, status} <- agent_status(goal, args, dropped),
-           :ok <- something_to_do([note, value, status], added, dropped) do
+           :ok <- something_to_do([note, review, value, status], added, dropped) do
         run_id = ctx.run && ctx.run.id
         opts = [run_id: run_id, tool_call_id: ctx.tool_call_id]
 
@@ -323,6 +336,9 @@ defmodule Norns.Goals do
         |> Multi.run(:dropped, fn repo, _ -> drop_milestones(repo, goal, dropped, pending_only: true) end)
         |> Multi.run(:note, fn repo, %{goal: g} ->
           if note, do: insert_entry(repo, g, "note", %{"text" => note, "version" => g.note_version}, opts), else: {:ok, nil}
+        end)
+        |> Multi.run(:review, fn repo, %{goal: g} ->
+          if review, do: insert_entry(repo, g, "review", %{"text" => review}, opts), else: {:ok, nil}
         end)
         |> Multi.run(:metric, fn repo, %{goal: g} ->
           if value, do: insert_entry(repo, g, "metric", %{"value" => value}, opts), else: {:ok, nil}
@@ -366,26 +382,35 @@ defmodule Norns.Goals do
         run_id = ctx.run && ctx.run.id
         now = DateTime.utc_now()
 
+        # With a checker the milestone waits for its verdict; with approval
+        # needed, for a person; otherwise it is done now.
+        {status, action, next} =
+          cond do
+            goal.checker_subagent_id -> {"checking", "submitted", "the goal's checker will judge the evidence; you'll see the verdict on the goal"}
+            milestone.needs_approval -> {"awaiting_approval", "submitted", "a person must approve it before it counts"}
+            true -> {"done", "done", nil}
+          end
+
+        changes =
+          %{status: status, evidence: evidence, completed_by_run_id: run_id}
+          |> then(&if status == "done", do: Map.put(&1, :completed_at, now), else: &1)
+
         Multi.new()
-        |> Multi.update(:milestone, Milestone.changeset(milestone, %{
-          status: "done",
-          evidence: evidence,
-          completed_at: now,
-          completed_by_run_id: run_id
-        }))
+        |> Multi.update(:milestone, Milestone.changeset(milestone, changes))
         |> Multi.run(:entry, fn repo, _ ->
           insert_entry(
             repo,
             goal,
             "milestone",
-            %{"milestone_id" => milestone.id, "title" => milestone.title, "action" => "done", "evidence" => evidence},
+            %{"milestone_id" => milestone.id, "title" => milestone.title, "action" => action, "evidence" => evidence},
             run_id: run_id,
             tool_call_id: ctx.tool_call_id
           )
         end)
         |> Repo.transaction()
         |> case do
-          {:ok, _} ->
+          {:ok, %{milestone: updated}} ->
+            if status == "checking", do: start_check(goal, updated, run_id)
             goal = broadcast(reload(goal))
             pending = Enum.count(goal.milestones, &(&1.status == "pending"))
 
@@ -394,7 +419,8 @@ defmodule Norns.Goals do
                "milestone" => describe_milestone(Enum.find(goal.milestones, &(&1.id == milestone.id))),
                "pending_milestones" => pending,
                "goal" => describe(goal)
-             }}
+             }
+             |> put_some("next", next)}
 
           {:error, _step, %Ecto.Changeset{} = cs, _} ->
             already_or_error(goal, cs)
@@ -406,6 +432,237 @@ defmodule Norns.Goals do
             {:error, inspect(reason)}
         end
       end
+    end
+  end
+
+  # -- checks and approvals ----------------------------------------------------
+
+  @doc "Active goals whose checker is `subagent_id`."
+  def checker_goals(subagent_id) when is_integer(subagent_id) do
+    Goal
+    |> where([g], g.checker_subagent_id == ^subagent_id and g.status == "active")
+    |> preload(:milestones)
+    |> Repo.all()
+  end
+
+  def checker_goals(_), do: []
+
+  @doc "Whether `subagent_id` checks any active goal (it is offered `milestone_verdict`)."
+  def checker?(subagent_id) when is_integer(subagent_id) do
+    Repo.exists?(from g in Goal, where: g.checker_subagent_id == ^subagent_id and g.status == "active")
+  end
+
+  def checker?(_), do: false
+
+  # The checker judges in a run of its own, started like an event: it reads
+  # the evidence, verifies what it can with its tools and calls
+  # milestone_verdict. Started after the milestone is committed, so the
+  # verdict always finds it in `checking`.
+  defp start_check(goal, milestone, run_id) do
+    message =
+      Enum.join(
+        [
+          "Check milestone ##{milestone.id} of goal ##{goal.id} (#{goal.title}).",
+          "Goal target: #{goal.target}",
+          "Milestone: #{milestone.title}",
+          "Check: #{milestone.check || "(none given: judge against the goal's target)"}",
+          "Evidence given: #{milestone.evidence}",
+          "Verify what you can with your tools. Then call milestone_verdict with milestone_id #{milestone.id}, pass true or false, and the reason."
+        ],
+        "\n"
+      )
+
+    opts = [
+      trigger_type: "event",
+      conversation_key: "goal-#{goal.id}-check-#{milestone.id}-#{System.unique_integer([:positive])}",
+      origin: %{"kind" => "goal_check", "goal_id" => goal.id, "milestone_id" => milestone.id, "run_id" => run_id}
+    ]
+
+    checker_id = goal.checker_subagent_id
+    account_id = goal.account_id
+
+    Task.start(fn ->
+      case Norns.Subagents.Registry.send_message(account_id, checker_id, message, opts) do
+        {:ok, _run_id} -> :ok
+        {:error, reason} -> require Logger; Logger.warning("Goal #{goal.id}: checker run for milestone #{milestone.id} did not start: #{inspect(reason)}")
+      end
+    end)
+  end
+
+  @doc """
+  The `milestone_verdict` built-in, for a goal's checker: `milestone_id`,
+  `pass` (boolean), `reason`. A pass marks the milestone done (or awaiting a
+  person's approval when it needs one); a fail sends it back to pending with
+  the reason, which the working subagent sees on its goal.
+  """
+  def tool_verdict(ctx, checker_subagent_id, args) when is_map(args) do
+    with {:ok, [id]} <- parse_ids([args["milestone_id"]]),
+         {:ok, reason} <- required_text(args, "reason", @max_evidence),
+         {:ok, pass} <- parse_pass(args["pass"]),
+         {:ok, goal, milestone} <- checking_milestone(checker_subagent_id, id) do
+      if applied?(ctx) do
+        {:ok, %{"milestone" => describe_milestone(Repo.reload(milestone)), "already_applied" => true}}
+      else
+        run_id = ctx.run && ctx.run.id
+        now = DateTime.utc_now()
+
+        status =
+          cond do
+            not pass -> "pending"
+            milestone.needs_approval -> "awaiting_approval"
+            true -> "done"
+          end
+
+        changes =
+          %{status: status, check_result: reason, checked_at: now}
+          |> then(&if status == "done", do: Map.put(&1, :completed_at, now), else: &1)
+
+        Multi.new()
+        |> Multi.update(:milestone, Milestone.changeset(milestone, changes))
+        |> Multi.run(:entry, fn repo, _ ->
+          insert_entry(
+            repo,
+            goal,
+            "check",
+            %{"milestone_id" => milestone.id, "title" => milestone.title, "pass" => pass, "reason" => reason},
+            run_id: run_id,
+            tool_call_id: ctx.tool_call_id
+          )
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{milestone: m}} ->
+            broadcast(goal)
+            {:ok, %{"milestone" => describe_milestone(m), "recorded" => if(pass, do: "pass", else: "fail")}}
+
+          {:error, _step, %Ecto.Changeset{} = cs, _} ->
+            already_or_error(goal, cs)
+
+          {:error, _step, reason, _} ->
+            {:error, inspect(reason)}
+        end
+      end
+    end
+  end
+
+  defp parse_pass(pass) when is_boolean(pass), do: {:ok, pass}
+  defp parse_pass("true"), do: {:ok, true}
+  defp parse_pass("false"), do: {:ok, false}
+  defp parse_pass(_), do: {:error, "pass must be true or false"}
+
+  defp checking_milestone(checker_subagent_id, id) do
+    query =
+      from m in Milestone,
+        join: g in Goal,
+        on: g.id == m.goal_id,
+        where: m.id == ^id and g.checker_subagent_id == ^checker_subagent_id and g.status == "active",
+        select: {g, m}
+
+    case Repo.one(query) do
+      {goal, %Milestone{status: "checking"} = m} -> {:ok, goal, m}
+      {_goal, %Milestone{status: status}} -> {:error, "milestone #{id} is #{status}, not waiting for a check"}
+      nil -> {:error, "no milestone #{id} on a goal you check"}
+    end
+  end
+
+  @doc """
+  A person approves (`approve: true`) or sends back a milestone awaiting
+  approval, with an optional note. Sent back, it is pending again and the
+  note is its `check_result`.
+  """
+  def decide_milestone(%Goal{} = goal, milestone_id, approve?, by, note \\ nil) do
+    with {:ok, [id]} <- parse_ids([milestone_id]),
+         %Milestone{status: "awaiting_approval"} = m <- Enum.find(reload(goal).milestones, &(&1.id == id)) || {:error, "no milestone #{milestone_id} on this goal"} do
+      now = DateTime.utc_now()
+
+      changes =
+        if approve?,
+          do: %{status: "done", completed_at: now, approved_by: by},
+          else: %{status: "pending", check_result: note || "sent back by #{by}", checked_at: now}
+
+      Multi.new()
+      |> Multi.update(:milestone, Milestone.changeset(m, changes))
+      |> Multi.run(:entry, fn repo, _ ->
+        action = if approve?, do: "approved", else: "sent back"
+        insert_entry(repo, goal, "milestone", %{"milestone_id" => m.id, "title" => m.title, "action" => action, "note" => note}, by: by)
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, _} -> {:ok, broadcast(reload(goal))}
+        {:error, _step, reason, _} -> {:error, reason}
+      end
+    else
+      %Milestone{status: status} -> {:error, "milestone is #{status}, not awaiting approval"}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Milestones awaiting a person's approval, across the Agent's goals."
+  def awaiting_approval(%Goal{} = goal), do: Enum.filter(goal.milestones, &(&1.status == "awaiting_approval"))
+
+  defp resolve_checker(account_id, %{agent_id: agent_id}, attrs) do
+    case Map.get(attrs, "checker") do
+      nil ->
+        {:ok, nil}
+
+      "" ->
+        {:ok, :none}
+
+      ref ->
+        found =
+          case Integer.parse(to_string(ref)) do
+            {n, ""} -> Repo.get_by(Subagent, id: n, account_id: account_id, agent_id: agent_id)
+            _ -> Repo.get_by(Subagent, name: to_string(ref), account_id: account_id, agent_id: agent_id)
+          end
+
+        case found do
+          %Subagent{archived_at: nil} = s -> {:ok, s}
+          _ -> {:error, "checker #{inspect(ref)} is not a subagent of this agent"}
+        end
+    end
+  end
+
+  defp put_checker(attrs, nil), do: attrs
+  defp put_checker(attrs, :none), do: Map.put(attrs, "checker_subagent_id", nil)
+  defp put_checker(attrs, %Subagent{id: id}), do: Map.put(attrs, "checker_subagent_id", id)
+
+  # The review schedule is an ordinary trigger on the goal's subagent, kept
+  # in step with review_cron: made, changed, or removed with it, and
+  # disabled while the goal is not active.
+  defp sync_review_trigger(%Goal{} = goal) do
+    existing = goal.review_trigger_id && Repo.get(Norns.Triggers.Trigger, goal.review_trigger_id)
+
+    cond do
+      is_nil(goal.review_cron) and existing ->
+        Norns.Triggers.delete_trigger(existing)
+        goal |> Ecto.Changeset.change(review_trigger_id: nil) |> Repo.update()
+
+      is_nil(goal.review_cron) ->
+        {:ok, goal}
+
+      true ->
+        attrs = %{
+          account_id: goal.account_id,
+          subagent_id: goal.subagent_id,
+          kind: "schedule",
+          name: "Goal review: #{String.slice(goal.title, 0, 80)}",
+          cron: goal.review_cron,
+          timezone: goal.review_timezone || "Etc/UTC",
+          enabled: goal.status == "active",
+          message:
+            "Review your goal ##{goal.id}. Read it with goal_read, look at what the recent runs did and how the metric moved, " <>
+              "then call goal_update with a review (what worked, what didn't, what you will change) and an updated note and plan."
+        }
+
+        result =
+          if existing,
+            do: Norns.Triggers.update_trigger(existing, attrs),
+            else: Norns.Triggers.create_trigger(attrs)
+
+        case result do
+          {:ok, trigger} -> goal |> Ecto.Changeset.change(review_trigger_id: trigger.id) |> Repo.update()
+          {:error, cs} -> {:error, changeset_message(cs)}
+        end
     end
   end
 
@@ -430,12 +687,12 @@ defmodule Norns.Goals do
   defp agent_status(goal, %{"status" => "done"}, dropped) do
     dropped_ids = MapSet.new(dropped)
 
-    pending =
-      Enum.filter(goal.milestones, &(&1.status == "pending" and not MapSet.member?(dropped_ids, &1.id)))
+    open =
+      Enum.filter(goal.milestones, &(&1.status in @open_milestone and not MapSet.member?(dropped_ids, &1.id)))
 
-    if pending == [],
+    if open == [],
       do: {:ok, "done"},
-      else: {:error, "#{length(pending)} milestone(s) still pending: complete or drop them before marking the goal done"}
+      else: {:error, "#{length(open)} milestone(s) still pending, being checked or awaiting approval: finish or drop them before marking the goal done"}
   end
 
   defp agent_status(_goal, %{"status" => other}, _dropped),
@@ -443,7 +700,7 @@ defmodule Norns.Goals do
 
   defp something_to_do(values, added, dropped) do
     if Enum.all?(values, &is_nil/1) and added == [] and dropped == [],
-      do: {:error, "nothing to update: give note, metric_value, add_milestones, drop_milestones or status"},
+      do: {:error, "nothing to update: give note, review, metric_value, add_milestones, drop_milestones or status"},
       else: :ok
   end
 
@@ -488,7 +745,8 @@ defmodule Norns.Goals do
   defp set_status(repo, goal, status, reason, opts) do
     with {:ok, updated} <- goal |> Goal.update_changeset(%{status: status}) |> repo.update(),
          {:ok, _} <-
-           insert_entry(repo, updated, "status", %{"from" => goal.status, "to" => status, "reason" => reason}, opts) do
+           insert_entry(repo, updated, "status", %{"from" => goal.status, "to" => status, "reason" => reason}, opts),
+         {:ok, updated} <- sync_review_trigger(updated) do
       {:ok, updated}
     end
   end
@@ -619,6 +877,8 @@ defmodule Norns.Goals do
       "milestones" => milestones |> Enum.reject(&(&1.status == "dropped")) |> Enum.map(&describe_milestone/1)
     }
     |> put_some("metric", describe_metric(goal))
+    |> put_some("checked", if(goal.checker_subagent_id, do: true))
+    |> put_some("review_cron", goal.review_cron)
     |> put_some("budget", if(goal.budget_usd, do: %{"usd" => num(goal.budget_usd), "spent_usd" => num(spent)}))
     |> then(&if(stable?, do: &1 |> Map.delete("days_left") |> drop_spent(), else: &1))
   end
@@ -649,6 +909,8 @@ defmodule Norns.Goals do
     |> put_some("due_at", iso(m.due_at))
     |> put_some("completed_at", iso(m.completed_at))
     |> put_some("evidence", m.evidence)
+    |> put_some("needs_approval", if(m.needs_approval, do: true))
+    |> put_some("check_result", m.check_result)
   end
 
   def describe_entry(%Entry{} = e) do
@@ -749,7 +1011,7 @@ defmodule Norns.Goals do
 
         with title when is_binary(title) and title != "" <- m["title"],
              {:ok, due} <- parse_time(m["due_at"]) do
-          {:cont, {:ok, acc ++ [%{"title" => title, "check" => m["check"], "due_at" => due}]}}
+          {:cont, {:ok, acc ++ [%{"title" => title, "check" => m["check"], "due_at" => due, "needs_approval" => m["needs_approval"] == true}]}}
         else
           {:error, _} = error -> {:halt, error}
           _ -> {:halt, {:error, "each milestone needs a title"}}

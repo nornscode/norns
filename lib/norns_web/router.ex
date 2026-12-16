@@ -117,6 +117,7 @@ defmodule NornsWeb.Router do
     get "/agents/:agent/goals/:id", GoalController, :show
     patch "/agents/:agent/goals/:id", GoalController, :update
     get "/agents/:agent/goals/:id/entries", GoalController, :entries
+    post "/agents/:agent/goals/:id/milestones/:milestone_id/decide", GoalController, :decide
 
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message

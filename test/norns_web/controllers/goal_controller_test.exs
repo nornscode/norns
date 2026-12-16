@@ -60,6 +60,17 @@ defmodule NornsWeb.GoalControllerTest do
     assert conn |> get("/api/v2/agents/#{other.slug}/goals/#{goal.id}") |> json_response(404)
   end
 
+  test "decide approves or sends back a milestone", %{conn: conn, account: account, subagent: s, agent: agent} do
+    {:ok, goal} = Goals.create_goal(account.id, s, Map.delete(@body, "subagent"))
+    [m] = goal.milestones
+    Norns.Repo.update!(Ecto.Changeset.change(m, status: "awaiting_approval"))
+    path = "/api/v2/agents/#{agent.slug}/goals/#{goal.id}/milestones/#{m.id}/decide"
+
+    %{"data" => data} = conn |> post(path, %{"approve" => false, "note" => "Not yet"}) |> json_response(200)
+    assert [%{"status" => "pending", "check_result" => "Not yet"}] = data["milestones"]
+    assert %{"error" => "milestone is pending" <> _} = conn |> post(path, %{"approve" => true}) |> json_response(422)
+  end
+
   defp other_agent(account, _default) do
     {:ok, other} = Agents.create_agent(account.id, %{"slug" => "elsewhere", "name" => "Elsewhere"})
     other.id

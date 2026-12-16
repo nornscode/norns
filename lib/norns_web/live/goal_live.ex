@@ -64,6 +64,8 @@ defmodule NornsWeb.GoalLive do
       <%= if @goal.deadline do %>· due <.local_time id="goal-deadline" at={@goal.deadline} format="date" /><%= days_left(@goal) %><% end %>
       · <%= @run_count %> <%= if @run_count == 1, do: "run", else: "runs" %>
       <%= if @goal.fresh_runs do %>· scheduled runs start fresh<% end %>
+      <%= if @checker_name do %>· checked by <%= @checker_name %><% end %>
+      <%= if @goal.review_cron do %>· reviews <code><%= @goal.review_cron %></code><%= if @goal.review_timezone, do: " #{@goal.review_timezone}" %><% end %>
       <%= if @goal.created_by do %>· set by <%= @goal.created_by %><% end %>
     </p>
 
@@ -113,12 +115,21 @@ defmodule NornsWeb.GoalLive do
       <% end %>
     </div>
 
+    <%= if @review do %>
+      <div id="goal-review" class="mb-8">
+        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+          Latest review <span class="font-normal text-xs text-gray-500"><.local_time id="goal-review-at" at={@review.inserted_at} format="date" /></span>
+        </h2>
+        <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @review.data["text"] %></div>
+      </div>
+    <% end %>
+
     <div class="mb-8">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
         Milestones
         <span class="font-normal text-xs text-gray-500"><%= Enum.count(@goal.milestones, &(&1.status == "done")) %> of <%= Enum.count(@goal.milestones, &(&1.status != "dropped")) %> done</span>
       </h2>
-      <.milestones milestones={@goal.milestones} run_link={&"/runs/#{&1}"} />
+      <.milestones milestones={@goal.milestones} run_link={&"/runs/#{&1}"} can_decide={true} />
     </div>
 
     <div class="mb-8">
@@ -150,6 +161,13 @@ defmodule NornsWeb.GoalLive do
     end
   end
 
+  def handle_event("decide", %{"id" => id, "approve" => approve}, socket) do
+    case Goals.decide_milestone(socket.assigns.goal, id, approve == "true", "dashboard") do
+      {:ok, goal} -> {:noreply, socket |> assign(goal: goal) |> load()}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, to_string(reason))}
+    end
+  end
+
   @impl true
   def handle_info({:goal_updated, _}, socket), do: {:noreply, load(socket)}
   def handle_info({:run_activity, _}, socket), do: {:noreply, socket}
@@ -167,8 +185,10 @@ defmodule NornsWeb.GoalLive do
     assign(socket,
       goal: goal,
       subagent_name: subagent_name(goal.subagent_id),
+      checker_name: goal.checker_subagent_id && subagent_name(goal.checker_subagent_id),
       series: Goals.metric_series(goal),
       entries: Goals.entries(goal, limit: 100),
+      review: goal |> Goals.entries(kind: "review", limit: 1) |> List.first(),
       runs: Goals.runs(goal, limit: 20),
       run_count: Goals.run_count(goal),
       spend: spend,

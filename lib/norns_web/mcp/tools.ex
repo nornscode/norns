@@ -650,13 +650,16 @@ defmodule NornsWeb.MCP.Tools do
               deadline: %{type: "string", description: "ISO 8601."},
               budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal; over it, the goal pauses."},
               fresh_runs: %{type: "boolean", description: "Default true: each scheduled or event run starts a new conversation, carrying only the goal and its note."},
+              checker: %{type: "string", description: "A subagent of the same Agent that judges each milestone before it counts."},
+              review_cron: %{type: "string", description: "When the subagent reviews the goal, e.g. \"0 9 * * 1\" for Mondays at 9."},
+              review_timezone: %{type: "string", description: "IANA time zone for review_cron. Default UTC."},
               status_note: %{type: "string", description: "A starting note."},
               milestones: %{
                 type: "array",
                 description: "The plan: [{title, check, due_at}].",
                 items: %{
                   type: "object",
-                  properties: %{title: %{type: "string"}, check: %{type: "string"}, due_at: %{type: "string"}},
+                  properties: %{title: %{type: "string"}, check: %{type: "string"}, due_at: %{type: "string"}, needs_approval: %{type: "boolean"}},
                   required: ["title"]
                 }
               }
@@ -684,6 +687,9 @@ defmodule NornsWeb.MCP.Tools do
               deadline: %{type: "string"},
               budget_usd: %{type: "number"},
               fresh_runs: %{type: "boolean"},
+              checker: %{type: "string", description: "Subagent name or id; empty string removes it."},
+              review_cron: %{type: "string"},
+              review_timezone: %{type: "string"},
               status: %{type: "string", enum: ["active", "paused", "done", "abandoned"]},
               status_note: %{type: "string"},
               add_milestones: %{
@@ -701,6 +707,25 @@ defmodule NornsWeb.MCP.Tools do
         annotations: write([]),
         method: :patch,
         route: {GoalController, :update, ["agent", {"goal_id", "id"}]}
+      },
+      %{
+        name: "decide_milestone",
+        title: "Approve milestone",
+        description: "Approve a goal's milestone that is awaiting a person's approval, or send it back with a note (it is pending again).",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              goal_id: %{type: "integer"},
+              milestone_id: %{type: "integer"},
+              approve: %{type: "boolean"},
+              note: %{type: "string"}
+            },
+            ["agent", "goal_id", "milestone_id", "approve"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {GoalController, :decide, ["agent", {"goal_id", "id"}, "milestone_id"]}
       },
       %{
         name: "list_credentials",

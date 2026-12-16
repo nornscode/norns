@@ -54,14 +54,35 @@ do that through the API, MCP or the dashboard.
 - A goal still open at its deadline is marked `missed` by the minutely
   scheduler.
 
+## Checks and check-ins
+
+- `checker`: a subagent of the same Agent that judges milestones. With one,
+  `milestone_complete` puts the milestone in `checking` and starts a run of
+  the checker (origin `goal_check`) with the milestone, its check and the
+  evidence. The checker is offered `milestone_verdict` (milestone, pass,
+  reason). A pass makes it `done`; a fail sends it back to `pending` with
+  the reason in `check_result`, which the working subagent sees in its goal.
+- `needs_approval` on a milestone: after it passes (or straight away, with
+  no checker) it is `awaiting_approval` until a person approves it or sends
+  it back (`POST .../milestones/:milestone_id/decide`, the goal page, or
+  the `decide_milestone` MCP tool).
+- `review_cron` + `review_timezone`: an ordinary schedule trigger on the
+  goal's subagent asks it to review the goal; it writes the review with
+  `goal_update`'s `review`, kept as a `review` entry and shown on the goal
+  page. The trigger is disabled while the goal is not active and removed
+  with `review_cron`.
+- The subagent can mark its goal `done` only with no milestone pending,
+  being checked or awaiting approval.
+
 ## API
 
     GET   /api/v2/agents/:agent/goals              ?status=
     POST  /api/v2/agents/:agent/goals              {subagent, title, target, ...}
     GET   /api/v2/agents/:agent/goals/:id
-    PATCH /api/v2/agents/:agent/goals/:id          fields, status, add_milestones, drop_milestones
+    PATCH /api/v2/agents/:agent/goals/:id          fields, status, checker, review_cron, add_milestones, drop_milestones
     GET   /api/v2/agents/:agent/goals/:id/entries
+    POST  /api/v2/agents/:agent/goals/:id/milestones/:milestone_id/decide  {approve, note}
 
 MCP: `list_goals`, `get_goal`, `get_goal_entries`, `create_goal`,
-`update_goal`. Dashboard: Goals on the Agent page, and
+`update_goal`, `decide_milestone`. Dashboard: Goals on the Agent page, and
 `/agents/:agent/goals/:id`.

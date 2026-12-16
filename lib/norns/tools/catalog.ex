@@ -37,9 +37,9 @@ defmodule Norns.Tools.Catalog do
       gard winning a name collision; each carries the gard dispatch will
       send it to (`Tool.gard`). Without it, no-gard workers' tools only. A
       list offered to a model must only name tools dispatch can reach
-    * `:goal` — false drops the goal built-ins (`goal_read` and the rest),
-      which a subagent is offered only while it has an active goal.
-      Default true, for the account-wide view
+    * `:goal_tools` — which goal built-ins (`Builtins.goal_names/0`) to keep;
+      a subagent gets them only while it has an active goal or checks one.
+      Default `:all`, for the account-wide view
     * `:agent` — only worker tools of workers serving that agent (the
       subagent's). Without it, every agent's
 
@@ -58,9 +58,10 @@ defmodule Norns.Tools.Catalog do
       policy
       |> ToolPolicy.filter(Builtins.all())
       |> then(fn tools ->
-        if Keyword.get(opts, :goal, true),
-          do: tools,
-          else: Enum.reject(tools, &(&1.name in Builtins.goal_names()))
+        case Keyword.get(opts, :goal_tools, :all) do
+          :all -> tools
+          names -> Enum.reject(tools, &(&1.name in Builtins.goal_names() and &1.name not in names))
+        end
       end)
     others = Enum.reject(extra ++ worker, &Builtins.builtin?(&1.name))
 

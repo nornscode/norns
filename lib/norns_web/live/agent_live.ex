@@ -347,6 +347,9 @@ defmodule NornsWeb.AgentLive do
                 <span><%= goal.metric["name"] %>: <%= fmt_value(goal.metric_value) %><%= if goal.metric["target"], do: " / #{fmt_value(goal.metric["target"])}" %></span>
               <% end %>
               <span><%= Enum.count(goal.milestones, &(&1.status == "done")) %>/<%= Enum.count(goal.milestones, &(&1.status != "dropped")) %> milestones</span>
+              <%= if (waiting = Enum.count(goal.milestones, &(&1.status == "awaiting_approval"))) > 0 do %>
+                <span class="text-yellow-700 dark:text-yellow-400"><%= waiting %> awaiting your approval</span>
+              <% end %>
               <%= if goal.deadline do %><span>due <.local_time id={"goal-#{goal.id}-due"} at={goal.deadline} format="date" /></span><% end %>
             </span>
           </.link>
