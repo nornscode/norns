@@ -114,6 +114,8 @@ defmodule NornsWeb.Router do
     get "/runs/:id", RunController, :show
     get "/runs/:id/events", RunController, :events
     get "/runs/:id/summary", RunController, :summary
+    get "/runs/:id/outcomes", RunController, :outcomes
+    post "/runs/:id/outcomes", RunController, :record_outcome
     post "/runs/:id/retry", RunController, :retry
     post "/runs/:id/reply", RunController, :reply
     post "/runs/:id/cancel", RunController, :cancel

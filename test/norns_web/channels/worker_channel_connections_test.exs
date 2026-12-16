@@ -146,4 +146,30 @@ defmodule NornsWeb.WorkerChannelConnectionsTest do
   test "no gateway serving the connector is the reason given", %{slack: slack} do
     assert Gateways.unheld_reason(slack) == "No connected worker serves the slack connector."
   end
+
+  test "records the service's id for a sent message, and feedback on it as an outcome", %{socket: socket, account: account, slack: slack} do
+    socket = join_gateway(socket)
+    assert_push("connection_start", _)
+
+    subagent = create_subagent(account)
+    {:ok, run} = Norns.Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "channel", status: "completed"})
+
+    {:ok, out} =
+      Connections.record_message(%{account_id: account.id, connection_id: slack.id, direction: "out", status: "pending", text: "hi", run_id: run.id})
+
+    ref = push(socket, "connection_sent", %{"connection_id" => slack.id, "message_id" => out.id, "ok" => true, "external_id" => "171.0002"})
+    assert_reply(ref, :ok)
+
+    ref =
+      push(socket, "connection_feedback", %{
+        "connection_id" => slack.id,
+        "feedback" => %{"message" => "171.0002", "kind" => "reaction", "reaction" => "thumbsup", "sender" => %{"id" => "U1"}}
+      })
+
+    assert_reply(ref, :ok, %{label: "positive", run_id: run_id})
+    assert run_id == run.id
+
+    ref = push(socket, "connection_feedback", %{"connection_id" => slack.id, "feedback" => %{"message" => "other", "kind" => "reaction", "reaction" => "+1"}})
+    assert_reply(ref, :error, %{reason: "not_found"})
+  end
 end

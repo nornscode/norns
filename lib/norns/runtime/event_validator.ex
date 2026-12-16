@@ -113,6 +113,7 @@ defmodule Norns.Runtime.EventValidator do
       "waiting_for_user" -> [schema_version_validator(), required_content("question"), required_string("tool_call_id"), required_integer("step")]
       "user_response" -> [schema_version_validator(), required_content("content"), required_string("tool_call_id"), required_integer("step")]
       "user_message" -> [schema_version_validator(), required_content("content"), required_integer("step")]
+      "outcome" -> [schema_version_validator(), required_string("label"), optional_number("score"), optional_string("text"), optional_string("key"), optional_map("by")]
       "retry" -> [schema_version_validator(), required_content("error"), required_integer("attempt"), required_integer("delay_ms"), required_integer("step"), required_string("error_class"), required_string("error_code"), required_string("retry_decision")]
       legacy when legacy in ["agent_started", "agent_completed", "agent_error", "checkpoint"] -> [schema_version_validator()]
       _ -> [schema_version_validator()]
@@ -194,6 +195,16 @@ defmodule Norns.Runtime.EventValidator do
         nil -> :ok
         value when is_integer(value) -> :ok
         _ -> {:error, %{payload: "#{key} must be an integer"}}
+      end
+    end
+  end
+
+  defp optional_number(key) do
+    fn payload ->
+      case payload[key] do
+        nil -> :ok
+        value when is_number(value) -> :ok
+        _ -> {:error, %{payload: "#{key} must be a number"}}
       end
     end
   end

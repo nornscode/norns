@@ -49,6 +49,7 @@ defmodule NornsWeb.JSON do
       failure_metadata: run.failure_metadata || %{},
       failure_inspector: Norns.Runs.failure_inspector(run),
       waiting_for: Norns.Runs.pending_question(run),
+      outcomes: Enum.map(Norns.Runs.Outcomes.list(run.id), &outcome/1),
       input_tokens: run.input_tokens || 0,
       output_tokens: run.output_tokens || 0,
       cost: cost(Norns.Runs.cost(run)),
@@ -186,6 +187,19 @@ defmodule NornsWeb.JSON do
       source: Norns.Tools.Catalog.source(tool),
       side_effect: tool.side_effect?,
       pack: Map.get(tool, :pack)
+    }
+  end
+
+  @doc "An outcome event, flattened: what was recorded and when."
+  def outcome(event) do
+    %{
+      sequence: event.sequence,
+      label: event.payload["label"],
+      score: event.payload["score"],
+      text: event.payload["text"],
+      key: event.payload["key"],
+      by: event.payload["by"] || %{},
+      inserted_at: event.inserted_at
     }
   end
 

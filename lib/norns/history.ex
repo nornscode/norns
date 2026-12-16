@@ -11,7 +11,8 @@ defmodule Norns.History do
     * `describe/2` — what history there is: subagents, run counts, the date
       range, conversations, event types, and how to query it
     * `search/3` — full-text search over what was said and done: messages,
-      model replies, tool calls and results, outputs, errors, questions
+      model replies, tool calls and results, outputs, errors, questions,
+      outcomes; each hit carries its run's newest outcome
       (Postgres `websearch_to_tsquery` over `norns_event_text/2`)
     * `Norns.History.Query` — structured queries (filters, group by, counts)
       as JSON; the model never writes SQL
@@ -28,7 +29,7 @@ defmodule Norns.History do
 
   @default_limit 10
   @max_limit 50
-  @searchable ~w(user_message llm_response tool_call tool_result run_completed run_failed waiting_for_user user_response)
+  @searchable ~w(user_message llm_response tool_call tool_result run_completed run_failed waiting_for_user user_response outcome)
   # ts_headline reads the whole text; cap what it reads per hit.
   @headline_chars 20_000
 
@@ -80,6 +81,7 @@ defmodule Norns.History do
        "conversations" => totals.conversations,
        "subagents" => subagents,
        "events" => events,
+       "outcome_labels" => Norns.Runs.Outcomes.labels(account_id, agents),
        "search" => %{
          "tool" => "history_search",
          "matches" => searchable_event_types(),
@@ -127,9 +129,10 @@ defmodule Norns.History do
         (event_hits ++ task_hits)
         |> Enum.sort_by(&{&1.rank, DateTime.to_unix(&1.at, :microsecond)}, :desc)
         |> Enum.take(limit)
-        |> Enum.map(&format_hit/1)
 
-      {:ok, %{"hits" => hits}}
+      outcomes = hits |> Enum.map(& &1.run_id) |> Enum.uniq() |> Norns.Runs.Outcomes.latest_by_run()
+
+      {:ok, %{"hits" => Enum.map(hits, &format_hit(&1, outcomes[&1.run_id]))}}
     end
   end
 
@@ -243,7 +246,8 @@ defmodule Norns.History do
     )
   end
 
-  defp format_hit(hit) do
+  # Each hit carries how its run turned out, when anyone said.
+  defp format_hit(hit, outcome) do
     %{
       "run_id" => hit.run_id,
       "sequence" => hit.sequence,
@@ -252,7 +256,8 @@ defmodule Norns.History do
       "at" => hit.at,
       "agent" => hit.agent,
       "conversation" => hit.conversation,
-      "snippet" => hit.snippet
+      "snippet" => hit.snippet,
+      "outcome" => outcome && Map.reject(outcome, fn {_k, v} -> is_nil(v) end)
     }
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end

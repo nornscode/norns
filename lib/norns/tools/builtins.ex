@@ -143,7 +143,7 @@ defmodule Norns.Tools.Builtins do
   defp history_search do
     %Tool{
       name: "history_search",
-      description: "Search everything said and done in past runs: user messages, your replies, tool calls and their results, outputs, errors, and questions asked. This is your memory. Use it to recall what someone told you, what you decided, or what a tool returned before. Returns the best matches with their run id, so you can follow up with inspect_run or history_query.",
+      description: "Search everything said and done in past runs: user messages, your replies, tool calls and their results, outputs, errors, questions asked, and outcomes (how a run turned out, recorded afterwards). This is your memory. Use it to recall what someone told you, what you decided, or what a tool returned before. Returns the best matches with their run id and that run's outcome when one was recorded, so you can follow up with inspect_run or history_query.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
@@ -176,15 +176,15 @@ defmodule Norns.Tools.Builtins do
           "from" => %{"type" => "string", "enum" => ["events", "runs"], "description" => "Query events (one per message, reply, tool call or result) or runs"},
           "where" => %{
             "type" => "object",
-            "description" => "Filters, all optional. Both: agent_name, conversation, run_id, since, until (ISO 8601), text (web search syntax). events: event_type (string or list), tool, is_error, from_sequence, to_sequence. runs: status, trigger.",
+            "description" => "Filters, all optional. Both: agent_name, conversation, run_id, since, until (ISO 8601), text (web search syntax). events: event_type (string or list), tool, is_error, outcome (label), from_sequence, to_sequence. runs: status, trigger, outcome (the run's newest outcome label, or \"any\" / \"none\").",
             "additionalProperties" => true
           },
           "group_by" => %{
             "type" => "array",
             "items" => %{"type" => "string"},
-            "description" => "Count per group. events: event_type, tool, is_error, agent, run_id, conversation, day. runs: status, trigger, agent, conversation, day."
+            "description" => "Count per group. events: event_type, tool, is_error, outcome, agent, run_id, conversation, day. runs: status, trigger, outcome, agent, conversation, day."
           },
-          "order" => %{"type" => "string", "enum" => ["newest", "oldest", "count"], "description" => "newest (default for rows), oldest, or count (default with group_by)"},
+          "order" => %{"type" => "string", "enum" => ["newest", "oldest", "count", "best", "worst"], "description" => "newest (default for rows), oldest, count (default with group_by), or best / worst (runs rows, by outcome score, to find what worked and what didn't)"},
           "limit" => %{"type" => "integer", "description" => "How many rows (default 20, max 100)"}
         },
         "required" => ["from"]

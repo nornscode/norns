@@ -118,4 +118,24 @@ defmodule NornsWeb.RunsLiveTest do
     {:ok, view, _html} = live(conn, "/runs?subagent_id=nope&status=bogus")
     assert has_element?(view, "#run-#{run.id}")
   end
+
+  test "shows each run's outcome and filters by it", %{conn: conn, account: account} do
+    subagent = create_subagent(account, %{name: "poster"})
+    good = create_run(account, subagent)
+    plain = create_run(account, subagent)
+    {:ok, _} = Norns.Runs.Outcomes.record(good, %{"label" => "good"})
+
+    {:ok, view, _html} = live(conn, "/runs")
+    assert has_element?(view, "#run-#{good.id}-outcome", "good")
+    refute has_element?(view, "#run-#{plain.id}-outcome")
+
+    view |> element("#runs-filter") |> render_change(%{"outcome" => "good"})
+    assert_patch(view, "/runs?outcome=good")
+    assert has_element?(view, "#run-#{good.id}")
+    refute has_element?(view, "#run-#{plain.id}")
+
+    {:ok, view, _html} = live(conn, "/runs?outcome=none")
+    assert has_element?(view, "#run-#{plain.id}")
+    refute has_element?(view, "#run-#{good.id}")
+  end
 end

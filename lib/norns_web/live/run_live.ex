@@ -190,6 +190,38 @@ defmodule NornsWeb.RunLive do
       </div>
     <% end %>
 
+    <%!-- How it turned out, recorded after the fact --%>
+    <div id="run-outcomes" class="mb-6">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Outcome</h2>
+      <%= if @outcomes != [] do %>
+        <div class="space-y-1 mb-2">
+          <div :for={event <- Enum.reverse(@outcomes)} id={"outcome-#{event.sequence}"}
+            class="flex flex-wrap items-baseline gap-x-3 gap-y-1 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere]">
+            <span class={["text-xs font-medium border rounded px-1.5 shrink-0", outcome_color(event.payload)]}><%= event.payload["label"] %></span>
+            <%= if score = event.payload["score"] do %>
+              <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">score <%= score %></span>
+            <% end %>
+            <%= if text = event.payload["text"] do %>
+              <span class="text-sm text-gray-700 dark:text-gray-300 min-w-0"><%= text %></span>
+            <% end %>
+            <span class="text-xs text-gray-500 sm:ml-auto shrink-0"><%= outcome_by(event.payload["by"]) %> · <.local_time id={"outcome-#{event.sequence}-at"} at={event.inserted_at} /></span>
+          </div>
+        </div>
+      <% end %>
+      <form id="outcome-form" phx-submit="record_outcome" class="flex flex-wrap items-center gap-2">
+        <input type="text" name="label" list="outcome-labels" required maxlength="64" placeholder="label, e.g. good"
+          class="w-36 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
+        <datalist id="outcome-labels"><option value="good" /><option value="bad" /></datalist>
+        <input type="text" name="score" inputmode="decimal" placeholder="score"
+          class="w-16 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
+        <input type="text" name="text" placeholder="note (optional)"
+          class="min-w-0 flex-1 bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white focus:outline-none focus:border-gray-500" />
+        <button type="submit" class="text-xs text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-700 hover:border-gray-500 px-2 py-1 rounded">
+          record
+        </button>
+      </form>
+    </div>
+
     <%= if @run.status == "failed" do %>
       <% inspector = Runs.failure_inspector(@run) %>
       <div class="mb-6">
@@ -294,6 +326,19 @@ defmodule NornsWeb.RunLive do
     end
   end
 
+  def handle_event("record_outcome", params, socket) do
+    attrs = params |> Map.take(["label", "score", "text"]) |> Map.put("by", %{"kind" => "dashboard"})
+
+    case Norns.Runs.Outcomes.record(socket.assigns.run, attrs) do
+      {:ok, _event} ->
+        run = Runs.get_run!(socket.assigns.run.id)
+        {:noreply, socket |> assign_run(run, Runs.list_events(run.id)) |> put_flash(:info, "Outcome recorded")}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Could not record: #{message}")}
+    end
+  end
+
   def handle_event("retry", _params, socket) do
     run = socket.assigns.run
     account = socket.assigns.account
@@ -320,6 +365,11 @@ defmodule NornsWeb.RunLive do
     {:noreply, assign_run(socket, run, events)}
   end
 
+  # An outcome lands on a run that may have ended long ago.
+  def handle_info({:run_activity, %{event: :outcome, run_id: id}}, %{assigns: %{run: %{id: id}}} = socket) do
+    {:noreply, assign_run(socket, socket.assigns.run, Runs.list_events(id))}
+  end
+
   def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket), do: {:noreply, socket}
 
   def handle_info({:run_activity, _}, socket) do
@@ -341,6 +391,7 @@ defmodule NornsWeb.RunLive do
       run: run,
       events: events,
       models: Runs.models_in(events),
+      outcomes: Enum.filter(events, &(&1.event_type == "outcome")),
       total_cost: Runs.cost(run, subagents: true),
       story: Story.for_run(run)
     )
@@ -393,9 +444,28 @@ defmodule NornsWeb.RunLive do
   defp to_dt(%DateTime{} = dt), do: dt
   defp to_dt(%NaiveDateTime{} = n), do: DateTime.from_naive!(n, "Etc/UTC")
 
+  defp outcome_color(payload) do
+    case Norns.Runs.Outcomes.tone(payload) do
+      :good -> "text-green-700 dark:text-green-400 border-green-300 dark:border-green-900"
+      :bad -> "text-red-700 dark:text-red-400 border-red-300 dark:border-red-900"
+      :neutral -> "text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700"
+    end
+  end
+
+
+  defp outcome_by(%{"kind" => "connection"} = by) do
+    who = get_in(by, ["sender", "name"]) || get_in(by, ["sender", "id"])
+    where = by["connection"] || "a connection"
+    if who, do: "#{who} via #{where}", else: "via #{where}"
+  end
+
+  defp outcome_by(%{"kind" => "dashboard"}), do: "dashboard"
+  defp outcome_by(%{"kind" => "api", "key" => key}) when is_binary(key), do: "API (#{key})"
+  defp outcome_by(_), do: "API"
+
   # Back to /runs with the filters it was opened from, if any.
   defp runs_path(params) do
-    case for(k <- ["subagent_id", "status"], params[k] not in [nil, ""], do: {k, params[k]}) do
+    case for(k <- ["subagent_id", "status", "outcome"], params[k] not in [nil, ""], do: {k, params[k]}) do
       [] -> "/runs"
       query -> "/runs?" <> URI.encode_query(query)
     end
@@ -431,6 +501,7 @@ defmodule NornsWeb.RunLive do
   defp event_type_color("waiting_for_user"), do: "text-yellow-600 dark:text-yellow-400"
   defp event_type_color("user_response"), do: "text-gray-900 dark:text-white"
   defp event_type_color("agent_started"), do: "text-gray-500 dark:text-gray-400"
+  defp event_type_color("outcome"), do: "text-teal-600 dark:text-teal-400"
   defp event_type_color(_), do: "text-gray-500"
 
   defp event_summary(%{event_type: "llm_response", payload: %{"finish_reason" => fr}}), do: fr
@@ -447,6 +518,9 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "agent_error", payload: %{"error" => e}}), do: e |> Content.to_text() |> String.slice(0, 120)
   defp event_summary(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q |> Content.to_text() |> String.slice(0, 80)
   defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}), do: c |> Content.to_text() |> String.slice(0, 80)
+  defp event_summary(%{event_type: "outcome", payload: %{"label" => label} = p}),
+    do: if(is_number(p["score"]), do: "#{label} (#{p["score"]})", else: label)
+
   defp event_summary(_), do: ""
 
   defp event_detail(%{event_type: "llm_request", payload: payload}) do
@@ -529,6 +603,7 @@ defmodule NornsWeb.RunLive do
   defp event_detail(%{event_type: "agent_error", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q
   defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}), do: Content.to_text(c)
+  defp event_detail(%{event_type: "outcome", payload: %{"text" => t}}) when is_binary(t), do: t
   defp event_detail(_), do: nil
 
   # Events whose body is prose from the model or the user, so it renders as
