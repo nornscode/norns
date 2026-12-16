@@ -43,6 +43,20 @@ defmodule NornsWeb.GoalControllerTest do
     assert Enum.all?(entries, &(&1["by"] == "test"))
   end
 
+  test "public turns the page on and off", %{conn: conn, agent: agent} do
+    %{"data" => goal} = conn |> post("/api/v2/agents/#{agent.slug}/goals", Map.put(@body, "public_tools", ["x_post"])) |> json_response(201)
+    assert goal["public_path"] == nil
+    assert goal["public_tools"] == ["x_post"]
+
+    url = "/api/v2/agents/#{agent.slug}/goals/#{goal["id"]}"
+    %{"data" => on} = conn |> patch(url, %{"public" => true}) |> json_response(200)
+    assert "/g/" <> _ = on["public_path"]
+    %{"data" => again} = conn |> patch(url, %{"public" => true}) |> json_response(200)
+    assert again["public_path"] == on["public_path"]
+    %{"data" => off} = conn |> patch(url, %{"public" => false}) |> json_response(200)
+    assert off["public_path"] == nil
+  end
+
   test "refuses a subagent outside the Agent, and a second open goal", %{conn: conn, account: account, agent: agent} do
     create_subagent(account, %{name: "stranger", agent_id: Agents.default_agent!(account.id).id |> then(fn id -> other_agent(account, id) end)})
 

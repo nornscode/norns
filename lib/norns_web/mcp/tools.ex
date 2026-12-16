@@ -688,6 +688,8 @@ defmodule NornsWeb.MCP.Tools do
               budget_usd: %{type: "number"},
               fresh_runs: %{type: "boolean"},
               checker: %{type: "string", description: "Subagent name or id; empty string removes it."},
+              public: %{type: "boolean", description: "Turn the goal's public read-only page on or off. Its link is public_path."},
+              public_tools: %{type: "array", items: %{type: "string"}, description: "Tools whose arguments and results the public page shows."},
               review_cron: %{type: "string"},
               review_timezone: %{type: "string"},
               status: %{type: "string", enum: ["active", "paused", "done", "abandoned"]},

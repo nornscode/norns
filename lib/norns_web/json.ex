@@ -154,6 +154,8 @@ defmodule NornsWeb.JSON do
         "agent_id" => goal.agent_id,
         "subagent_id" => goal.subagent_id,
         "created_by" => goal.created_by,
+        "public_path" => Norns.Goals.public_path(goal),
+        "public_tools" => goal.public_tools,
         "finished_at" => goal.finished_at,
         "inserted_at" => goal.inserted_at,
         "updated_at" => goal.updated_at

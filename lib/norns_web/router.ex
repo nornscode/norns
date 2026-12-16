@@ -41,6 +41,24 @@ defmodule NornsWeb.Router do
     post "/sign-out", SignOutController, :create
   end
 
+  # A goal's public page: anyone with the link, no session auth. The token
+  # in the path is the credential (Norns.Goals.get_public_goal/1).
+  pipeline :public_browser do
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :fetch_live_flash
+    plug :put_root_layout, html: {NornsWeb.Layouts, :root}
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+  end
+
+  scope "/g", NornsWeb do
+    pipe_through :public_browser
+
+    live "/:token", PublicGoalLive
+    live "/:token/runs/:id", PublicGoalLive
+  end
+
   # MCP (Streamable HTTP): POST JSON-RPC here with a bearer api key. Each
   # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
   forward "/mcp", NornsWeb.MCP

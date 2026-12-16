@@ -74,12 +74,30 @@ do that through the API, MCP or the dashboard.
 - The subagent can mark its goal `done` only with no milestone pending,
   being checked or awaiting approval.
 
+## Public page
+
+A goal can have a read-only page that anyone with its link can open, at
+`/g/<token>`. It is off by default. `"public": true` (API, MCP, or "make a
+public page" on the goal page) makes a random token; `false` removes it,
+and the old link stops working. Turning it on again makes a new link.
+
+The page shows the title, target, metric chart, spend against budget,
+status note, latest review, milestones and the log, without who made each
+change. Each run of the goal opens at `/g/<token>/runs/<id>`, showing the
+model's text and the tools it called. Tool arguments and results show only
+for the goal built-ins and the tools named in `public_tools`; other calls
+show the tool name alone. A run's input shows only for scheduled and event
+runs, never a person's message.
+
+A hosted deployment that puts the dashboard behind a sign-in has to let
+`/g/` through.
+
 ## API
 
     GET   /api/v2/agents/:agent/goals              ?status=
     POST  /api/v2/agents/:agent/goals              {subagent, title, target, ...}
     GET   /api/v2/agents/:agent/goals/:id
-    PATCH /api/v2/agents/:agent/goals/:id          fields, status, checker, review_cron, add_milestones, drop_milestones
+    PATCH /api/v2/agents/:agent/goals/:id          fields, status, checker, review_cron, public, public_tools, add_milestones, drop_milestones
     GET   /api/v2/agents/:agent/goals/:id/entries
     POST  /api/v2/agents/:agent/goals/:id/milestones/:milestone_id/decide  {approve, note}
 

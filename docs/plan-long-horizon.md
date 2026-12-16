@@ -34,8 +34,8 @@ Each phase is its own PR, in order.
    `ask_human`. A review schedule on the goal (e.g. weekly) asks the
    subagent for a digest.
 4. **Public goal page.** Opt-in, read-only: metric over time, milestones,
-   notes, runs and tool calls. Tool output hidden unless the tool is marked
-   public.
+   notes, runs and tool calls. Tool output hidden unless the tool is listed
+   in the goal's `public_tools`.
 5. **The test run.** A GoodHype Agent spends 30 days trying to grow a new,
    labeled X account to a follower target, with a public page. Python SDK
    support for goals first.

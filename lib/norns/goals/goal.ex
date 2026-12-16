@@ -33,6 +33,8 @@ defmodule Norns.Goals.Goal do
     field :fresh_runs, :boolean, default: true
     field :review_cron, :string
     field :review_timezone, :string
+    field :public_token, :string
+    field :public_tools, {:array, :string}, default: []
     field :status, :string, default: "active"
     field :status_note, :string
     field :note_version, :integer, default: 0
@@ -57,7 +59,7 @@ defmodule Norns.Goals.Goal do
   @doc "Whether runs still work on the goal (active or paused)."
   def open?(%__MODULE__{status: status}), do: status in @open
 
-  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note, :checker_subagent_id, :review_cron, :review_timezone]
+  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note, :checker_subagent_id, :review_cron, :review_timezone, :public_tools]
 
   def create_changeset(goal, attrs) do
     goal

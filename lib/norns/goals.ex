@@ -192,7 +192,7 @@ defmodule Norns.Goals do
          {:ok, checker} <- resolve_checker(account_id, subagent, attrs) do
       goal_attrs =
         attrs
-        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note review_cron review_timezone))
+        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note review_cron review_timezone public_tools))
         |> Map.merge(%{
           "account_id" => account_id,
           "agent_id" => subagent.agent_id,
@@ -203,7 +203,7 @@ defmodule Norns.Goals do
         |> put_checker(checker)
 
       Multi.new()
-      |> Multi.insert(:goal, Goal.create_changeset(%Goal{}, goal_attrs))
+      |> Multi.insert(:goal, %Goal{} |> Goal.create_changeset(goal_attrs) |> put_public(attrs, %Goal{}))
       |> Multi.run(:milestones, fn repo, %{goal: goal} -> insert_milestones(repo, goal, milestones, 0) end)
       |> Multi.run(:note, fn repo, %{goal: goal} ->
         if is_binary(goal.status_note) and goal.status_note != "" do
@@ -237,7 +237,7 @@ defmodule Norns.Goals do
          {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])),
          {:ok, checker} <- resolve_checker(goal.account_id, %{agent_id: goal.agent_id}, attrs) do
       fields = if Map.has_key?(attrs, "checker"), do: put_checker(fields, checker), else: fields
-      changeset = Goal.update_changeset(goal, fields)
+      changeset = goal |> Goal.update_changeset(fields) |> put_public(attrs, goal)
 
       changeset =
         if Map.has_key?(changeset.changes, :status_note),
@@ -261,7 +261,8 @@ defmodule Norns.Goals do
   end
 
   defp record_person_entries(repo, before, updated, changeset, added, dropped, by) do
-    changed = changeset.changes |> Map.drop([:note_version, :finished_at]) |> Map.keys()
+    changed = changeset.changes |> Map.drop([:note_version, :finished_at, :public_token]) |> Map.keys()
+    changed = if Map.has_key?(changeset.changes, :public_token), do: changed ++ [:public], else: changed
 
     entries =
       [
@@ -750,6 +751,39 @@ defmodule Norns.Goals do
       {:ok, updated}
     end
   end
+
+  # -- public page -------------------------------------------------------------
+
+  @doc "An open-to-anyone goal by its public page token, or nil."
+  def get_public_goal(token) when is_binary(token) and byte_size(token) >= 16 do
+    Goal
+    |> where([g], g.public_token == ^token)
+    |> preload(:milestones)
+    |> Repo.one()
+  end
+
+  def get_public_goal(_), do: nil
+
+  @doc "The public page's path for a goal, or nil while it is off."
+  def public_path(%Goal{public_token: nil}), do: nil
+  def public_path(%Goal{public_token: token}), do: "/g/#{token}"
+
+  # "public": true turns the page on (a new token unless it has one), false
+  # turns it off. Turning it off and on again gives a new link.
+  defp put_public(changeset, attrs, goal) do
+    case Map.get(attrs, "public") do
+      on when on in [true, "true"] ->
+        if goal.public_token, do: changeset, else: Ecto.Changeset.put_change(changeset, :public_token, new_token())
+
+      off when off in [false, "false"] ->
+        Ecto.Changeset.put_change(changeset, :public_token, nil)
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp new_token, do: 18 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
   # -- budget and deadline -----------------------------------------------------
 

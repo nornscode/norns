@@ -58,4 +58,15 @@ defmodule NornsWeb.GoalLiveTest do
     assert Norns.Repo.reload(m).status == "done"
     assert Norns.Repo.reload(m).approved_by == "dashboard"
   end
+
+  test "a person turns the public page on and off", %{conn: conn, agent: agent, goal: goal} do
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    html = view |> element("#publish-goal") |> render_click()
+    path = Goals.public_path(Goals.get_goal(goal.account_id, goal.id))
+    assert html =~ path
+
+    view |> element("#unpublish-goal") |> render_click()
+    assert Goals.get_goal(goal.account_id, goal.id).public_token == nil
+    assert has_element?(view, "#publish-goal")
+  end
 end

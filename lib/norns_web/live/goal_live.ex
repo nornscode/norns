@@ -69,6 +69,19 @@ defmodule NornsWeb.GoalLive do
       <%= if @goal.created_by do %>· set by <%= @goal.created_by %><% end %>
     </p>
 
+    <div id="goal-public" class="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4 text-xs">
+      <%= if path = Goals.public_path(@goal) do %>
+        <span class="text-green-700 dark:text-green-400">Public page on</span>
+        <a href={path} target="_blank" class="text-blue-600 hover:text-blue-700 break-all"><%= path %></a>
+        <button id="unpublish-goal" phx-click="set_public" phx-value-public="false" class="text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">turn off</button>
+        <span class="text-gray-500">Shows tool arguments and results for: <%= Enum.join(["goal tools" | @goal.public_tools], ", ") %></span>
+      <% else %>
+        <button id="publish-goal" phx-click="set_public" phx-value-public="true"
+          data-confirm="Anyone with the link will see this goal, its log, and its runs' model text and tool names. Tool arguments and results show only for the goal tools and the tools you list in public_tools."
+          class="text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">make a public page</button>
+      <% end %>
+    </div>
+
     <p class="text-sm text-gray-800 dark:text-gray-200 mb-2 whitespace-pre-wrap"><%= @goal.target %></p>
     <%= if @goal.done_when != [] do %>
       <div class="mb-6">
@@ -159,6 +172,11 @@ defmodule NornsWeb.GoalLive do
       {:ok, goal} -> {:noreply, socket |> assign(goal: goal) |> load()}
       {:error, _} -> {:noreply, put_flash(socket, :error, "Could not change the goal's status.")}
     end
+  end
+
+  def handle_event("set_public", %{"public" => public}, socket) do
+    {:ok, goal} = Goals.update_goal(socket.assigns.goal, %{"public" => public == "true"}, "dashboard")
+    {:noreply, socket |> assign(goal: goal) |> load()}
   end
 
   def handle_event("decide", %{"id" => id, "approve" => approve}, socket) do
