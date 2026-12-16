@@ -39,6 +39,10 @@ defmodule NornsWeb.Router do
     post "/sign-out", SignOutController, :create
   end
 
+  # MCP (Streamable HTTP): POST JSON-RPC here with a bearer api key. Each
+  # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
+  forward "/mcp", NornsWeb.MCP
+
   pipeline :api_public do
     plug :accepts, ["json"]
   end

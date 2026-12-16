@@ -394,8 +394,6 @@ Carried forward, deliberately unscheduled:
 - **Durable MCP + custom workflows** — parked by the fork decision above.
   Chains (step 7) cover the linear case as data; anything with branching or
   parallelism still needs this.
-- **A Norns MCP server** — redundant for CLI clients, insufficient for GUI
-  clients; see `plan-agent-builder.md` § Not building.
 - **Agent-write tools for agents** (`create_agent` as a tool) — not until a
   capability model exists.
 - **Eval primitive / diff_runs / fixture runner** — after the builder loop

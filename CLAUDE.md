@@ -49,6 +49,7 @@ lib/norns_web/
   live/             — SubagentsLive, SubagentLive, RunLive, ToolsLive, GardsLive, AgentsLive, CostsLive
   components/       — Layouts (root + app)
   json.ex           — Serialization helpers
+  mcp.ex, mcp/      — MCP server at /mcp: JSON-RPC over HTTP; each tool runs an /api/v2 controller action (docs/mcp.md)
 ```
 
 ## Debugging with nornsctl
@@ -102,4 +103,4 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 
 ## Design docs
 
-`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log.
+`docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server.
