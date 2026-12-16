@@ -54,6 +54,7 @@ defmodule Norns.Runs.Fork do
           conversation_id: conversation.id,
           trigger_type: "fork",
           origin: %{"kind" => "fork", "run_id" => parent.id},
+          caller: Norns.Runs.Caller.from_origin(%{"kind" => "fork"}, parent),
           origin_run_id: parent.id,
           input: input,
           status: "running",

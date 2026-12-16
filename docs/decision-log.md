@@ -25,6 +25,21 @@ The **loop guard** fails a run with `loop_detected` when it makes the same
 tool calls with the same arguments five steps in a row
 (`config :norns, :loop_guard_repeats`); `max_steps` still caps length.
 
+### Runs know who they act for (decided 2026-12-16)
+
+A run's `origin` mixed what core verified with labels clients supplied, so
+nothing could trust it for access decisions. Each run now gets a `caller`
+stamped by core from verified facts only (key, connection sender, trigger,
+parent run), with kinds `person`, `agent`, `trigger`, `api`. Launched runs act
+for their parent's principal, so delegation can't launder a colleague's
+request into the owner's. Workers see it on every task. Per-caller tool rules
+on the subagent definition (`caller_rules`, `owners`) are the third bespoke
+policy check, so this is where the generic pre-dispatch hook
+(`Norns.Subagents.Policy`) got built: allowlist and caller rules run through
+it in order. Not in v1: API callers asserting a person (a trusted backend
+speaking for its signed-in user), and interjections from a different sender
+joining a run (in a shared channel `shared: false` already covers that).
+
 ### Outcomes are events on the run (built 2026-12-16)
 
 How a run turned out is recorded after the fact as an `outcome` event in the
@@ -606,6 +621,14 @@ that.
 
 ---
 
+### Subagents schedule their own follow-ups (decided 2026-12-16)
+- `schedule`, `list_schedules` and `cancel_schedule` are built-ins. A schedule is a row in `triggers` with `self_scheduled` set: one-time (`at` / `in_minutes`, new kind `"once"`, fired at its time then disabled) or recurring (`cron` in a time zone). No second scheduler; the minutely `TriggerScheduler` fires both.
+- Bound to the conversation of the run that made it, and that run's connection address is copied to `reply_to`, so the follow-up answers in the same Slack thread. `Outbound` now also replies for `schedule` origins that carry a connection.
+- The trigger keeps `created_by_run_id`; the run it starts has `scheduled_by_run_id` in its origin, and a one-time follow-up also has the creator as its cause (`origin_run_id`), so it shows in that request's story. A recurring schedule is a standing job and does not.
+- Recovery: unique on `(created_by_run_id, tool_call_id)`, so a replayed call finds the schedule it already made.
+- A one-time follow-up whose conversation is busy is retried each minute for a day rather than skipped, unlike a cron firing.
+- Limits per Agent (`config :norns, Norns.Schedules`): 20 active, 15 minutes between cron firings (checked over the next month of firings), 400 days ahead. Triggers made through the API don't count against them.
+
 ## Open
 
 ### Multi-node
@@ -633,7 +656,7 @@ that.
   only matters when someone other than the tenant runs core.
 
 ### Policy enforcement
-- Pre-dispatch hook point in the orchestrator (not built, architecture supports it).
+- Pre-dispatch hook point in the orchestrator: built 2026-12-16 as `Norns.Subagents.Policy` (allowlist, then caller rules).
 - Rule-based (orchestrator evaluates) and LLM-evaluated (worker evaluates) flavors.
 - `SubagentPolicy` and `ToolPolicy` are both bespoke policy checks; a third one is the signal to build the generic hook.
 

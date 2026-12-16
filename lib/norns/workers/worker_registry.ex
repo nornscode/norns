@@ -428,6 +428,9 @@ defmodule Norns.Workers.WorkerRegistry do
       from_pid: Keyword.get(opts, :from_pid, self()),
       subagent_id: Keyword.get(opts, :subagent_id),
       run_id: Keyword.get(opts, :run_id),
+      # Who the run acts for (Norns.Runs.Caller), so a tool can act as that
+      # person or refuse to.
+      caller: Keyword.get(opts, :caller) || %{},
       gard: Keyword.get(opts, :gard),
       agent: Keyword.get(opts, :agent),
       # The same call re-dispatched after a worker dies carries the same key.
@@ -785,7 +788,7 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :idempotency_key])
+    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key])
   end
 
   defp llm_task_payload(task) do

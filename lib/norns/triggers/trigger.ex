@@ -26,6 +26,18 @@ defmodule Norns.Triggers.Trigger do
       has the event and its payload appended, so the subagent always sees what
       happened. `cron` is unused.
 
+    * `"once"` — fires once, at `fire_at` (the first scheduler minute at or
+      after it), and is then disabled. If its conversation is busy then, it
+      tries again each minute for a day before giving up.
+
+  ## Made by a subagent
+
+  `self_scheduled` marks a trigger a subagent made for itself with the
+  `schedule` built-in (`Norns.Schedules`), rather than one a person or an
+  app made through the API. `created_by_run_id` is the run that made it, and
+  `reply_to` the connection address that run answered, so the follow-up
+  answers there too. Such names need not be unique.
+
   `conversation_key` is optional: unset, every firing starts a fresh
   conversation (task mode); set, firings share persistent history under that
   key. `last_fired_at` is the schedule's dedupe claim — a schedule fires at
@@ -36,7 +48,7 @@ defmodule Norns.Triggers.Trigger do
   use Ecto.Schema
   import Ecto.Changeset
 
-  @kinds ~w(schedule event)
+  @kinds ~w(schedule event once)
   @event_name ~r/^[a-z0-9][a-z0-9_.:-]{0,99}$/
 
   schema "triggers" do
@@ -50,6 +62,12 @@ defmodule Norns.Triggers.Trigger do
     field :conversation_key, :string
     field :enabled, :boolean, default: true
     field :last_fired_at, :utc_datetime_usec
+    field :fire_at, :utc_datetime_usec
+    field :self_scheduled, :boolean, default: false
+    field :tool_call_id, :string
+    field :reply_to, :map
+
+    belongs_to :created_by_run, Norns.Runs.Run
 
     belongs_to :account, Norns.Accounts.Account
     belongs_to :subagent, Norns.Subagents.Subagent
@@ -76,7 +94,8 @@ defmodule Norns.Triggers.Trigger do
       :event_filter,
       :message,
       :conversation_key,
-      :enabled
+      :enabled,
+      :fire_at
     ])
     |> validate_required([:account_id, :subagent_id, :name, :message])
     |> validate_inclusion(:kind, @kinds)
@@ -84,6 +103,22 @@ defmodule Norns.Triggers.Trigger do
     |> validate_timezone()
     |> unique_constraint([:account_id, :name])
     |> foreign_key_constraint(:subagent_id)
+  end
+
+  @doc """
+  A trigger a subagent makes for itself: `changeset/2` plus who made it.
+  `attrs` here come from core, never from an API caller.
+  """
+  def self_scheduled_changeset(trigger, attrs, made_by) do
+    trigger
+    |> changeset(attrs)
+    |> put_change(:self_scheduled, true)
+    |> put_change(:created_by_run_id, made_by[:run_id])
+    |> put_change(:tool_call_id, made_by[:tool_call_id])
+    |> put_change(:reply_to, made_by[:reply_to])
+    |> unique_constraint([:created_by_run_id, :tool_call_id],
+      name: :triggers_created_by_run_id_tool_call_id_index
+    )
   end
 
   defp validate_kind(changeset) do
@@ -95,6 +130,9 @@ defmodule Norns.Triggers.Trigger do
           message: "is lowercase letters, digits and _ . : -, 100 at most"
         )
         |> validate_filter()
+
+      "once" ->
+        validate_required(changeset, [:fire_at])
 
       _ ->
         changeset

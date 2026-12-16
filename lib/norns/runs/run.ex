@@ -15,6 +15,9 @@ defmodule Norns.Runs.Run do
     # How the run started: %{"kind" => ..., "run_id" | "trigger_id" | "hook_id"
     # | "api_key" | "source" => ...}. Empty for runs from before it was kept.
     field :origin, :map, default: %{}
+    # Who the run acts for, stamped by the server from what it verified; see
+    # `Norns.Runs.Caller`. Empty for runs from before it was kept.
+    field :caller, :map, default: %{}
     # The agent definition version the subagent was on when the run started.
     field :definition_version, :integer
 
@@ -39,7 +42,7 @@ defmodule Norns.Runs.Run do
 
   def changeset(run, attrs) do
     run
-    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :superseded_by_run_id])
+    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :caller, :superseded_by_run_id])
     |> validate_required([:account_id, :subagent_id, :status, :trigger_type])
     |> put_agent_from_subagent()
     |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed", "superseded"])

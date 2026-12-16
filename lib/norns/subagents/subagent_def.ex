@@ -19,6 +19,7 @@ defmodule Norns.Subagents.SubagentDef do
     subagents: %Norns.Subagents.SubagentPolicy{},
     subagent_conversation: :per_launch,
     tool_policy: %Norns.Subagents.ToolPolicy{},
+    caller_policy: %Norns.Subagents.CallerPolicy{},
     input_policy: :queue,
     debounce_ms: 0
   ]
@@ -51,6 +52,7 @@ defmodule Norns.Subagents.SubagentDef do
           subagents: Norns.Subagents.SubagentPolicy.t(),
           subagent_conversation: Norns.Subagents.SubagentConversation.t(),
           tool_policy: Norns.Subagents.ToolPolicy.t(),
+          caller_policy: Norns.Subagents.CallerPolicy.t(),
           input_policy: input_policy(),
           debounce_ms: non_neg_integer()
         }
@@ -118,6 +120,7 @@ defmodule Norns.Subagents.SubagentDef do
       subagents: Norns.Subagents.SubagentPolicy.from_config(config),
       subagent_conversation: Norns.Subagents.SubagentConversation.from_config(config),
       tool_policy: Norns.Subagents.ToolPolicy.from_config(config),
+      caller_policy: Norns.Subagents.CallerPolicy.from_config(config),
       input_policy: parse_input_policy(config),
       debounce_ms: parse_debounce_ms(config)
     }

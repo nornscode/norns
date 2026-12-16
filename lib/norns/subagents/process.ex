@@ -9,7 +9,7 @@ defmodule Norns.Subagents.Process do
   require Logger
 
   alias Norns.{Subagents, Conversations, Runs}
-  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
+  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Policy, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
@@ -508,7 +508,7 @@ defmodule Norns.Subagents.Process do
 
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
-        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"], packs[block["name"]]) != :ok
+        Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, packs, block["name"])) != :ok
       end)
 
     {wait_blocks, remaining} =
@@ -523,6 +523,9 @@ defmodule Norns.Subagents.Process do
     {inspect_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in ["list_runs", "inspect_run" | Norns.Tools.Builtins.history_names()] end)
 
+    {schedule_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.schedule_names() end)
+
     {launch_subagent_blocks, regular_blocks} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
 
@@ -534,11 +537,14 @@ defmodule Norns.Subagents.Process do
     # list_runs / inspect_run / history_* read the event log, so they resolve here too
     inspect_results = resolve_inspect_runs(state, inspect_blocks, log_calls?)
 
+    # schedule / list_schedules / cancel_schedule write and read triggers
+    schedule_results = resolve_schedules(state, schedule_blocks, log_calls?)
+
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
     {launch_results, launch_pending, state} =
       resolve_launch_subagents(state, launch_subagent_blocks, log_calls?)
 
-    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ launch_results
+    sync_results = denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ launch_results
 
     # Idempotency keys are derived from the run, the step, and the tool call
     # id — all of which survive in the log — so a call re-dispatched after a
@@ -591,6 +597,7 @@ defmodule Norns.Subagents.Process do
               from_pid: self(),
               subagent_id: state.subagent_id,
               run_id: state.run.id,
+              caller: state.run.caller,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
@@ -637,13 +644,17 @@ defmodule Norns.Subagents.Process do
         }))
       end
 
-      policy = state.subagent_def.tool_policy
-      {:error, reason} = ToolPolicy.authorize(policy, block["name"], tool_packs(state)[block["name"]])
+      {:error, policy, reason} = Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, tool_packs(state), block["name"]))
+
+      # `mode` is the allowlist's for an allowlist refusal, "caller" for a
+      # caller rule's, so older readers of the event still make sense of it.
+      mode = if policy == "tools", do: to_string(state.subagent_def.tool_policy.mode), else: policy
 
       append(state.run, Events.build("tool_call_denied", %{
         "requesting_agent_id" => state.subagent_id,
         "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
-        "mode" => to_string(policy.mode),
+        "mode" => mode,
+        "policy" => policy,
         "tool_name" => block["name"],
         "reason" => reason,
         "step" => state.step
@@ -652,6 +663,8 @@ defmodule Norns.Subagents.Process do
       make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
     end)
   end
+
+  defp policy_ctx(state, packs, name), do: %{caller: state.run && state.run.caller, pack: packs[name]}
 
   # Name => pack of the tools this subagent could be offered, policy aside;
   # empty when its policy names no pack, so the common case looks nothing up.
@@ -745,6 +758,57 @@ defmodule Norns.Subagents.Process do
         {:ok, data} ->
           # Round-trip so the live result matches what replay reads back from
           # the log: string keys, timestamps as ISO strings.
+          data = data |> Jason.encode!() |> Jason.decode!()
+          make_system_result(state, block, name, name, data, "", false)
+
+        {:error, reason} ->
+          make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  # The subagent's own schedules (`Norns.Schedules`). A `schedule` call
+  # re-run after a crash finds the trigger it made by run and call id, so
+  # recovery never makes a second one.
+  defp resolve_schedules(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      name = block["name"]
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => name,
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      subagent = state.subagent || Subagents.get_subagent!(state.subagent_id)
+
+      result =
+        case name do
+          "schedule" ->
+            Norns.Schedules.create(
+              %{
+                account_id: state.account_id,
+                subagent: subagent,
+                run: state.run,
+                conversation_key: state.conversation_key,
+                tool_call_id: block["id"]
+              },
+              args
+            )
+
+          "list_schedules" ->
+            Norns.Schedules.list(state.account_id, subagent.id)
+
+          "cancel_schedule" ->
+            Norns.Schedules.cancel(state.account_id, subagent.id, args["schedule_id"])
+        end
+
+      case result do
+        {:ok, data} ->
           data = data |> Jason.encode!() |> Jason.decode!()
           make_system_result(state, block, name, name, data, "", false)
 
@@ -1449,6 +1513,7 @@ defmodule Norns.Subagents.Process do
         gard: state.gard_id,
         agent: subagent_agent(state)
       )
+      |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 
     tools = Enum.map(all_tools, &Tool.to_api_format/1)
 
@@ -1494,6 +1559,9 @@ defmodule Norns.Subagents.Process do
       max_tokens: state.subagent_def.max_tokens,
       subagent_id: state.subagent_id,
       run_id: state.run.id,
+      # Who the run acts for, for a worker that composes the prompt or
+      # meters by person. Tool tasks carry it too.
+      caller: state.run.caller || %{},
       step: state.step
     }
 
@@ -2123,7 +2191,8 @@ defmodule Norns.Subagents.Process do
         depth: Keyword.get(opts, :depth, 0),
         gard_id: gard_id,
         origin: Keyword.get(opts, :origin, %{}),
-        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"])
+        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"]),
+        caller: caller_for(Keyword.get(opts, :origin, %{}))
       })
 
     append(run, Events.run_started())
@@ -2133,6 +2202,19 @@ defmodule Norns.Subagents.Process do
 
     broadcast(state, :agent_started, %{run_id: run.id})
     state
+  end
+
+  # Stamped here, from the origin core built, so no caller of send_message
+  # can claim one. A run the origin names (launch, tool call, retry, fork)
+  # lends its own caller.
+  defp caller_for(origin) do
+    parent =
+      case origin["run_id"] || origin["scheduled_by_run_id"] do
+        id when is_integer(id) -> Runs.get_run(id)
+        _ -> nil
+      end
+
+    Norns.Runs.Caller.from_origin(origin, parent)
   end
 
   # A run that fails mid-step (cancelled, a tool task timed out) would persist

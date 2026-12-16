@@ -46,7 +46,7 @@ defmodule Norns.TestWorker do
       gard: gard
     )
 
-    # `observer` gets a copy of every llm_task as it arrived, so a test can
+    # `observer` gets a copy of every llm and tool task as it arrived, so a test can
     # see whether core sent the history or the change.
     {:ok,
      %{
@@ -60,6 +60,7 @@ defmodule Norns.TestWorker do
 
   @impl true
   def handle_info({:push_tool_task, task}, state) do
+    if state.observer, do: send(state.observer, {:tool_task, task})
     task_id = task[:task_id] || task["task_id"]
     key = task[:idempotency_key] || task["idempotency_key"]
 

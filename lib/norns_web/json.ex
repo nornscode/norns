@@ -39,6 +39,7 @@ defmodule NornsWeb.JSON do
       origin_run_id: run.origin_run_id,
       superseded_by_run_id: run.superseded_by_run_id,
       origin: run.origin || %{},
+      caller: run.caller || %{},
       definition_version: run.definition_version,
       depth: run.depth,
       gard_id: run.gard_id,
@@ -180,6 +181,9 @@ defmodule NornsWeb.JSON do
       conversation_key: trigger.conversation_key,
       enabled: trigger.enabled,
       last_fired_at: trigger.last_fired_at,
+      fire_at: trigger.fire_at,
+      self_scheduled: trigger.self_scheduled,
+      created_by_run_id: trigger.created_by_run_id,
       inserted_at: trigger.inserted_at,
       updated_at: trigger.updated_at
     }

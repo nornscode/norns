@@ -404,9 +404,8 @@ Carried forward, deliberately unscheduled:
   today. Conversation leases in Postgres for exclusivity, the task queue
   and worker connections as tables, `dns_cluster` for the hop between
   nodes; no Horde. Plan in `plan-multinode.md`; pull requests welcome.
-- **Generic policy-enforcement hook.** Pre-dispatch hook point; architecture
-  supports it, not built. Note: `SubagentPolicy` and tool selection are both
-  bespoke policy checks — a third one is the signal to build the generic hook.
+- **Generic policy-enforcement hook.** Built 2026-12-16 with caller rules
+  (`Norns.Subagents.Policy`); LLM-evaluated policies still open.
 - **Retention, cleanup, partitioning.** Priority #4 in
   `lessons-absurd-production.md`. Promoted to a cloud-launch prerequisite —
   see Cloud readiness above.
