@@ -14,7 +14,19 @@ defmodule NornsWeb.MCP.Tools do
   are `destructiveHint` (stops or removes something) and `idempotentHint`.
   """
 
-  alias NornsWeb.{AgentController, ConversationController, RunController, SubagentController, ToolController, TriggerController}
+  alias NornsWeb.{
+    AgentController,
+    ApiKeyController,
+    ConnectionController,
+    ConversationController,
+    CredentialController,
+    HookController,
+    RunController,
+    SubagentController,
+    ToolController,
+    TriggerController,
+    WorkerController
+  }
 
   @agent %{type: "string", description: "The Agent's slug (e.g. \"pls\") or id."}
   @run_id %{type: "integer", description: "The run's id."}
@@ -373,6 +385,354 @@ defmodule NornsWeb.MCP.Tools do
         annotations: @read,
         method: :get,
         route: {ToolController, :health, []}
+      }
+    ] ++ build_tools()
+  end
+
+  @match %{
+    type: "object",
+    description:
+      "Which messages: dm (true/false), mention (true: mentioned, or a DM), chats (ids or names like #eng), senders (ids). Empty: every message.",
+    properties: %{
+      dm: %{type: "boolean"},
+      mention: %{type: "boolean"},
+      chats: %{type: "array", items: %{type: "string"}},
+      senders: %{type: "array", items: %{type: "string"}}
+    }
+  }
+
+  @conversation %{
+    type: "string",
+    enum: ["thread", "chat", "sender"],
+    description: "How messages group into conversations. Default thread."
+  }
+
+  # Building and wiring: creating Agents, connections, routes, grants,
+  # triggers, hooks and keys. Secrets never pass through MCP: a connection's
+  # tokens and a credential's secret are pasted on the dashboard page the
+  # result links to.
+  defp build_tools do
+    [
+      %{
+        name: "create_agent",
+        title: "Create Agent",
+        description:
+          "Create an empty Agent. Then push_agent_definition to give it subagents and channels. Needs a key over every Agent.",
+        inputSchema:
+          schema(
+            %{
+              name: %{type: "string", description: "Display name, e.g. Support Bot."},
+              slug: %{type: "string", description: "URL name; derived from the name if left out."}
+            },
+            ["name"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {AgentController, :create, []},
+        admin: true
+      },
+      %{
+        name: "list_connectors",
+        title: "List connectors",
+        description:
+          "Messaging connectors a connection can use (slack, telegram, sms, ...), with the secrets and config each needs, and which ones Norns can host itself (no gateway worker needed).",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {ConnectionController, :connectors, []}
+      },
+      %{
+        name: "list_connections",
+        title: "List connections",
+        description: "Messaging connections (a Slack workspace, a Telegram bot) and whether a gateway is listening on each.",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {ConnectionController, :index, []}
+      },
+      %{
+        name: "get_connection",
+        title: "Get connection",
+        description: "One connection: status, which secrets are set, and the Agents' channels and routes bound to it.",
+        inputSchema: schema(%{connection_id: %{type: "integer"}}, ["connection_id"]),
+        annotations: @read,
+        method: :get,
+        route: {ConnectionController, :show, [{"connection_id", "id"}]}
+      },
+      %{
+        name: "create_connection",
+        title: "Create connection",
+        description:
+          "Create a messaging connection. Its secrets (bot tokens) are not taken here: the result's set_secrets_at is the dashboard page where the person pastes them. " <>
+            "Then route messages to a subagent with create_route (or a channel in the Agent definition).",
+        inputSchema:
+          schema(
+            %{
+              name: %{type: "string", description: "Unique in the account, e.g. acme-slack."},
+              connector: %{type: "string", description: "From list_connectors, e.g. slack."},
+              agent: Map.put(@agent, :description, "Keep the connection to this Agent. Left out: any Agent may bind it."),
+              config: %{type: "object", description: "Non-secret settings the connector lists under config."},
+              hosted: %{type: "boolean", description: "Let Norns hold it itself (only connectors list_connectors marks hosted)."}
+            },
+            ["name", "connector"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {ConnectionController, :create, []},
+        force: %{"secrets" => nil},
+        link: :connection
+      },
+      %{
+        name: "update_connection",
+        title: "Update connection",
+        description: "Rename a connection, change its config, enable or disable it, or change which Agent may use it.",
+        inputSchema:
+          schema(
+            %{
+              connection_id: %{type: "integer"},
+              name: %{type: "string"},
+              config: %{type: "object"},
+              enabled: %{type: "boolean"},
+              agent: Map.put(@agent, :description, "Agent that may use it; empty string opens it to every Agent.")
+            },
+            ["connection_id"]
+          ),
+        annotations: write(idempotent: true),
+        method: :patch,
+        route: {ConnectionController, :update, [{"connection_id", "id"}]},
+        force: %{"secrets" => nil}
+      },
+      %{
+        name: "delete_connection",
+        title: "Delete connection",
+        description: "Delete a connection and its secrets. Every channel and route on it stops receiving messages.",
+        inputSchema: schema(%{connection_id: %{type: "integer"}}, ["connection_id"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {ConnectionController, :delete, [{"connection_id", "id"}]}
+      },
+      %{
+        name: "create_route",
+        title: "Create route",
+        description:
+          "Send a connection's messages to a subagent, without a definition push: e.g. Slack mentions and DMs to support-agent.",
+        inputSchema:
+          schema(
+            %{
+              connection_id: %{type: "integer"},
+              agent: @agent,
+              subagent: %{type: "string", description: "Name of a live subagent of that Agent."},
+              match: @match,
+              conversation: @conversation
+            },
+            ["connection_id", "agent", "subagent"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {ConnectionController, :create_route, ["connection_id"]}
+      },
+      %{
+        name: "delete_route",
+        title: "Delete route",
+        description: "Remove a route (get_connection lists them): its messages stop reaching that subagent.",
+        inputSchema: schema(%{connection_id: %{type: "integer"}, route_id: %{type: "integer"}}, ["connection_id", "route_id"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {ConnectionController, :delete_route, ["connection_id", {"route_id", "id"}]}
+      },
+      %{
+        name: "list_grants",
+        title: "List grants",
+        description: "Who may ask this Agent (incoming), whom it may ask (outgoing), and its doors (what can be granted).",
+        inputSchema: schema(%{agent: @agent}, ["agent"]),
+        annotations: @read,
+        method: :get,
+        route: {AgentController, :grants, ["agent"]}
+      },
+      %{
+        name: "create_grant",
+        title: "Create grant",
+        description: "Let another Agent ask this one through one of its doors.",
+        inputSchema:
+          schema(
+            %{
+              agent: Map.put(@agent, :description, "The Agent being asked (slug or id)."),
+              from: %{type: "string", description: "Slug of the Agent that may ask."},
+              door: %{type: "string", description: "One of this Agent's doors (list_grants)."},
+              expires_at: %{type: "string", description: "ISO 8601; left out, it does not expire."}
+            },
+            ["agent", "from", "door"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {AgentController, :create_grant, ["agent"]}
+      },
+      %{
+        name: "revoke_grant",
+        title: "Revoke grant",
+        description: "Stop another Agent asking this one.",
+        inputSchema: schema(%{agent: @agent, grant_id: %{type: "integer"}}, ["agent", "grant_id"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {AgentController, :revoke_grant, ["agent", {"grant_id", "id"}]}
+      },
+      %{
+        name: "list_credentials",
+        title: "List credentials",
+        description:
+          "Secrets tools use through the gateway without seeing them, and the hosts each may go to. New ones are added on the dashboard's credentials page, so the secret never passes through here.",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {CredentialController, :index, []},
+        link: :credentials
+      },
+      %{
+        name: "create_trigger",
+        title: "Create trigger",
+        description:
+          "Start runs on a subagent without a person: kind schedule (cron in a time zone), once (at fire_at) or event (named event posted to /api/v2/events).",
+        inputSchema:
+          schema(
+            %{
+              subagent_id: @subagent_id,
+              name: %{type: "string"},
+              kind: %{type: "string", enum: ["schedule", "once", "event"], description: "Default schedule."},
+              cron: %{type: "string", description: "Five-field cron, e.g. \"30 7 * * 1-5\"."},
+              timezone: %{type: "string", description: "IANA zone, e.g. America/Toronto. Default Etc/UTC."},
+              fire_at: %{type: "string", description: "ISO 8601, for kind once."},
+              event: %{type: "string", description: "Event name, for kind event."},
+              event_filter: %{type: "object", description: "Top-level payload keys that must match."},
+              message: %{type: "string", description: "What the run starts with, as if a person sent it."},
+              conversation_key: %{type: "string", description: "Share history across firings; left out, each firing starts fresh."}
+            },
+            ["subagent_id", "name", "message"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {TriggerController, :create, []}
+      },
+      %{
+        name: "update_trigger",
+        title: "Update trigger",
+        description: "Change a trigger's schedule, message or time zone, or enable/disable it.",
+        inputSchema:
+          schema(
+            %{
+              trigger_id: %{type: "integer"},
+              name: %{type: "string"},
+              cron: %{type: "string"},
+              timezone: %{type: "string"},
+              fire_at: %{type: "string"},
+              event_filter: %{type: "object"},
+              message: %{type: "string"},
+              conversation_key: %{type: "string"},
+              enabled: %{type: "boolean"}
+            },
+            ["trigger_id"]
+          ),
+        annotations: write(idempotent: true),
+        method: :patch,
+        route: {TriggerController, :update, [{"trigger_id", "id"}]}
+      },
+      %{
+        name: "delete_trigger",
+        title: "Delete trigger",
+        description: "Delete a trigger; it stops firing.",
+        inputSchema: schema(%{trigger_id: %{type: "integer"}}, ["trigger_id"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {TriggerController, :delete, [{"trigger_id", "id"}]}
+      },
+      %{
+        name: "list_hooks",
+        title: "List webhooks",
+        description: "Inbound webhooks: URLs a third-party service POSTs to, each starting runs on a subagent.",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {HookController, :index, []},
+        link: :hooks
+      },
+      %{
+        name: "create_hook",
+        title: "Create webhook",
+        description:
+          "An inbound webhook for a subagent. The result's url is what the other service POSTs to; message_path and conversation_key_path pick fields out of its JSON body.",
+        inputSchema:
+          schema(
+            %{
+              subagent_id: @subagent_id,
+              name: %{type: "string"},
+              message_path: %{type: "string", description: "Dot path to the message in the body, e.g. data.text."},
+              conversation_key_path: %{type: "string", description: "Dot path to a conversation key in the body."}
+            },
+            ["subagent_id", "name"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {HookController, :create, []},
+        force: %{"signing_secret" => nil, "signature_type" => "none"},
+        link: :hooks
+      },
+      %{
+        name: "delete_hook",
+        title: "Delete webhook",
+        description: "Delete an inbound webhook; its URL stops working.",
+        inputSchema: schema(%{hook_id: %{type: "integer"}}, ["hook_id"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {HookController, :delete, [{"hook_id", "id"}]}
+      },
+      %{
+        name: "list_workers",
+        title: "List workers",
+        description: "Connected and asleep workers: what each serves (llm, tools), its tools, gard and Agents. Needs a key over every Agent.",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {WorkerController, :index, []},
+        admin: true
+      },
+      %{
+        name: "list_api_keys",
+        title: "List API keys",
+        description: "The account's API and worker keys, by name, with their scope. Tokens are never listed. Needs a key over every Agent.",
+        inputSchema: schema(%{}),
+        annotations: @read,
+        method: :get,
+        route: {ApiKeyController, :index, []},
+        admin: true
+      },
+      %{
+        name: "create_api_key",
+        title: "Create API key",
+        description:
+          "Mint a key for an app or worker to use, scoped to some Agents. The token is in the result once and shows in this conversation; " <>
+            "hand it straight to where it is used (an env var) and do not repeat it. Needs a key over every Agent.",
+        inputSchema:
+          schema(
+            %{
+              name: %{type: "string", description: "Unique, e.g. support-bot-worker."},
+              agents: %{type: "array", items: %{type: "string"}, description: "Agent slugs it may use."}
+            },
+            ["name", "agents"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {ApiKeyController, :create, []},
+        admin: true,
+        shape: :api_key
+      },
+      %{
+        name: "revoke_api_key",
+        title: "Revoke API key",
+        description: "Revoke a key by name. Whatever uses it is cut off at once. Needs a key over every Agent.",
+        inputSchema: schema(%{name: %{type: "string"}}, ["name"]),
+        annotations: write(destructive: true, idempotent: true),
+        method: :delete,
+        route: {ApiKeyController, :delete, ["name"]},
+        admin: true
       }
     ]
   end

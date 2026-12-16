@@ -19,7 +19,14 @@ Each tool is an `/api/v2` action, run with the caller's scope (`NornsWeb.MCP.Too
 
 - Read: `list_agents`, `get_agent`, `get_agent_definition`, `get_agent_spend`, `list_subagents`, `get_subagent`, `get_subagent_status`, `list_conversations`, `get_conversation`, `list_runs`, `get_run`, `get_run_summary`, `get_run_events` (paged), `list_run_outcomes`, `list_triggers`, `list_tools`, `get_tool_health`
 - Write: `send_message`, `reply_to_run`, `record_outcome`, `retry_run`, `fork_run`, `fire_trigger`, `resume_agent`, `restore_subagent`
-- Destructive (marked so clients confirm): `cancel_run`, `pause_agent`, `archive_subagent`, `push_agent_definition`
+- Build and wire: `create_agent`, `list_connectors`, `list_connections`, `get_connection`, `create_connection`, `update_connection`, `create_route`, `list_grants`, `create_grant`, `list_credentials`, `create_trigger`, `update_trigger`, `list_hooks`, `create_hook`, `list_workers`, `list_api_keys`, `create_api_key`
+- Destructive (marked so clients confirm): `cancel_run`, `pause_agent`, `archive_subagent`, `push_agent_definition`, `delete_connection`, `delete_route`, `revoke_grant`, `delete_trigger`, `delete_hook`, `revoke_api_key`
+
+`create_agent`, `list_workers` and the key tools need a key over every Agent, as their REST routes do.
+
+Secrets never pass through MCP. `create_connection` makes the connection without its tokens and returns `set_secrets_at`, the dashboard page where the person pastes them; credentials are added on `/credentials`. `create_api_key` is the exception, since its token is the result: it shows once, in the conversation.
+
+A typical build: `create_agent`, `push_agent_definition` (subagents with tools by name or pack from `list_tools`), `create_connection`, the person pastes secrets, `create_route`, then `send_message` or a real message to try it.
 
 Runs started through `send_message` carry source `mcp`.
 

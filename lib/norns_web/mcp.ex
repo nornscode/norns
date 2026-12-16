@@ -41,7 +41,10 @@ defmodule NornsWeb.MCP do
   subagents (a prompt, a model, tools), and every piece of work is a run with a durable event log. \
   Start with list_agents, then get_agent. To see what happened, list_runs then get_run_summary. \
   send_message starts a run and returns at once; poll get_run for its result. \
-  Tools marked destructive stop or archive things: confirm with the user first.
+  To build an Agent: create_agent, then push_agent_definition with its subagents (tools by name or pack from \
+  list_tools), then wire it with create_connection + create_route, create_trigger or create_hook. \
+  Secrets (bot tokens, credentials) are never passed here: give the person the dashboard link a result returns. \
+  Tools marked destructive stop, delete or archive things: confirm with the user first.
   """
 
   @impl true
@@ -187,9 +190,19 @@ defmodule NornsWeb.MCP do
   ## Tools
 
   @doc false
+  def call_tool(%{admin: true}, _args, %{agents: agents}) when agents != :all do
+    tool_error("this needs a key over every Agent; this one is limited to some")
+  end
+
   def call_tool(tool, args, caller) when is_map(args) do
     {controller, action, path_keys} = tool.route
-    args = Map.merge(Map.get(tool, :defaults, %{}), args)
+
+    args =
+      tool
+      |> Map.get(:defaults, %{})
+      |> Map.merge(args)
+      |> Map.merge(Map.get(tool, :force, %{}))
+      |> shape(tool[:shape])
 
     # A path param is a URL segment: a string. `{arg, param}` renames.
     path_keys = Enum.map(path_keys, &path_key/1)
@@ -204,11 +217,19 @@ defmodule NornsWeb.MCP do
       rest = if tool.method == :get, do: Map.new(rest, fn {k, v} -> {k, stringify(v)} end), else: rest
 
       conn = run_action(controller, action, tool.method, path_params, rest, caller)
-      result(conn, slice)
+      result(conn, slice, tool[:link])
     end
   end
 
   def call_tool(_tool, _args, _caller), do: tool_error("arguments must be an object")
+
+  # create_api_key takes `agents`; the API takes a scope.
+  defp shape(args, :api_key) do
+    {agents, args} = Map.pop(args, "agents", [])
+    Map.put(args, "scope", %{"kind" => "api", "agents" => agents})
+  end
+
+  defp shape(args, _), do: args
 
   defp path_key({arg, param}), do: {arg, param}
   defp path_key(key), do: {key, key}
@@ -232,16 +253,16 @@ defmodule NornsWeb.MCP do
       {:raised, Exception.message(error)}
   end
 
-  defp result({:raised, message}, _slice), do: tool_error("the call failed: #{message}")
+  defp result({:raised, message}, _slice, _link), do: tool_error("the call failed: #{message}")
 
-  defp result(%Plug.Conn{status: status, resp_body: body}, slice) do
+  defp result(%Plug.Conn{status: status, resp_body: body}, slice, link) do
     decoded =
       case body do
         empty when empty in [nil, ""] -> %{status: "ok"}
         body -> Jason.decode!(IO.iodata_to_binary(body))
       end
 
-    decoded = apply_slice(decoded, slice)
+    decoded = decoded |> apply_slice(slice) |> add_links(link, status)
     structured = if is_map(decoded), do: decoded, else: %{data: decoded}
 
     %{
@@ -250,6 +271,32 @@ defmodule NornsWeb.MCP do
       isError: status >= 400
     }
   end
+
+  # Where on the dashboard the person finishes what MCP won't carry
+  # (secrets), and full URLs for webhooks.
+  defp add_links(decoded, _link, status) when status >= 400, do: decoded
+
+  defp add_links(%{"data" => %{"id" => id} = data} = decoded, :connection, _status) do
+    missing = if data["secrets_set"] == [], do: " Paste its secrets there: none are set yet.", else: ""
+
+    Map.merge(decoded, %{
+      "set_secrets_at" => dashboard_url("/connections/#{id}"),
+      "next" => "Ask the person to open set_secrets_at and paste the connector's secrets." <> missing
+    })
+  end
+
+  defp add_links(decoded, :credentials, _status), do: Map.put(decoded, "add_credentials_at", dashboard_url("/credentials"))
+
+  defp add_links(%{"data" => hooks} = decoded, :hooks, _status) when is_list(hooks),
+    do: Map.put(decoded, "data", Enum.map(hooks, &hook_url/1))
+
+  defp add_links(%{"data" => %{} = hook} = decoded, :hooks, _status), do: Map.put(decoded, "data", hook_url(hook))
+  defp add_links(decoded, _link, _status), do: decoded
+
+  defp hook_url(%{"path" => path} = hook), do: Map.put(hook, "url", dashboard_url(path))
+  defp hook_url(hook), do: hook
+
+  defp dashboard_url(path), do: NornsWeb.Endpoint.url() <> path
 
   # get_run_events: a window of the log, and where the next one starts.
   defp apply_slice(%{"data" => events} = decoded, %{} = slice) when is_list(events), do: slice_events(decoded, events, slice)
