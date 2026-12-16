@@ -85,11 +85,7 @@ defmodule Norns.TestWorker do
         end)
 
       {:ok, content} ->
-        WorkerRegistry.deliver_result(task_id, %{
-          "status" => "ok",
-          "result" => content,
-          "duplicate" => true
-        })
+        WorkerRegistry.deliver_result(task_id, %{"status" => "ok", "result" => content, "duplicate" => true})
 
       {:error, reason} ->
         WorkerRegistry.deliver_result(task_id, %{"status" => "error", "error" => reason})
@@ -121,11 +117,7 @@ defmodule Norns.TestWorker do
         {:noreply, %{state | history: history}}
 
       :miss ->
-        WorkerRegistry.deliver_result(task.task_id, %{
-          "status" => "error",
-          "error" => "message_cache_miss"
-        })
-
+        WorkerRegistry.deliver_result(task.task_id, %{"status" => "error", "error" => "message_cache_miss"})
         {:noreply, state}
     end
   end
@@ -137,12 +129,9 @@ defmodule Norns.TestWorker do
 
   defp resolve_history(task, %{caches?: false, history: history}), do: {:ok, task, history}
 
-  defp resolve_history(%{purpose: "compact"} = task, %{history: history}),
-    do: {:ok, task, history}
+  defp resolve_history(%{purpose: "compact"} = task, %{history: history}), do: {:ok, task, history}
 
-  defp resolve_history(%{messages_delta: %{base_count: n, drop: d, append: append}} = task, %{
-         history: history
-       }) do
+  defp resolve_history(%{messages_delta: %{base_count: n, drop: d, append: append}} = task, %{history: history}) do
     case Map.get(history, task.run_id) do
       previous when is_list(previous) and length(previous) == n ->
         messages = Enum.drop(previous, d) ++ append
@@ -164,12 +153,7 @@ defmodule Norns.TestWorker do
     api_key = "test-worker-key"
     model = task.model
     compact? = task[:purpose] == "compact"
-
-    system_prompt =
-      if compact?,
-        do: Format.compose_compaction_prompt(task),
-        else: Format.compose_system_prompt(task)
-
+    system_prompt = if compact?, do: Format.compose_compaction_prompt(task), else: Format.compose_system_prompt(task)
     messages = if compact?, do: Format.compaction_messages(task), else: task.messages
     tools = if compact?, do: [], else: task[:tools] || []
 

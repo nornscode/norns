@@ -41,14 +41,14 @@ defmodule NornsWeb.RunLive do
             {:ok,
              socket
              |> assign(
-               account: account,
-               current_account: account,
-               subagent: run.subagent,
-               page_title: "Run ##{run.id} · #{subagent_label(run.subagent)}",
-               from_subagent?: subagent_id != nil,
-               runs_path: runs_path(params),
-               story_queued: false
-             )
+             account: account,
+             current_account: account,
+             subagent: run.subagent,
+             page_title: "Run ##{run.id} · #{subagent_label(run.subagent)}",
+             from_subagent?: subagent_id != nil,
+             runs_path: runs_path(params),
+             story_queued: false
+           )
              |> assign_run(run, events)}
         end
 
@@ -292,10 +292,7 @@ defmodule NornsWeb.RunLive do
   def handle_event("fork", %{"step" => step}, socket) do
     case Norns.Runs.Fork.fork(socket.assigns.run, step: step) do
       {:ok, %{run: forked}} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}")
-         |> push_navigate(to: run_path(socket, forked))}
+        {:noreply, socket |> put_flash(:info, "Forked at step #{step} into run ##{forked.id}") |> push_navigate(to: run_path(socket, forked))}
 
       {:error, {:invalid, message}} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -311,9 +308,7 @@ defmodule NornsWeb.RunLive do
     message = run.input["user_message"]
 
     if message do
-      case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message,
-             origin: %{"kind" => "retry", "run_id" => run.id}
-           ) do
+      case Norns.Subagents.Registry.send_message(account.id, run.subagent_id, message, origin: %{"kind" => "retry", "run_id" => run.id}) do
         :ok ->
           {:noreply, socket |> put_flash(:info, "Retrying: #{String.slice(message, 0, 60)}")}
 
@@ -327,22 +322,13 @@ defmodule NornsWeb.RunLive do
 
   @impl true
   def handle_info({event, _payload}, socket)
-      when event in [
-             :llm_response,
-             :tool_call,
-             :tool_result,
-             :completed,
-             :error,
-             :waiting,
-             :agent_resumed
-           ] do
+      when event in [:llm_response, :tool_call, :tool_result, :completed, :error, :waiting, :agent_resumed] do
     run = Runs.get_run!(socket.assigns.run.id)
     events = Runs.list_events(run.id)
     {:noreply, assign_run(socket, run, events)}
   end
 
-  def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket),
-    do: {:noreply, socket}
+  def handle_info({:run_activity, _}, %{assigns: %{story_queued: true}} = socket), do: {:noreply, socket}
 
   def handle_info({:run_activity, _}, socket) do
     Process.send_after(self(), :reload_story, @story_refresh_ms)
@@ -421,9 +407,7 @@ defmodule NornsWeb.RunLive do
   defp legacy_origin(%{trigger_type: type}) when is_binary(type), do: type
   defp legacy_origin(_run), do: "run"
 
-  defp input_preview(%{input: %{"user_message" => m}}) when m not in [nil, ""],
-    do: m |> Content.to_text() |> String.slice(0, 120)
-
+  defp input_preview(%{input: %{"user_message" => m}}) when m not in [nil, ""], do: m |> Content.to_text() |> String.slice(0, 120)
   defp input_preview(_run), do: ""
 
   # A visible break where the request sat idle: a reminder three days later.
@@ -455,9 +439,7 @@ defmodule NornsWeb.RunLive do
   defp subagent_label(subagent), do: subagent.name
 
   # A fork belongs to the same subagent, so it keeps the page's context.
-  defp run_path(%{assigns: %{from_subagent?: true}}, run),
-    do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
-
+  defp run_path(%{assigns: %{from_subagent?: true}}, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
   defp run_path(_socket, run), do: "/runs/#{run.id}"
 
   defp run_status_color("completed"), do: "bg-green-400"
@@ -502,24 +484,14 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "checkpoint_saved", payload: %{"step" => s}}), do: "step #{s}"
   defp event_summary(%{event_type: "checkpoint", payload: %{"step" => s}}), do: "step #{s}"
   defp event_summary(%{event_type: "retry", payload: %{"attempt" => a}}), do: "attempt #{a}"
-
-  defp event_summary(%{event_type: "run_failed", payload: %{"error" => e}}),
-    do: e |> Content.to_text() |> String.slice(0, 120)
-
-  defp event_summary(%{event_type: "agent_error", payload: %{"error" => e}}),
-    do: e |> Content.to_text() |> String.slice(0, 120)
-
-  defp event_summary(%{event_type: "waiting_for_user", payload: %{"question" => q}}),
-    do: q |> Content.to_text() |> String.slice(0, 80)
-
-  defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}),
-    do: c |> Content.to_text() |> String.slice(0, 80)
-
+  defp event_summary(%{event_type: "run_failed", payload: %{"error" => e}}), do: e |> Content.to_text() |> String.slice(0, 120)
+  defp event_summary(%{event_type: "agent_error", payload: %{"error" => e}}), do: e |> Content.to_text() |> String.slice(0, 120)
+  defp event_summary(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q |> Content.to_text() |> String.slice(0, 80)
+  defp event_summary(%{event_type: "user_response", payload: %{"content" => c}}), do: c |> Content.to_text() |> String.slice(0, 80)
   defp event_summary(_), do: ""
 
   defp event_detail(%{event_type: "llm_request", payload: payload}) do
-    header =
-      "step #{payload["step"]}, #{payload["message_count"]} messages, model: #{payload["model"] || "?"}"
+    header = "step #{payload["step"]}, #{payload["message_count"]} messages, model: #{payload["model"] || "?"}"
 
     input =
       case payload["messages"] do
@@ -552,8 +524,7 @@ defmodule NornsWeb.RunLive do
     # Token usage
     parts =
       case payload["usage"] do
-        %{"input_tokens" => i, "output_tokens" => o} = usage
-        when is_integer(i) and is_integer(o) ->
+        %{"input_tokens" => i, "output_tokens" => o} = usage when is_integer(i) and is_integer(o) ->
           cache =
             [{"cache_read_tokens", "cached"}, {"cache_write_tokens", "written to cache"}]
             |> Enum.flat_map(fn {key, label} ->
@@ -567,8 +538,7 @@ defmodule NornsWeb.RunLive do
           model = if is_binary(payload["model"]), do: " · #{payload["model"]}", else: ""
           ["#{input} / #{o} out tokens#{model}" | parts]
 
-        _ ->
-          parts
+        _ -> parts
       end
 
     # Text content; the <details> wrapper handles long replies
@@ -584,39 +554,22 @@ defmodule NornsWeb.RunLive do
         calls when is_list(calls) and calls != [] ->
           names = Enum.map_join(calls, ", ", &(&1["name"] || "?"))
           ["tool calls: #{names}" | parts]
-
-        _ ->
-          parts
+        _ -> parts
       end
 
     Enum.reverse(parts) |> Enum.join("\n")
   end
 
-  defp event_detail(%{event_type: "tool_call", payload: %{"arguments" => args}})
-       when is_map(args),
-       do: inspect(args, pretty: true, limit: 500)
-
-  defp event_detail(%{event_type: "tool_call", payload: %{"input" => input}}) when is_map(input),
-    do: inspect(input, pretty: true, limit: 500)
-
-  defp event_detail(%{event_type: "tool_result", payload: %{"content" => c}}) when is_binary(c),
-    do: c
-
-  defp event_detail(%{
-         event_type: "tool_duplicate",
-         payload: %{"resolution" => resolution, "idempotency_key" => key}
-       }),
-       do: "#{resolution}: #{key}"
-
+  defp event_detail(%{event_type: "tool_call", payload: %{"arguments" => args}}) when is_map(args), do: inspect(args, pretty: true, limit: 500)
+  defp event_detail(%{event_type: "tool_call", payload: %{"input" => input}}) when is_map(input), do: inspect(input, pretty: true, limit: 500)
+  defp event_detail(%{event_type: "tool_result", payload: %{"content" => c}}) when is_binary(c), do: c
+  defp event_detail(%{event_type: "tool_duplicate", payload: %{"resolution" => resolution, "idempotency_key" => key}}), do: "#{resolution}: #{key}"
   defp event_detail(%{event_type: "run_completed", payload: %{"output" => o}}), do: o || ""
   defp event_detail(%{event_type: "run_failed", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "agent_completed", payload: %{"output" => o}}), do: o || ""
   defp event_detail(%{event_type: "agent_error", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q
-
-  defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}),
-    do: Content.to_text(c)
-
+  defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}), do: Content.to_text(c)
   defp event_detail(_), do: nil
 
   # Events whose body is prose from the model or the user, so it renders as
@@ -666,8 +619,7 @@ defmodule NornsWeb.RunLive do
 
   defp format_count(_), do: "0"
 
-  defp format_cost(%{usd: usd, unpriced: []}),
-    do: "$" <> Decimal.to_string(Decimal.round(usd, 4), :normal)
+  defp format_cost(%{usd: usd, unpriced: []}), do: "$" <> Decimal.to_string(Decimal.round(usd, 4), :normal)
 
   defp format_cost(%{usd: usd, unpriced: unpriced}) do
     models = Enum.map_join(unpriced, ", ", &(&1.model || "unknown model"))
