@@ -142,6 +142,26 @@ defmodule Norns.Subagents.ProcessTest do
       assert run.input_tokens == 4_000
     end
 
+    test "a run's token counts are its own, not the conversation's so far", %{account: account, subagent: subagent} do
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "One."}], stop_reason: "end_turn", usage: %{input_tokens: 4_000, output_tokens: 5}},
+        %{content: [%{"type" => "text", "text" => "Two."}], stop_reason: "end_turn", usage: %{input_tokens: 4_100, output_tokens: 7}}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      subscribe_and_send(pid, subagent.id, "hello")
+      wait_for(:completed)
+      first = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+
+      SubagentProcess.send_message(pid, "again")
+      wait_for(:completed)
+      second = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+
+      assert first.id != second.id
+      assert {first.input_tokens, first.output_tokens} == {4_000, 5}
+      assert {second.input_tokens, second.output_tokens} == {4_100, 7}
+    end
+
     test "the llm_response event keeps cache writes and the model that served the call", %{account: account, subagent: subagent} do
       LLM.set_responses([
         %{

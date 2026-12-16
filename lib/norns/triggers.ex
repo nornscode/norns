@@ -18,6 +18,10 @@ defmodule Norns.Triggers do
   `trigger_type: "event"`. Norns does not know what an event means; a phone
   crossing into a new time zone, a deploy finishing and a door opening are
   all a name and a payload.
+
+  A trigger whose subagent (or its Agent) is archived does not fire, from the
+  scheduler, an event or by hand. It stays enabled, so restoring the subagent
+  brings its schedules back.
   """
 
   import Ecto.Query
@@ -77,7 +81,7 @@ defmodule Norns.Triggers do
   end
 
   defp fire_due_schedules(minute) do
-    triggers = Repo.all(from t in Trigger, where: t.enabled == true and t.kind == "schedule")
+    triggers = Repo.all(from(t in Trigger, where: t.enabled == true and t.kind == "schedule") |> live())
     local = Zones.local_times(Enum.map(triggers, & &1.timezone), minute)
 
     Enum.reduce(triggers, {0, 0}, fn trigger, {fired, skipped} ->
@@ -106,11 +110,12 @@ defmodule Norns.Triggers do
   # until the retry window closes; a firing that succeeds disables it.
   defp fire_due_once(minute) do
     due =
-      Repo.all(
-        from t in Trigger,
-          where: t.enabled == true and t.kind == "once" and t.fire_at <= ^minute and is_nil(t.last_fired_at),
-          order_by: t.fire_at
+      from(t in Trigger,
+        where: t.enabled == true and t.kind == "once" and t.fire_at <= ^minute and is_nil(t.last_fired_at),
+        order_by: t.fire_at
       )
+      |> live()
+      |> Repo.all()
 
     Enum.reduce(due, {0, 0}, fn trigger, {fired, skipped} ->
       with :claimed <- claim_once(trigger, minute),
@@ -154,8 +159,23 @@ defmodule Norns.Triggers do
   `last_fired_at` — a manual test firing shouldn't eat the next scheduled one.
   Returns `{:ok, run_id}` or `{:error, reason}`.
   """
-  def fire(%Trigger{kind: "event"} = trigger), do: start_run(trigger, render_message(trigger, trigger.event, %{}))
-  def fire(%Trigger{} = trigger), do: start_run(trigger, trigger.message)
+  def fire(%Trigger{} = trigger) do
+    cond do
+      not Repo.exists?(from(t in Trigger, where: t.id == ^trigger.id) |> live()) -> {:error, :subagent_archived}
+      trigger.kind == "event" -> start_run(trigger, render_message(trigger, trigger.event, %{}))
+      true -> start_run(trigger, trigger.message)
+    end
+  end
+
+  # Only triggers of a live subagent in a live Agent.
+  defp live(query) do
+    from t in query,
+      join: s in Norns.Subagents.Subagent,
+      on: s.id == t.subagent_id,
+      join: a in Norns.Agents.Agent,
+      on: a.id == s.agent_id,
+      where: is_nil(s.archived_at) and is_nil(a.archived_at)
+  end
 
   @doc """
   Deliver the event `name` with `payload` (a string-keyed map) to `account_id`
@@ -179,6 +199,7 @@ defmodule Norns.Triggers do
           where: t.account_id == ^account_id and t.kind == "event" and t.event == ^name and t.enabled == true,
           order_by: t.id
         )
+        |> live()
         |> Norns.Agents.scope_by_subagent(agents)
         |> Repo.all()
 

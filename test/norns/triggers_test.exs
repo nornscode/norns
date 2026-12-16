@@ -187,6 +187,30 @@ defmodule Norns.TriggersTest do
     end
   end
 
+  describe "archived subagents" do
+    test "their schedules, one-time triggers and events do not fire, and come back on restore", %{account: account, subagent: subagent} do
+      {:ok, schedule} = Triggers.create_trigger(trigger_attrs(account, subagent))
+      {:ok, _} = Triggers.create_trigger(trigger_attrs(account, subagent, %{kind: "once", cron: nil, fire_at: DateTime.add(minute(), -60, :second)}))
+      {:ok, _} = Triggers.create_trigger(event_attrs(account, subagent, %{}))
+
+      :ok = Norns.Subagents.archive(account.id, subagent.id)
+
+      assert {0, 0} = Triggers.fire_due(minute())
+      assert {:ok, %{fired: [], skipped: []}} = Triggers.fire_event(account.id, "location.zone_changed", %{})
+      assert {:error, :subagent_archived} = Triggers.fire(schedule)
+      assert Runs.list_runs(subagent.id) == []
+      assert Triggers.get_trigger(account.id, schedule.id).enabled
+
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "back"}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, _} = Norns.Subagents.restore(account.id, subagent.id)
+      assert {:ok, _run_id} = Triggers.fire(schedule)
+      await_run_completion(subagent.id)
+    end
+  end
+
   describe "fire/1" do
     test "manual fire does not consume the scheduled minute", %{account: account, subagent: subagent} do
       LLM.set_responses([
