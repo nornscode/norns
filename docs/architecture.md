@@ -129,13 +129,49 @@ Packs are resolved each time tools are offered and each time a call is
 authorized, so a tool the worker adds to a pack later is allowed without
 changing the subagent.
 
+**Who a run acts for.** Every run carries a `caller`, stamped by core when
+the run starts from what core itself verified: the API key, the connection
+and the sender its gateway reported, the trigger or hook, or the run that
+launched it. Never from a field the client filled in (a client's `source`
+label stays on `origin`). Kinds are `person`, `agent`, `trigger` and `api`;
+an `agent` caller carries `for`, the caller its parent acted for, so a
+sub-agent working on a colleague's request still acts for the colleague. A
+schedule an agent set for itself is a `trigger` caller with `for` set the
+same way, so the owner's reminder may use the owner's tools.
+Tool and LLM tasks carry it, and so does the run's JSON. See
+`Norns.Runs.Caller`.
+
+```json
+{"kind": "person", "id": "slack-acme:U123", "name": "Dana", "via": "channel",
+ "connection": "slack-acme", "channel": "general", "shared": true}
+```
+
+A subagent's caller rules hide and refuse tools by it. The rule a personal
+assistant needs, tools that act as its owner off in shared channels and for
+anyone else:
+
+```json
+{"tools": {
+  "owners": ["person:slack-acme:U123"],
+  "caller_rules": [
+    {"tools": ["gmail_*", "calendar_*"], "callers": ["owner", "trigger"], "shared": false}
+  ]}}
+```
+
+`callers` entries are `"owner"`, a kind, or one caller as `"<kind>:<id>"`;
+`shared: false` turns the tools off for a request from a shared channel.
+Every rule naming a tool must allow it. Like the allowlist, a refused tool
+is left out of the offer and a call to it is denied with `tool_call_denied`
+(`policy: "caller"`). Both checks run through one pre-dispatch hook,
+`Norns.Subagents.Policy`. See `Norns.Subagents.CallerPolicy`.
+
 Task dispatch uses a provider-neutral format. The worker translates to/from whatever LLM provider it uses (Anthropic, OpenAI, etc).
 
 | Direction | Event | Payload |
 |-----------|-------|---------|
-| Server → Worker | `llm_task` | model, system_prompt, summary, date, messages (or messages_delta), tools, context_policy; `purpose: "compact"` for a summarisation call |
+| Server → Worker | `llm_task` | model, system_prompt, summary, date, messages (or messages_delta), tools, context_policy, caller; `purpose: "compact"` for a summarisation call |
 | Worker → Server | `tool_result` | task_id, status, content/tool_calls, finish_reason, usage, model, final_output |
-| Server → Worker | `tool_task` | task_id, tool_name, input |
+| Server → Worker | `tool_task` | task_id, tool_name, input, run_id, caller, idempotency_key |
 | Worker → Server | `tool_result` | task_id, status, result/error |
 | Worker → Server | `register_port` | internal_port, name, protocol, url (gard workers only) |
 | Worker → Server | `drain` | — : stop dispatching to me; I will finish my in-flight tasks, then leave |

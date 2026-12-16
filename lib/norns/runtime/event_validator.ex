@@ -107,7 +107,7 @@ defmodule Norns.Runtime.EventValidator do
         [schema_version_validator(), required_integer("requesting_agent_id"), required_string("mode"), required_integer("step")]
 
       "tool_call_denied" ->
-        [schema_version_validator(), required_integer("requesting_agent_id"), required_string("mode"), required_string("tool_name"), required_string("reason"), required_integer("step")]
+        [schema_version_validator(), required_integer("requesting_agent_id"), required_string("mode"), required_string("tool_name"), required_string("reason"), required_integer("step"), optional_string("policy")]
 
       "waiting_for_timer" -> [schema_version_validator(), required_string("tool_call_id"), required_integer("seconds"), required_integer("step")]
       "waiting_for_user" -> [schema_version_validator(), required_content("question"), required_string("tool_call_id"), required_integer("step")]

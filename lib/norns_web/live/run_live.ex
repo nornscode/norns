@@ -2,7 +2,7 @@ defmodule NornsWeb.RunLive do
   use NornsWeb, :live_view
 
   alias Norns.Runs
-  alias Norns.Runs.Story
+  alias Norns.Runs.{Caller, Story}
   alias Norns.Runtime.Content
 
   # Other runs of the story report every step; reload it at most this often.
@@ -106,13 +106,22 @@ defmodule NornsWeb.RunLive do
 
     <%!-- Run info --%>
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
-      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Trigger</div>
-        <div class="text-sm">
-          <%= @run.trigger_type %><%= if by = (@run.origin || %{})["scheduled_by_run_id"] do %>
-            <.link id="scheduled-by" navigate={"/runs/#{by}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline ml-2">set by run #<%= by %></.link>
-          <% end %><%= if @run.gard_id do %>
-            <span class="text-xs text-gray-500 ml-2">gard #<%= @run.gard_id %></span>
+      <div id="run-caller" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
+        <div class="text-xs text-gray-500">Acting for</div>
+        <% principal = Caller.principal(@run.caller) %>
+        <%= if principal == %{} do %>
+          <div class="text-sm text-gray-500">not recorded</div>
+        <% else %>
+          <div class="text-sm"><%= principal["name"] || Caller.label(principal) %></div>
+          <div class="text-xs text-gray-500"><%= principal["kind"] %><%= if principal["name"] do %> · <%= principal["id"] %><% end %></div>
+          <%= if @run.caller["kind"] in ["agent", "trigger"] and @run.caller["for"] do %>
+            <div class="text-xs text-gray-500">through <%= caller_agent_label(@run.caller, @subagent_names) %></div>
+          <% end %>
+        <% end %>
+        <div class="text-xs text-gray-500">
+          <%= caller_via(@run) %><%= if principal["shared"] do %> · <span class="text-amber-700 dark:text-amber-400">shared channel</span><% end %><%= if @run.gard_id do %> · gard #<%= @run.gard_id %><% end %>
+          <%= if by = (@run.origin || %{})["scheduled_by_run_id"] do %>
+            · <.link id="scheduled-by" navigate={"/runs/#{by}"} class="text-blue-600 dark:text-blue-400 hover:underline">set by run #<%= by %></.link>
           <% end %>
         </div>
       </div>
@@ -389,19 +398,45 @@ defmodule NornsWeb.RunLive do
   # Sub-subagents' calls are not on this page, so their share is a query, run
   # when the page reloads the run rather than on every render.
   defp assign_run(socket, run, events) do
+    story = Story.for_run(run)
+
     assign(socket,
       run: run,
       events: events,
       models: Runs.models_in(events),
       outcomes: Enum.filter(events, &(&1.event_type == "outcome")),
       total_cost: Runs.cost(run, subagents: true),
-      story: Story.for_run(run)
+      story: story,
+      # The launching run is in the story, so an agent caller can be named.
+      subagent_names:
+        Map.new(story.entries, &{to_string(&1.run.subagent_id), subagent_label(&1.run.subagent)})
     )
   end
 
   # Within the page's context: under the subagent when opened from one.
   defp story_path(true, run), do: "/subagents/#{run.subagent_id}/runs/#{run.id}"
   defp story_path(_from_subagent?, run), do: "/runs/#{run.id}"
+
+  # How the request reached the run: the trigger type, and for a channel the
+  # connection and channel.
+  defp caller_via(run) do
+    principal = Caller.principal(run.caller)
+
+    case principal do
+      %{"via" => "channel"} ->
+        Enum.join(Enum.reject([principal["connection"], principal["channel"]], &is_nil/1), " · ")
+
+      _ ->
+        run.trigger_type
+    end
+  end
+
+  defp caller_agent_label(%{"id" => "subagent:" <> id} = caller, names) do
+    name = Map.get(names, id) || "subagent ##{id}"
+    if caller["run_id"], do: "#{name} (run ##{caller["run_id"]})", else: name
+  end
+
+  defp caller_agent_label(caller, _names), do: Caller.label(caller)
 
   # What started the run: a front door for the first run of a request, the
   # run before it for the rest.
@@ -509,6 +544,13 @@ defmodule NornsWeb.RunLive do
   defp event_summary(%{event_type: "llm_response", payload: %{"finish_reason" => fr}}), do: fr
   defp event_summary(%{event_type: "llm_response", payload: %{"stop_reason" => sr}}), do: sr
   defp event_summary(%{event_type: "tool_call", payload: %{"name" => name}}), do: name
+
+  defp event_summary(%{
+         event_type: "tool_call_denied",
+         payload: %{"tool_name" => name, "reason" => reason}
+       }),
+       do: "#{name}: #{String.replace(reason, "_", " ")}"
+
   defp event_summary(%{event_type: "tool_result", payload: %{"name" => name}}), do: name
   defp event_summary(%{event_type: "tool_result", payload: %{"tool_call_id" => id}}), do: id
   defp event_summary(%{event_type: "tool_duplicate", payload: %{"tool_call_id" => id}}), do: id

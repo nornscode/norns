@@ -39,6 +39,7 @@ defmodule NornsWeb.JSON do
       origin_run_id: run.origin_run_id,
       superseded_by_run_id: run.superseded_by_run_id,
       origin: run.origin || %{},
+      caller: run.caller || %{},
       definition_version: run.definition_version,
       depth: run.depth,
       gard_id: run.gard_id,

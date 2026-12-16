@@ -4,6 +4,21 @@ Last updated: 2026-12-13
 
 ## Product Decisions
 
+### Runs know who they act for (decided 2026-12-16)
+
+A run's `origin` mixed what core verified with labels clients supplied, so
+nothing could trust it for access decisions. Each run now gets a `caller`
+stamped by core from verified facts only (key, connection sender, trigger,
+parent run), with kinds `person`, `agent`, `trigger`, `api`. Launched runs act
+for their parent's principal, so delegation can't launder a colleague's
+request into the owner's. Workers see it on every task. Per-caller tool rules
+on the subagent definition (`caller_rules`, `owners`) are the third bespoke
+policy check, so this is where the generic pre-dispatch hook
+(`Norns.Subagents.Policy`) got built: allowlist and caller rules run through
+it in order. Not in v1: API callers asserting a person (a trusted backend
+speaking for its signed-in user), and interjections from a different sender
+joining a run (in a shared channel `shared: false` already covers that).
+
 ### Outcomes are events on the run (built 2026-12-16)
 
 How a run turned out is recorded after the fact as an `outcome` event in the
@@ -620,7 +635,7 @@ that.
   only matters when someone other than the tenant runs core.
 
 ### Policy enforcement
-- Pre-dispatch hook point in the orchestrator (not built, architecture supports it).
+- Pre-dispatch hook point in the orchestrator: built 2026-12-16 as `Norns.Subagents.Policy` (allowlist, then caller rules).
 - Rule-based (orchestrator evaluates) and LLM-evaluated (worker evaluates) flavors.
 - `SubagentPolicy` and `ToolPolicy` are both bespoke policy checks; a third one is the signal to build the generic hook.
 

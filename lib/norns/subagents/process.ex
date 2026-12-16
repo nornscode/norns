@@ -9,7 +9,7 @@ defmodule Norns.Subagents.Process do
   require Logger
 
   alias Norns.{Subagents, Conversations, Runs}
-  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
+  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Policy, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
@@ -505,7 +505,7 @@ defmodule Norns.Subagents.Process do
 
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
-        ToolPolicy.authorize(state.subagent_def.tool_policy, block["name"], packs[block["name"]]) != :ok
+        Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, packs, block["name"])) != :ok
       end)
 
     {wait_blocks, remaining} =
@@ -594,6 +594,7 @@ defmodule Norns.Subagents.Process do
               from_pid: self(),
               subagent_id: state.subagent_id,
               run_id: state.run.id,
+              caller: state.run.caller,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
@@ -640,13 +641,17 @@ defmodule Norns.Subagents.Process do
         }))
       end
 
-      policy = state.subagent_def.tool_policy
-      {:error, reason} = ToolPolicy.authorize(policy, block["name"], tool_packs(state)[block["name"]])
+      {:error, policy, reason} = Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, tool_packs(state), block["name"]))
+
+      # `mode` is the allowlist's for an allowlist refusal, "caller" for a
+      # caller rule's, so older readers of the event still make sense of it.
+      mode = if policy == "tools", do: to_string(state.subagent_def.tool_policy.mode), else: policy
 
       append(state.run, Events.build("tool_call_denied", %{
         "requesting_agent_id" => state.subagent_id,
         "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
-        "mode" => to_string(policy.mode),
+        "mode" => mode,
+        "policy" => policy,
         "tool_name" => block["name"],
         "reason" => reason,
         "step" => state.step
@@ -655,6 +660,8 @@ defmodule Norns.Subagents.Process do
       make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
     end)
   end
+
+  defp policy_ctx(state, packs, name), do: %{caller: state.run && state.run.caller, pack: packs[name]}
 
   # Name => pack of the tools this subagent could be offered, policy aside;
   # empty when its policy names no pack, so the common case looks nothing up.
@@ -1503,6 +1510,7 @@ defmodule Norns.Subagents.Process do
         gard: state.gard_id,
         agent: subagent_agent(state)
       )
+      |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 
     tools = Enum.map(all_tools, &Tool.to_api_format/1)
 
@@ -1548,6 +1556,9 @@ defmodule Norns.Subagents.Process do
       max_tokens: state.subagent_def.max_tokens,
       subagent_id: state.subagent_id,
       run_id: state.run.id,
+      # Who the run acts for, for a worker that composes the prompt or
+      # meters by person. Tool tasks carry it too.
+      caller: state.run.caller || %{},
       step: state.step
     }
 
@@ -2096,7 +2107,8 @@ defmodule Norns.Subagents.Process do
         depth: Keyword.get(opts, :depth, 0),
         gard_id: gard_id,
         origin: Keyword.get(opts, :origin, %{}),
-        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"])
+        origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"]),
+        caller: caller_for(Keyword.get(opts, :origin, %{}))
       })
 
     append(run, Events.run_started())
@@ -2106,6 +2118,19 @@ defmodule Norns.Subagents.Process do
 
     broadcast(state, :agent_started, %{run_id: run.id})
     state
+  end
+
+  # Stamped here, from the origin core built, so no caller of send_message
+  # can claim one. A run the origin names (launch, tool call, retry, fork)
+  # lends its own caller.
+  defp caller_for(origin) do
+    parent =
+      case origin["run_id"] || origin["scheduled_by_run_id"] do
+        id when is_integer(id) -> Runs.get_run(id)
+        _ -> nil
+      end
+
+    Norns.Runs.Caller.from_origin(origin, parent)
   end
 
   # A run that fails mid-step (cancelled, a tool task timed out) would persist
