@@ -23,7 +23,8 @@ defmodule NornsWeb.ConnectionsLive do
            current_account: account,
            connecting: nil,
            connect_hosted: false,
-           form_error: nil
+           form_error: nil,
+           route_error: nil
          )}
 
       :error ->
@@ -137,6 +138,40 @@ defmodule NornsWeb.ConnectionsLive do
     end
   end
 
+  def handle_event("add_route", params, %{assigns: %{connection: connection}} = socket) do
+    {agent_id, subagent} =
+      case String.split(params["target"] || "", ":", parts: 2) do
+        [agent_id, subagent] -> {agent_id, subagent}
+        _ -> {nil, nil}
+      end
+
+    attrs = %{
+      "agent_id" => agent_id,
+      "subagent" => subagent,
+      "match" => route_match(params)
+    }
+
+    case Connections.create_route(connection, attrs) do
+      {:ok, _route} ->
+        {:noreply, socket |> assign(route_error: nil) |> load_show()}
+
+      {:error, :agent} ->
+        {:noreply, assign(socket, route_error: "That Agent may not use this connection.")}
+
+      {:error, _} ->
+        {:noreply, assign(socket, route_error: "Pick a subagent to send messages to.")}
+    end
+  end
+
+  def handle_event("remove_route", %{"id" => id}, %{assigns: %{connection: connection}} = socket) do
+    case Connections.get_route(connection, id) do
+      nil -> :ok
+      route -> Connections.delete_route(connection, route)
+    end
+
+    {:noreply, load_show(socket)}
+  end
+
   def handle_event("delete", _params, %{assigns: %{connection: connection}} = socket) do
     {:ok, _} = Connections.delete_connection(connection)
     {:noreply, push_navigate(socket, to: "/connections")}
@@ -183,8 +218,11 @@ defmodule NornsWeb.ConnectionsLive do
     slugs =
       socket.assigns.account.id |> Norns.Agents.list_all_agents() |> Map.new(&{&1.id, &1.slug})
 
+    agents = Norns.Agents.list_agents(socket.assigns.account.id)
+
     assign(socket,
       bindings: Connections.bindings(connection),
+      targets: Connections.route_targets(connection, agents),
       messages: Connections.list_messages(connection.id, 50),
       counts: Connections.recent_counts(connection.id),
       gateway: Gateways.owner_worker(connection.id),
@@ -192,7 +230,7 @@ defmodule NornsWeb.ConnectionsLive do
         Catalog.get(connection.connector) ||
           %{"title" => connection.connector, "secrets" => connection.secret_names},
       agent_names: slugs,
-      agents: Norns.Agents.list_agents(socket.assigns.account.id),
+      agents: agents,
       unheld: Gateways.unheld_reason(connection, slugs),
       host_title: Host.title(),
       setup: Host.setup(connection),
@@ -258,33 +296,78 @@ defmodule NornsWeb.ConnectionsLive do
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Routes to</h2>
     <%= if @bindings == [] do %>
-      <p class="text-xs text-gray-500 mb-6">
-        No Agent uses this connection yet. Add a channel to an Agent's definition:
+      <p class="text-xs text-gray-500 mb-3">
+        Nothing hears this connection yet. Add a route below, or a channel in an Agent's definition:
         <code class="text-gray-600 dark:text-gray-400"><%= binding_example(@connection) %></code>
       </p>
     <% else %>
-      <div class="overflow-x-auto mb-6">
-        <table class="w-full text-sm">
+      <div class="overflow-x-auto mb-3">
+        <table id="routes" class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs text-gray-500 border-b border-gray-200 dark:border-gray-800">
               <th class="py-1.5 pr-4 font-normal">Agent</th>
-              <th class="py-1.5 pr-4 font-normal">Channel</th>
               <th class="py-1.5 pr-4 font-normal">Subagent</th>
-              <th class="py-1.5 font-normal">Takes</th>
+              <th class="py-1.5 pr-4 font-normal">Takes</th>
+              <th class="py-1.5 pr-4 font-normal">Set in</th>
+              <th class="py-1.5 font-normal"></th>
             </tr>
           </thead>
           <tbody>
-            <%= for %{agent: agent, channel: channel} <- @bindings do %>
+            <%= for %{agent: agent, channel: channel, route: route} <- @bindings do %>
               <tr class="border-b border-gray-100 dark:border-gray-900">
                 <td class="py-1.5 pr-4"><.link navigate={"/agents/#{agent.slug}"} class="text-blue-700 dark:text-blue-500 hover:underline"><%= agent.name || agent.slug %></.link></td>
-                <td class="py-1.5 pr-4 text-gray-900 dark:text-white"><%= channel["name"] %></td>
                 <td class="py-1.5 pr-4 text-gray-900 dark:text-white"><%= channel["subagent"] %></td>
-                <td class="py-1.5 text-xs text-gray-600 dark:text-gray-400"><%= describe_match(channel["match"]) %></td>
+                <td class="py-1.5 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= describe_match(channel["match"]) %></td>
+                <td class="py-1.5 pr-4 text-xs text-gray-500">
+                  <%= if route, do: "this page", else: "definition (channel #{channel["name"]})" %>
+                </td>
+                <td class="py-1.5 text-right">
+                  <%= if route do %>
+                    <button phx-click="remove_route" phx-value-id={route.id} class="text-xs text-red-600 hover:text-red-700">Remove</button>
+                  <% end %>
+                </td>
               </tr>
             <% end %>
           </tbody>
         </table>
       </div>
+    <% end %>
+    <%= if @targets == [] do %>
+      <p class="text-xs text-gray-500 mb-6">No live subagent may use this connection, so there is nothing to route to.</p>
+    <% else %>
+      <form id="add-route" phx-submit="add_route" class="flex flex-wrap items-end gap-3 mb-6">
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Send messages to</label>
+          <select name="target" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+            <%= for {agent, subagents} <- @targets do %>
+              <optgroup label={agent.name || agent.slug}>
+                <%= for sub <- subagents do %><option value={"#{agent.id}:#{sub.name}"}><%= sub.name %></option><% end %>
+              </optgroup>
+            <% end %>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Which messages</label>
+          <select name="takes" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+            <option value="mentions">Mentions and DMs</option>
+            <option value="dms">DMs only</option>
+            <option value="not_dms">Everything but DMs</option>
+            <option value="all">Every message</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Only in chats (optional)</label>
+          <input type="text" name="chats" placeholder="#eng, C0123"
+            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Only from senders (optional)</label>
+          <input type="text" name="senders" placeholder="U0456"
+            class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+        </div>
+        <button type="submit" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Add route</button>
+        <%= if @route_error do %><p class="w-full text-xs text-red-600"><%= @route_error %></p><% end %>
+      </form>
     <% end %>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Recent messages</h2>
@@ -349,8 +432,9 @@ defmodule NornsWeb.ConnectionsLive do
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Connections</h1>
     </div>
     <p class="text-xs text-gray-500 mb-6 max-w-2xl">
-      A connection is one identity on a messaging service, set up once for the account. Agents route its
-      messages to a subagent by naming it in a channel of their definition, and replies go back the same way.
+      A connection is one identity on a messaging service, set up once for the account. Its routes send each
+      message to a subagent, and replies go back the same way. Add routes on a connection's page, or as
+      channels in an Agent's definition.
     </p>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Connected</h2>
@@ -466,6 +550,18 @@ defmodule NornsWeb.ConnectionsLive do
   end
 
   # -- helpers ---------------------------------------------------------------
+
+  defp route_match(params) do
+    takes =
+      case params["takes"] do
+        "mentions" -> %{"mention" => true}
+        "dms" -> %{"dm" => true}
+        "not_dms" -> %{"dm" => false}
+        _ -> %{}
+      end
+
+    Map.merge(takes, %{"chats" => params["chats"], "senders" => params["senders"]})
+  end
 
   defp binding_example(connection) do
     Jason.encode!(%{

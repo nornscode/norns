@@ -79,4 +79,48 @@ defmodule NornsWeb.ConnectionControllerTest do
            |> patch("/api/v2/connections/#{slack.id}", %{"agent" => "pls"})
            |> json_response(200)
   end
+
+  describe "routes" do
+    setup %{mimir: mimir, slack: slack} do
+      account = Norns.Repo.preload(mimir, :account).account
+      {:ok, slack} = Connections.update_connection(slack, %{"agent_id" => mimir.id})
+
+      {:ok, _} =
+        Norns.Agents.Definition.push(account.id, mimir, %{
+          "subagents" => [%{"name" => "mimir-agent", "system_prompt" => "Hi."}]
+        })
+
+      %{slack: slack}
+    end
+
+    test "a scoped key adds and removes a route for its Agent", %{scoped: conn, slack: slack} do
+      body =
+        conn
+        |> post("/api/v2/connections/#{slack.id}/routes", %{
+          "agent" => "mimir",
+          "subagent" => "mimir-agent",
+          "match" => %{"mention" => true}
+        })
+        |> json_response(201)
+
+      route_id = body["data"]["id"]
+      assert body["data"]["match"] == %{"mention" => true}
+
+      show = conn |> get("/api/v2/connections/#{slack.id}") |> json_response(200)
+      assert [%{"route_id" => ^route_id, "subagent" => "mimir-agent"}] = show["data"]["bindings"]
+
+      assert conn |> delete("/api/v2/connections/#{slack.id}/routes/#{route_id}") |> response(204)
+      assert conn |> delete("/api/v2/connections/#{slack.id}/routes/#{route_id}") |> response(404)
+    end
+
+    test "an unknown subagent or an Agent outside the key is refused", %{scoped: conn, slack: slack} do
+      assert conn
+             |> post("/api/v2/connections/#{slack.id}/routes", %{"agent" => "mimir", "subagent" => "x"})
+             |> json_response(422)
+
+      assert conn
+             |> post("/api/v2/connections/#{slack.id}/routes", %{"agent" => "other", "subagent" => "x"})
+             |> json_response(422)
+    end
+  end
 end

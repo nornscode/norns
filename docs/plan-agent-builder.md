@@ -194,10 +194,8 @@ builder dogfoods the runtime's own waiting state.
 - **Worker-side introspection toolkit** — wrong trust direction, no scoping.
 - **Built-in introspection tools for agents** — revisit only if evidence shows
   agents (not humans/builders) need runtime reads mid-run.
-- **A Norns MCP server** — for Claude Code it's redundant (`nornsctl` is the
-  MCP server in CLI form); for GUI clients the loop doesn't close (they can't
-  run workers). Revisit as a thin adapter over the REST API if
-  prompt-tuning-from-Desktop demand appears.
+- ~~A Norns MCP server~~ — built 2026-12-16 as that thin adapter over the
+  REST API (`docs/mcp.md`).
 - **Eval primitive / `diff_runs` / fixture runner** — good idea, premature.
   Let builder usage prove the loop first.
 - **Speculative meta-agent infrastructure** — the builder rides on primitives

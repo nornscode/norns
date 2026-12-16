@@ -40,6 +40,10 @@ defmodule NornsWeb.Router do
     post "/sign-out", SignOutController, :create
   end
 
+  # MCP (Streamable HTTP): POST JSON-RPC here with a bearer api key. Each
+  # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
+  forward "/mcp", NornsWeb.MCP
+
   pipeline :api_public do
     plug :accepts, ["json"]
   end
@@ -109,6 +113,8 @@ defmodule NornsWeb.Router do
 
     resources "/connections", ConnectionController, only: [:create, :index, :show, :update, :delete] do
       get "/messages", ConnectionController, :messages
+      post "/routes", ConnectionController, :create_route
+      delete "/routes/:id", ConnectionController, :delete_route
     end
 
     # Credentials: secrets tools use through the gateway without seeing
