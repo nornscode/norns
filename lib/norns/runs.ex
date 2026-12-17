@@ -153,8 +153,28 @@ defmodule Norns.Runs do
           {:error, changeset} -> Repo.rollback(changeset)
         end
       end)
+      |> tap(&report_usage(run, &1))
     end
   end
+
+  # Every logged model call goes to the operator's limits module
+  # (`Norns.Limits.record_usage/1`), once, after it is committed: the
+  # event id names the call, so a hosted operator can bill it exactly once.
+  defp report_usage(run, {:ok, %RunEvent{event_type: type, payload: %{"usage" => usage} = payload} = event})
+       when type in ["llm_response", "context_compacted"] and is_map(usage) do
+    Norns.Limits.record_usage(%{
+      account_id: run.account_id,
+      agent_id: run.agent_id,
+      run_id: run.id,
+      event_id: event.id,
+      step: payload["step"],
+      model: payload["model"],
+      usage: usage,
+      shared_worker: payload["shared_worker"] == true
+    })
+  end
+
+  defp report_usage(_run, _result), do: :ok
 
   @doc """
   A fixed-size summary of what a run did. See `Norns.Runs.TraceSummary`.

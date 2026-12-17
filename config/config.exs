@@ -10,7 +10,11 @@ config :norns, Oban,
   repo: Norns.Repo,
   plugins: [
     {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
-    {Oban.Plugins.Cron, crontab: [{"* * * * *", Norns.Workers.TriggerScheduler}]}
+    {Oban.Plugins.Cron,
+     crontab: [
+       {"* * * * *", Norns.Workers.TriggerScheduler},
+       {"17 * * * *", Norns.Workers.RetentionJob}
+     ]}
   ],
   queues: [default: 10]
 

@@ -188,6 +188,9 @@ defmodule NornsWeb.AgentController do
 
       {:error, :not_found} ->
         conn |> put_status(404) |> json(%{error: "not found"})
+
+      {:error, %Ecto.Changeset{} = cs} ->
+        conn |> put_status(422) |> json(%{error: format_errors(cs)})
     end
   end
 
@@ -226,6 +229,9 @@ defmodule NornsWeb.AgentController do
         {:error, errors} ->
           conn |> put_status(422) |> json(%{error: errors})
       end
+    else
+      {:error, %Ecto.Changeset{} = cs} -> conn |> put_status(422) |> json(%{error: format_errors(cs)})
+      other -> other
     end
   end
 

@@ -39,6 +39,8 @@ lib/norns/
   triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
   schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
   goals.ex, goals/  — Goals a subagent works toward over many runs: milestones, status note, metric, log (docs/goals.md)
+  limits.ex         — Hooks a hosted operator plugs in: check before each LLM call, usage after it, Agent limit, retention days
+  retention.ex      — Prunes finished runs past the account's retention period (hourly RetentionJob; off unless set)
   workers/          — WorkerRegistry, TaskQueue, ResumeSubagents, TriggerScheduler, ServerlessWorker(s) + Wake (wake-on-demand workers)
   tools/            — Tool struct (no handler), Builtins, Catalog, Idempotency
 

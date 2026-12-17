@@ -102,11 +102,14 @@ defmodule NornsWeb.AgentLive do
 
     <%= if @paused do %>
       <div id="paused-banner" class="bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-300 dark:border-yellow-800 text-yellow-800 dark:text-yellow-300 px-3 py-2 rounded mb-4 text-xs leading-5">
-        <%= if @agent.paused_reason == "budget_exceeded" do %>
+        <%= cond do %>
+        <% @agent.paused_reason == "budget_exceeded" -> %>
           Paused <.local_time id="paused-at" at={@agent.paused_at} /> because it reached a spend cap.
           <%= if @agent.paused_until do %>It resumes on its own <.local_time id="paused-until" at={@agent.paused_until} />.<% end %>
-        <% else %>
+        <% @agent.paused_reason in [nil, "manual"] -> %>
           Paused <.local_time id="paused-at" at={@agent.paused_at} />.
+        <% true -> %>
+          Paused <.local_time id="paused-at" at={@agent.paused_at} />: <%= String.replace(@agent.paused_reason, "_", " ") %>.
         <% end %>
         Triggers don't fire and new runs are refused.
         <%= if @held > 0 do %><%= @held %> hook <%= if @held == 1, do: "message is", else: "messages are" %> waiting.<% end %>
@@ -275,6 +278,9 @@ defmodule NornsWeb.AgentLive do
       {:ok, %{agent: agent, skipped: skipped}} ->
         notice = if skipped == [], do: nil, else: "These names are taken by live subagents, so they stay archived: #{Enum.join(skipped, ", ")}"
         {:noreply, socket |> assign(agent: agent, notice: notice) |> load()}
+
+      {:error, %Ecto.Changeset{errors: [{_field, {message, _}} | _]}} ->
+        {:noreply, assign(socket, notice: message)}
 
       {:error, _} ->
         {:noreply, socket}

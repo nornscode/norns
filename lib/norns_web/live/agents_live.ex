@@ -62,6 +62,9 @@ defmodule NornsWeb.AgentsLive do
 
       {:error, :not_found} ->
         {:noreply, load(socket)}
+
+      {:error, changeset} ->
+        {:noreply, assign(socket, agent_error: errors(changeset))}
     end
   end
 
@@ -221,7 +224,11 @@ defmodule NornsWeb.AgentsLive do
   defp errors(changeset) do
     changeset
     |> Ecto.Changeset.traverse_errors(fn {msg, _} -> msg end)
-    |> Enum.map_join("; ", fn {k, v} -> "#{k}: #{Enum.join(List.wrap(v), ", ")}" end)
+    |> Enum.map_join("; ", fn
+      # A limit on the account, not a field: its message stands alone.
+      {:agents, v} -> Enum.join(List.wrap(v), ", ")
+      {k, v} -> "#{k}: #{Enum.join(List.wrap(v), ", ")}"
+    end)
   end
 
   defp load_account(%{"account_id" => account_id}) do
