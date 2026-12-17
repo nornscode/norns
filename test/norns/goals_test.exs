@@ -193,7 +193,7 @@ defmodule Norns.GoalsTest do
 
     setup %{account: a} do
       {:ok, worker} = Norns.TestWorker.start_link(account: a.id, name: nil, tools: [], observer: self())
-      on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
+      on_exit(fn -> try do GenServer.stop(worker) catch :exit, _ -> :ok end end)
       :ok
     end
 
@@ -489,7 +489,7 @@ defmodule Norns.GoalsChecksTest do
 
   test "the checker is offered milestone_verdict, the worker is not", %{account: a, worker: w, checker: c} do
     {:ok, tw} = Norns.TestWorker.start_link(account: a.id, name: nil, tools: [], observer: self())
-    on_exit(fn -> if Process.alive?(tw), do: GenServer.stop(tw) end)
+    on_exit(fn -> try do GenServer.stop(tw) catch :exit, _ -> :ok end end)
     names = fn task -> Enum.map(task.tools, &(&1[:name] || &1["name"])) end
 
     for {sub, expect, refuse} <- [{c, "milestone_verdict", "goal_update"}, {w, "goal_update", "milestone_verdict"}] do

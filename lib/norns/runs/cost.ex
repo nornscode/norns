@@ -13,7 +13,13 @@ defmodule Norns.Runs.Cost do
   for prompts up to 100K tokens (5x above that).
 
   Prices are USD per million tokens, Anthropic first-party API rates as of
-  2026-11-18. Bedrock and Vertex bill their own rates. Operators can add or
+  2026-11-18. Bedrock and Vertex bill their own rates.
+
+  xAI Grok rates are from https://docs.grok.com/developers/pricing (updated
+  2026-12-08), global endpoint, prompts under 200K tokens. xAI bills
+  prompts of 200K and up at 2x for every token, and the US regional endpoint
+  at 1.1x; neither is modelled. xAI does not charge for cache writes, so
+  they are priced as plain input. Operators can add or
   override models:
 
       config :norns, Norns.Runs.Cost,
@@ -38,7 +44,11 @@ defmodule Norns.Runs.Cost do
     "claude-sonnet-5" => %{input: "2", output: "10", cache_read: "0.20"},
     "claude-sonnet-4-6" => %{input: "3", output: "15", cache_read: "0.30"},
     "claude-haiku-5-5" => %{input: "0.10", output: "0.50", cache_read: "0.01"},
-    "claude-haiku-4-5" => %{input: "1", output: "5", cache_read: "0.10"}
+    "claude-haiku-4-5" => %{input: "1", output: "5", cache_read: "0.10"},
+    "grok-4.7" => %{input: "2", output: "6", cache_read: "0.50", cache_write: "2"},
+    "grok-4.6" => %{input: "2", output: "6", cache_read: "0.50", cache_write: "2"},
+    "grok-4.5" => %{input: "2", output: "6", cache_read: "0.30", cache_write: "2"},
+    "grok-4.3" => %{input: "1.25", output: "2.50", cache_read: "0.20", cache_write: "1.25"}
   }
 
   @million Decimal.new(1_000_000)
@@ -70,7 +80,7 @@ defmodule Norns.Runs.Cost do
   The price of a model, or nil. Matches provider spellings of a known id:
   `anthropic/claude-sonnet-5`, `anthropic:claude-sonnet-5`,
   `claude-sonnet-5-20260801`, `us.anthropic.claude-sonnet-5-v1:0`,
-  `claude-sonnet-5@20260801`. The longest matching id wins, so
+  `claude-sonnet-5@20260801`, `xai/grok-4.7`, `grok-4.7-latest`. The longest matching id wins, so
   `claude-sonnet-5-5` is never priced as `claude-sonnet-5`, and an id the
   table does not know is not priced as an older one.
   """
@@ -89,9 +99,9 @@ defmodule Norns.Runs.Cost do
   def price(_model), do: nil
 
   defp matches?(model, id) do
-    # A provider prefix before the id; an optional date, then the end, a
-    # version (`@`, `:`, `-v1`) after it.
-    Regex.match?(~r/(?:^|[\/:.])#{Regex.escape(id)}(?:-\d{8})?(?:$|@|:|-v\d)/, model)
+    # A provider prefix before the id; an optional date or `-latest` alias,
+    # then the end, a version (`@`, `:`, `-v1`) after it.
+    Regex.match?(~r/(?:^|[\/:.])#{Regex.escape(id)}(?:-\d{8}|-latest)?(?:$|@|:|-v\d)/, model)
   end
 
   defp prices do

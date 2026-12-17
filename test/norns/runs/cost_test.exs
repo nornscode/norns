@@ -45,6 +45,28 @@ defmodule Norns.Runs.CostTest do
       assert Decimal.equal?(Cost.price("anthropic/claude-fable-5-2").input, Decimal.new(8))
     end
 
+    test "Grok models are priced at xAI's rates under any spelling LiteLLM uses" do
+      for {model, input, output, cache_read} <- [
+            {"grok-4.7", "2", "6", "0.50"},
+            {"xai/grok-4.7", "2", "6", "0.50"},
+            {"grok-4.7-latest", "2", "6", "0.50"},
+            {"grok-4.6", "2", "6", "0.50"},
+            {"grok-4.5", "2", "6", "0.30"},
+            {"grok-4.3", "1.25", "2.50", "0.20"}
+          ] do
+        price = Cost.price(model)
+        assert Decimal.equal?(price.input, Decimal.new(input)), model
+        assert Decimal.equal?(price.output, Decimal.new(output)), model
+        assert Decimal.equal?(price.cache_read, Decimal.new(cache_read)), model
+        # xAI does not bill cache writes.
+        assert Decimal.equal?(price.cache_write, Decimal.new(input)), model
+      end
+
+      # A Grok id the table does not know is not priced as a neighbour.
+      assert Cost.price("grok-4") == nil
+      assert Cost.price("grok-4.71") == nil
+    end
+
     test "unknown and missing models have no price" do
       assert Cost.price("gpt-5") == nil
       assert Cost.price(nil) == nil

@@ -37,7 +37,7 @@ defmodule Norns.Subagents.ProcessCredentialsTest do
     {:ok, worker} =
       Norns.TestWorker.start_link(account: account.id, name: nil, tools: [tool], observer: self())
 
-    on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
+    on_exit(fn -> try do GenServer.stop(worker) catch :exit, _ -> :ok end end)
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
     %{account: account, subagent: subagent}
   end
