@@ -664,9 +664,7 @@ defmodule NornsWeb.ConnectionsLive do
 
   # Google's scopes are URLs; show their last part ("gmail.readonly").
   defp scope_list(scopes) do
-    scopes
-    |> Enum.map(&(&1 |> String.trim_trailing("/") |> String.split("/") |> List.last()))
-    |> Enum.join(", ")
+    Enum.map_join(scopes, ", ", &(&1 |> String.trim_trailing("/") |> String.split("/") |> List.last()))
   end
 
   defp binding_example(connection) do
