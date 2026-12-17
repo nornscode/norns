@@ -119,7 +119,7 @@ defmodule Norns.Subagents.SubagentDef do
       on_failure: parse_failure_policy(config),
       subagents: Norns.Subagents.SubagentPolicy.from_config(config),
       subagent_conversation: Norns.Subagents.SubagentConversation.from_config(config),
-      tool_policy: Norns.Subagents.ToolPolicy.from_config(config),
+      tool_policy: Norns.Subagents.ToolPolicy.for_subagent(subagent),
       caller_policy: Norns.Subagents.CallerPolicy.from_config(config),
       input_policy: parse_input_policy(config),
       debounce_ms: parse_debounce_ms(config)

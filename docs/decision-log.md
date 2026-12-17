@@ -20,6 +20,15 @@ flushes queued work to it. `create_agent` over MCP defaults to shared,
 since an Agent built there has nothing else to run on. Shared workers
 hold no connections (a gateway claims its connections once, at join).
 
+A shared Agent's subagents get only the worker tools their definition
+names, by name or pack (decided 2026-12-17). The tool policy's open
+default offered every tool the serving workers had, and a shared worker
+serves every opted-in Agent: demo-bot's Q&A subagent was offered the
+Google pack, which acts on the caller's own sign-in. On a shared Agent
+the policy is always an allowlist, and `"mode": "open"` is ignored.
+Agents on their own workers keep the open default: those tools are the
+Agent's own.
+
 ### Tools loaded on demand (proposed 2026-12-16)
 
 Every allowed tool's definition went to the model on every step. pls's

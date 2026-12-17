@@ -139,7 +139,8 @@ defmodule Norns.Tools.Catalog do
       end
 
     health = account_id |> Norns.Tools.Health.summary(agents: scope) |> Map.new(&{&1.name, &1})
-    subagents = for s <- Norns.Subagents.list_subagents(account_id, scope), do: {s, ToolPolicy.from_config(s.model_config)}
+    shared = shared_agents(account_id)
+    subagents = for s <- Norns.Subagents.list_subagents(account_id, scope), do: {s, policy_of(s, shared)}
 
     (seen ++ declared)
     |> Enum.uniq_by(&{&1.worker_id, &1.name})
@@ -167,7 +168,8 @@ defmodule Norns.Tools.Catalog do
   @spec allowed(integer(), integer()) :: %{packs: [map()], open: [String.t()]}
   def allowed(account_id, agent_id) do
     entries = entries(account_id, agent_id: agent_id)
-    policies = for s <- Norns.Subagents.list_subagents(account_id, [agent_id]), do: {s.name, ToolPolicy.from_config(s.model_config)}
+    shared = shared_agents(account_id)
+    policies = for s <- Norns.Subagents.list_subagents(account_id, [agent_id]), do: {s.name, policy_of(s, shared)}
     served = MapSet.new(entries, & &1.name)
     served_packs = entries |> Enum.map(& &1.pack) |> Enum.reject(&is_nil/1) |> MapSet.new()
 
@@ -205,6 +207,11 @@ defmodule Norns.Tools.Catalog do
   end
 
   @status_rank %{live: 0, asleep: 1, gone: 2}
+
+  defp shared_agents(account_id), do: account_id |> Norns.Agents.shared_ids() |> MapSet.new()
+
+  defp policy_of(subagent, shared),
+    do: ToolPolicy.from_config(subagent.model_config, shared_workers: MapSet.member?(shared, subagent.agent_id))
 
   defp entry(name, servings, health, subagents) do
     servings = Enum.sort_by(servings, &{@status_rank[&1.status], &1.worker_id})
