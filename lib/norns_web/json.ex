@@ -127,6 +127,7 @@ defmodule NornsWeb.JSON do
       paused_until: agent.paused_until,
       spend_caps: %{hourly_usd: usd(agent.hourly_cap_usd), daily_usd: usd(agent.daily_cap_usd)},
       workers: agent.workers,
+      definition_owner: agent.definition_owner,
       inserted_at: agent.inserted_at
     }
   end

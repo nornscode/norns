@@ -96,12 +96,30 @@ defmodule Norns.Workers.WorkerRegistry do
 
   With `agent:`, only the tools of workers that serve that agent. Without
   it, every agent's (the account-wide view a tools page wants).
+
+  An agent is never offered two definitions of one name: when workers
+  serving it advertise different ones (`conflicting_tools/2`), that name is
+  left out until they agree, since a call could land on either.
   """
   def available_tools(account_id, opts \\ []) do
     GenServer.call(
       __MODULE__,
       {:available_tools, account_id, Keyword.get(opts, :gard), Keyword.get(opts, :agent)}
     )
+  end
+
+  @doc """
+  The tool names that workers serving `agent:` advertise with different
+  definitions (description, schema, pack or side effect), among the
+  workers dispatch would reach for `gard:`. Such a tool is not offered, and
+  a call to it is refused. Empty without an agent: different Agents' workers
+  never meet in dispatch, so their differing `now` tools are no conflict.
+  """
+  def conflicting_tools(account_id, opts \\ []) do
+    case Keyword.get(opts, :agent) do
+      nil -> []
+      agent -> GenServer.call(__MODULE__, {:conflicting_tools, account_id, Keyword.get(opts, :gard), agent})
+    end
   end
 
   @doc """
@@ -300,6 +318,8 @@ defmodule Norns.Workers.WorkerRegistry do
     # then the no-gard workers' tools, each tagged nil because that is the
     # worker dispatch will reach them on. For a no-gard caller the two
     # halves are the same half.
+    conflicts = if agent, do: MapSet.new(conflicts(state, account_id, gard, agent)), else: MapSet.new()
+
     tools =
       [gard, nil]
       |> Enum.uniq()
@@ -320,8 +340,13 @@ defmodule Norns.Workers.WorkerRegistry do
         end)
       end)
       |> Enum.uniq_by(& &1.name)
+      |> Enum.reject(&MapSet.member?(conflicts, &1.name))
 
     {:reply, tools, state}
+  end
+
+  def handle_call({:conflicting_tools, account_id, gard, agent}, _from, state) do
+    {:reply, conflicts(state, account_id, gard, agent), state}
   end
 
   def handle_call({:connected_workers, account_id}, _from, state) do
@@ -433,6 +458,10 @@ defmodule Norns.Workers.WorkerRegistry do
       # Stand-ins for the credentials the subagent's tools may use
       # (Norns.Credentials): useless outside the gateway.
       credentials: Keyword.get(opts, :credentials) || %{},
+      # The subagent's settings for this tool's pack
+      # (`Norns.Subagents.ToolPolicy`), so a shared worker scopes itself
+      # per subagent. Set by the definition, never by the model.
+      settings: Keyword.get(opts, :settings) || %{},
       attempts: 1
     }
 
@@ -736,6 +765,55 @@ defmodule Norns.Workers.WorkerRegistry do
   # call to one wakes it — and serverless workers have no gard, so they
   # count on the no-gard side only. Dedup so a worker that is awake right
   # now does not list its tools twice.
+  # Names with more than one definition among the workers serving `agent`,
+  # in the tier that wins each name: the gard's own workers for a name they
+  # serve, else the no-gard workers. A gard overriding a no-gard tool is by
+  # design, not a conflict.
+  defp conflicts(state, account_id, gard, agent) do
+    [gard, nil]
+    |> Enum.uniq()
+    |> Enum.reduce({MapSet.new(), []}, fn g, {taken, found} ->
+      by_name =
+        state
+        |> tool_defs_by_worker(account_id, g, agent)
+        |> Enum.reject(&MapSet.member?(taken, tool_name(&1)))
+        |> Enum.group_by(&tool_name/1, &Norns.Tools.WorkerTools.definition_hash(stringify(&1)))
+
+      found = found ++ for({name, hashes} <- by_name, length(Enum.uniq(hashes)) > 1, do: name)
+      {MapSet.union(taken, MapSet.new(Map.keys(by_name))), found}
+    end)
+    |> elem(1)
+    |> Enum.sort()
+  end
+
+  defp stringify(%{} = tool), do: Map.new(tool, fn {k, v} -> {to_string(k), v} end)
+
+  # Every serving worker's tools: a serverless worker that is connected
+  # counts once, as it joined, not also as it was declared. A draining
+  # worker is on its way out (a deploy replacing it), so its older
+  # definitions don't count against its replacement's.
+  defp tool_defs_by_worker(state, account_id, gard, agent) do
+    connected =
+      state.workers
+      |> Enum.filter(fn {{tid, _}, w} ->
+        tid == account_id and w.gard == gard and not w.draining and serves_agent?(w, agent)
+      end)
+
+    connected_keys = MapSet.new(connected, &elem(&1, 0))
+
+    declared =
+      if gard == nil do
+        Enum.filter(state.serverless, fn {{tid, _} = key, %{worker: w}} ->
+          tid == account_id and not MapSet.member?(connected_keys, key) and
+            serves_agent?(ServerlessWorker.agents(w), agent)
+        end)
+      else
+        []
+      end
+
+    Enum.flat_map(connected, fn {_, w} -> w.tools end) ++ Enum.flat_map(declared, fn {_, %{worker: w}} -> w.tools end)
+  end
+
   defp tool_defs_serving(state, account_id, gard, agent) do
     connected =
       state.workers
@@ -845,7 +923,10 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp task_payload(task) do
-    Map.take(task, [:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key, :credentials])
+    task
+    |> Map.take([:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key, :credentials])
+    |> Map.put(:agent_id, Map.get(task, :agent))
+    |> Map.put(:settings, Map.get(task, :settings) || %{})
   end
 
   defp llm_task_payload(task) do

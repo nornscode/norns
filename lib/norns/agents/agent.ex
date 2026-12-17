@@ -39,6 +39,12 @@ defmodule Norns.Agents.Agent do
     # platform runs without a worker of its own.
     field :workers, :string, default: "own"
 
+    # Where its definition is edited (`Norns.Agents.Definition.push/4`).
+    # "code": an app pushes it, usually at boot. "norns": it is edited in
+    # Norns (MCP, dashboard), and a push from code is skipped so an app
+    # restart can't undo the edit.
+    field :definition_owner, :string, default: "code"
+
     belongs_to :account, Norns.Accounts.Account
 
     timestamps(type: :utc_datetime_usec)
@@ -46,10 +52,11 @@ defmodule Norns.Agents.Agent do
 
   def changeset(agent, attrs) do
     agent
-    |> cast(attrs, [:account_id, :name, :slug, :workers])
+    |> cast(attrs, [:account_id, :name, :slug, :workers, :definition_owner])
     |> put_slug()
-    |> validate_required([:account_id, :name, :slug, :workers])
+    |> validate_required([:account_id, :name, :slug, :workers, :definition_owner])
     |> validate_inclusion(:workers, worker_modes(), message: "must be \"own\" or \"shared\"")
+    |> validate_inclusion(:definition_owner, definition_owners(), message: "must be \"code\" or \"norns\"")
     |> validate_length(:name, min: 1, max: 100)
     |> validate_format(:slug, ~r/^[a-z0-9][a-z0-9-]{0,62}$/,
       message: "lowercase letters, digits and dashes, 63 at most"
@@ -60,6 +67,9 @@ defmodule Norns.Agents.Agent do
 
   @doc "The values `workers` takes."
   def worker_modes, do: ["own", "shared"]
+
+  @doc "The values `definition_owner` takes."
+  def definition_owners, do: ["code", "norns"]
 
   @doc "Set or clear the spend caps. A blank or nil cap removes it."
   def caps_changeset(agent, attrs) do

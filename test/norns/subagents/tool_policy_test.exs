@@ -184,4 +184,24 @@ defmodule Norns.Subagents.ToolPolicyTest do
       assert %ToolPolicy{load: :all} = ToolPolicy.from_config(%{"tools" => %{"load" => "lazy"}})
     end
   end
+
+  describe "settings" do
+    test "are kept per pack, and only object values count" do
+      policy =
+        ToolPolicy.from_config(%{
+          "tools" => %{"settings" => %{"github" => %{"repos" => ["nornscode/*"]}, "linear" => "teams", "web" => []}}
+        })
+
+      assert policy.settings == %{"github" => %{"repos" => ["nornscode/*"]}}
+      assert ToolPolicy.settings_for(policy, "github") == %{"repos" => ["nornscode/*"]}
+      assert ToolPolicy.settings_for(policy, "linear") == %{}
+      assert ToolPolicy.settings_for(policy, nil) == %{}
+      assert ToolPolicy.from_config(%{}).settings == %{}
+    end
+
+    test "allow no tools by themselves" do
+      policy = ToolPolicy.from_config(%{"tools" => %{"mode" => "allowlist", "settings" => %{"github" => %{}}}})
+      assert {:error, "not_allowlisted"} = ToolPolicy.authorize(policy, "github_prs", "github")
+    end
+  end
 end

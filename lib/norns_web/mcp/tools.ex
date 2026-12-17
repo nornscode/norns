@@ -124,7 +124,8 @@ defmodule NornsWeb.MCP.Tools do
         description:
           "Replace the Agent's definition with `subagents` (and `channels`), as a new numbered version. " <>
             "Subagents left out are archived. Read get_agent_definition first and send it back changed. " <>
-            "An app that pushes its definition when it boots will overwrite this on its next deploy.",
+            "If the Agent's definition_owner is code, the app that pushes it at boot will overwrite this on its next deploy; " <>
+            "set definition_owner to norns with update_agent to keep edits made here.",
         inputSchema:
           schema(
             %{
@@ -136,7 +137,8 @@ defmodule NornsWeb.MCP.Tools do
           ),
         annotations: write(destructive: true, idempotent: true),
         method: :put,
-        route: {AgentController, :put_definition, ["agent"]}
+        route: {AgentController, :put_definition, ["agent"]},
+        force: %{"source" => "norns"}
       },
 
       # Subagents
@@ -440,21 +442,24 @@ defmodule NornsWeb.MCP.Tools do
         route: {AgentController, :create, []},
         # Built here, it has no worker of its own: the account's shared
         # workers serve it unless the caller says otherwise.
-        defaults: %{"workers" => "shared"},
+        defaults: %{"workers" => "shared", "definition_owner" => "norns"},
         admin: true
       },
       %{
         name: "update_agent",
         title: "Update Agent",
         description:
-          "Rename an Agent, or set who serves its runs (workers: own or shared). Needs a key over every Agent.",
+          "Rename an Agent, set who serves its runs (workers: own or shared), or where its definition is edited " <>
+            "(definition_owner: code, pushed by an app at boot, or norns, edited here; an app's push to a norns one is skipped). " <>
+            "Needs a key over every Agent.",
         inputSchema:
           schema(
             %{
               agent: @agent,
               name: %{type: "string", description: "New display name."},
               slug: %{type: "string", description: "New URL name."},
-              workers: @workers
+              workers: @workers,
+              definition_owner: %{type: "string", enum: ["code", "norns"], description: "Where the definition is edited."}
             },
             ["agent"]
           ),

@@ -25,7 +25,7 @@ defmodule NornsWeb.AgentController do
   def create(conn, params) do
     account = conn.assigns.current_account
 
-    case Agents.create_agent(account.id, Map.take(params, ["name", "slug", "workers"])) do
+    case Agents.create_agent(account.id, Map.take(params, ["name", "slug", "workers", "definition_owner"])) do
       {:ok, agent} ->
         conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
 
@@ -120,14 +120,15 @@ defmodule NornsWeb.AgentController do
     end
   end
 
-  # Rename (name and/or slug), who serves it (`workers: "own" | "shared"`)
+  # Rename (name and/or slug), who serves it (`workers: "own" | "shared"`),
+  # where its definition is edited (`definition_owner: "code" | "norns"`)
   # and spend caps (`spend_caps: {hourly_usd, daily_usd}`, null to remove
   # one).
   def update(conn, %{"agent" => ref} = params) do
     account_id = conn.assigns.current_account.id
 
     with {:ok, agent} <- update_caps(account_id, ref, params) do
-      case Map.take(params, ["name", "slug", "workers"]) do
+      case Map.take(params, ["name", "slug", "workers", "definition_owner"]) do
         empty when empty == %{} -> json(conn, %{data: NornsWeb.JSON.agent(agent)})
         attrs -> rename(conn, account_id, ref, attrs)
       end
@@ -195,7 +196,18 @@ defmodule NornsWeb.AgentController do
 
     with {:ok, agent} <- agent_for_push(conn, ref, params),
          {:ok, agent} <- Agents.unarchive_agent(agent) do
-      case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels", "doors"])) do
+      case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels", "doors"]), source: push_source(params)) do
+        {:ok, %{skipped: reason} = result} ->
+          json(conn, %{
+            data: %{
+              agent: NornsWeb.JSON.agent(agent),
+              version: result.version,
+              changed: false,
+              skipped: reason,
+              summary: "skipped: " <> reason
+            }
+          })
+
         {:ok, result} ->
           roles = result.subagents |> Graph.for_subagents() |> Graph.roles()
 
@@ -250,12 +262,18 @@ defmodule NornsWeb.AgentController do
 
   # A push names its agent by slug. A key over every agent may push to one
   # that doesn't exist yet: that creates it, so a new app is one call.
+  # Who is pushing: "code" (an app, the default) or "norns" (MCP sets it).
+  defp push_source(%{"source" => "norns"}), do: "norns"
+  defp push_source(_params), do: "code"
+
   defp agent_for_push(conn, ref, params) do
     account_id = conn.assigns.current_account.id
 
     case {Agents.resolve(account_id, ref), NornsWeb.AgentScope.agents(conn)} do
       {nil, :all} ->
-        case Agents.create_agent(account_id, %{"slug" => ref, "name" => Map.get(params, "name") || ref}) do
+        attrs = %{"slug" => ref, "name" => Map.get(params, "name") || ref, "definition_owner" => push_source(params)}
+
+        case Agents.create_agent(account_id, attrs) do
           {:ok, agent} -> {:ok, agent}
           {:error, cs} -> conn |> put_status(422) |> json(%{error: format_errors(cs)})
         end

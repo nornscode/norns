@@ -53,8 +53,27 @@ defmodule Norns.Agents.Definition do
   version number, whether it changed, the diff, the live subagents and any kept
   because a run was under way; or `{:error, errors}`, a map of field to
   messages, with nothing written.
+
+  `source:` is who pushes: `"code"` (an app, the default) or `"norns"`
+  (MCP). A push from code to an Agent whose `definition_owner` is
+  `"norns"` writes nothing and returns `{:ok, %{skipped: reason, version:
+  latest}}`, so an app restart can't undo an edit made in Norns. It is not
+  an error, so an app's worker still starts and serves its tools.
   """
-  def push(account_id, %Agent{} = agent, params) when is_map(params) do
+  def push(account_id, agent, params, opts \\ [])
+
+  def push(account_id, %Agent{definition_owner: "norns"} = agent, params, opts) when is_map(params) do
+    if Keyword.get(opts, :source, "code") == "code" do
+      latest = latest(agent.id)
+      {:ok, %{skipped: "definition is edited in Norns", version: latest && latest.number}}
+    else
+      do_push(account_id, agent, params)
+    end
+  end
+
+  def push(account_id, %Agent{} = agent, params, _opts) when is_map(params), do: do_push(account_id, agent, params)
+
+  defp do_push(account_id, agent, params) do
     with {:ok, definition} <- normalize(params),
          :ok <- check_connections(account_id, agent, definition) do
       Repo.transaction(fn ->
