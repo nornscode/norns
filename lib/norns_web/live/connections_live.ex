@@ -105,15 +105,6 @@ defmodule NornsWeb.ConnectionsLive do
     end
   end
 
-  def handle_event("revoke_grant", %{"id" => id}, socket) do
-    case Norns.OAuth.get_grant(socket.assigns.account.id, id) do
-      nil -> {:noreply, socket}
-      grant ->
-        {:ok, _} = Norns.OAuth.revoke_grant(grant)
-        {:noreply, socket |> put_flash(:info, "Sign-in revoked") |> load_index()}
-    end
-  end
-
   def handle_event("toggle", _params, %{assigns: %{connection: connection}} = socket) do
     {:ok, connection} =
       Connections.update_connection(connection, %{"enabled" => not connection.enabled})
@@ -219,15 +210,9 @@ defmodule NornsWeb.ConnectionsLive do
       connections: connections,
       directory: Catalog.directory(Gateways.declared(account.id)),
       host_title: Host.title(),
-      agents: Norns.Agents.list_agents(account.id),
-      oauth_providers: Norns.OAuth.list_providers(account.id),
-      oauth_grants: Norns.OAuth.list_grants(account.id),
-      oauth_redirect: Norns.OAuth.redirect_uri()
+      agents: Norns.Agents.list_agents(account.id)
     )
   end
-
-  defp agent_label(_agents, nil), do: "every Agent"
-  defp agent_label(agents, id), do: Enum.find_value(agents, "Agent #{id}", &(&1.id == id && &1.name))
 
   defp load_show(socket) do
     connection = socket.assigns.connection
@@ -491,86 +476,6 @@ defmodule NornsWeb.ConnectionsLive do
       </div>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Personal sign-ins</h2>
-    <p class="text-xs text-gray-500 mb-1">Each person signs in with their own account.</p>
-    <p class="text-xs text-gray-500 mb-3">Agents use only that person's sign-in.</p>
-    <details class="mb-3 text-xs text-gray-500">
-      <summary class="cursor-pointer hover:text-gray-700 dark:hover:text-gray-300 w-fit">Set up an app</summary>
-      <div class="mt-2 space-y-1 pl-3 border-l border-gray-200 dark:border-gray-800">
-        <p>Redirect URI: <span class="font-mono text-gray-700 dark:text-gray-300 select-all"><%= @oauth_redirect %></span></p>
-        <p>Add it with <span class="font-mono">POST /api/v2/oauth/providers</span>.</p>
-      </div>
-    </details>
-    <%= if @oauth_providers == [] do %>
-      <p class="text-xs text-gray-500 mb-8">No apps yet.</p>
-    <% else %>
-      <div class="overflow-x-auto mb-3">
-        <table id="oauth-providers" class="w-full text-sm">
-          <thead>
-            <tr class="text-left text-xs text-gray-500 border-b border-gray-200 dark:border-gray-800">
-              <th class="py-1.5 pr-4 font-normal">App</th>
-              <th class="py-1.5 pr-4 font-normal">Agent</th>
-              <th class="py-1.5 pr-4 font-normal">Access</th>
-              <th class="py-1.5 font-normal text-right">People</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%= for p <- @oauth_providers do %>
-              <tr class="border-b border-gray-100 dark:border-gray-900">
-                <td class="py-2 pr-4 text-gray-900 dark:text-white">
-                  <span class="inline-flex items-center gap-2"><.logo name={p.preset || p.name} /><%= p.name %></span>
-                </td>
-                <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= agent_label(@agents, p.agent_id) %></td>
-                <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400 break-all" title={Enum.join(p.scopes, " ")}><%= scope_list(p.scopes) %></td>
-                <td class="py-2 text-xs text-gray-600 dark:text-gray-400 text-right"><%= Enum.count(@oauth_grants, &(&1.provider_id == p.id)) %></td>
-              </tr>
-            <% end %>
-          </tbody>
-        </table>
-      </div>
-      <%= if @oauth_grants == [] do %>
-        <p class="text-xs text-gray-500 mb-8">Nobody has signed in yet.</p>
-      <% else %>
-        <div class="overflow-x-auto mb-8">
-          <table id="oauth-grants" class="w-full text-sm">
-            <thead>
-              <tr class="text-left text-xs text-gray-500 border-b border-gray-200 dark:border-gray-800">
-                <th class="py-1.5 pr-4 font-normal">Person</th>
-                <th class="py-1.5 pr-4 font-normal">Signed in as</th>
-                <th class="py-1.5 pr-4 font-normal">Agent</th>
-                <th class="py-1.5 pr-4 font-normal">Status</th>
-                <th class="py-1.5 pr-4 font-normal">Last used</th>
-                <th class="py-1.5 font-normal"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <%= for g <- @oauth_grants do %>
-                <tr class="border-b border-gray-100 dark:border-gray-900">
-                  <td class="py-2 pr-4">
-                    <div class="text-gray-900 dark:text-white"><%= g.person_name || g.person_id %></div>
-                    <div :if={g.person_name} class="text-xs font-mono text-gray-500"><%= g.person_id %></div>
-                  </td>
-                  <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400">
-                    <span class="inline-flex items-center gap-2"><.logo name={g.provider.preset || g.provider.name} class="w-3.5 h-3.5" /><%= if g.identity do %><span class="text-gray-900 dark:text-white"><%= g.identity %></span><% else %><%= g.provider.name %><% end %></span>
-                  </td>
-                  <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= g.agent.name %></td>
-                  <td class={["py-2 pr-4 text-xs whitespace-nowrap", if(g.status == "active", do: "text-green-600", else: "text-yellow-700 dark:text-yellow-500")]} title={g.status_detail}>
-                    ● <%= if g.status == "active", do: "connected", else: "sign in again" %>
-                  </td>
-                  <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">
-                    <%= if g.last_used_at do %><.local_time id={"grant-used-#{g.id}"} at={g.last_used_at} /><% else %>never<% end %>
-                  </td>
-                  <td class="py-2 text-right">
-                    <button phx-click="revoke_grant" phx-value-id={g.id} data-confirm={"Forget #{g.person_name || g.person_id}'s #{g.provider.name} sign-in?"} class="text-xs text-red-700 dark:text-red-500 hover:underline">Revoke</button>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-      <% end %>
-    <% end %>
-
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Add a connection</h2>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
       <%= for entry <- @directory do %>
@@ -660,11 +565,6 @@ defmodule NornsWeb.ConnectionsLive do
       end
 
     Map.merge(takes, %{"chats" => params["chats"], "senders" => params["senders"]})
-  end
-
-  # Google's scopes are URLs; show their last part ("gmail.readonly").
-  defp scope_list(scopes) do
-    Enum.map_join(scopes, ", ", &(&1 |> String.trim_trailing("/") |> String.split("/") |> List.last()))
   end
 
   defp binding_example(connection) do
