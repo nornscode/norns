@@ -93,7 +93,7 @@ defmodule Norns.Agents do
   name. The default agent keeps its slug.
   """
   def update_agent(account_id, ref, attrs) do
-    attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.take(["name", "slug", "workers"])
+    attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.take(["name", "slug", "workers", "definition_owner"])
 
     case resolve(account_id, ref) do
       nil ->

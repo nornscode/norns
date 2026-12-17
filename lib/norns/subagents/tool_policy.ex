@@ -65,6 +65,19 @@ defmodule Norns.Subagents.ToolPolicy do
         }
       }
 
+  `settings` carries per-pack configuration, keyed by pack. Each call to a
+  tool in that pack is sent its pack's settings (the task's `settings`), so
+  a shared tool worker can scope itself per subagent: which repos, which
+  teams. They are set by the definition, never by the model, and allow no
+  tools by themselves:
+
+      {
+        "tools": {
+          "packs": ["github"],
+          "settings": {"github": {"repos": ["nornscode/*"]}}
+        }
+      }
+
   A pack is resolved each time tools are offered and each time a call is
   authorized, so a tool the worker adds to the pack later is allowed without
   changing the subagent.
@@ -97,7 +110,7 @@ defmodule Norns.Subagents.ToolPolicy do
 
   alias Norns.Tools.Builtins
 
-  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: [], load: :all, always_loaded: []
+  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: [], load: :all, always_loaded: [], settings: %{}
 
   @type mode :: :open | :allowlist
 
@@ -108,7 +121,8 @@ defmodule Norns.Subagents.ToolPolicy do
           builtins: :all | [String.t()],
           credentials: [String.t()],
           load: :all | :on_demand,
-          always_loaded: [String.t()]
+          always_loaded: [String.t()],
+          settings: %{optional(String.t()) => map()}
         }
 
   @doc """
@@ -141,7 +155,8 @@ defmodule Norns.Subagents.ToolPolicy do
           builtins: parse_builtins(Map.get(settings, "builtins")),
           credentials: parse_allowed(Map.get(settings, "credentials")),
           load: parse_load(Map.get(settings, "load")),
-          always_loaded: parse_allowed(Map.get(settings, "always_loaded"))
+          always_loaded: parse_allowed(Map.get(settings, "always_loaded")),
+          settings: parse_settings(Map.get(settings, "settings"))
         }
 
       _ ->
@@ -194,6 +209,11 @@ defmodule Norns.Subagents.ToolPolicy do
     Enum.filter(tools, fn tool -> authorize(policy, tool_name(tool), tool_pack(tool)) == :ok end)
   end
 
+  @doc "The settings a call to a tool in `pack` is sent: that pack's, or `%{}`."
+  @spec settings_for(t(), String.t() | nil) :: map()
+  def settings_for(%__MODULE__{}, nil), do: %{}
+  def settings_for(%__MODULE__{settings: settings}, pack), do: Map.get(settings, pack, %{})
+
   @doc "Whether the policy allows any pack, so a caller authorizing by name must find each tool's pack first."
   @spec uses_packs?(t()) :: boolean()
   def uses_packs?(%__MODULE__{mode: :allowlist, packs: [_ | _]}), do: true
@@ -212,6 +232,13 @@ defmodule Norns.Subagents.ToolPolicy do
 
   defp parse_load("on_demand"), do: :on_demand
   defp parse_load(_), do: :all
+
+  # Only object values keyed by a pack name count; anything else is dropped.
+  defp parse_settings(settings) when is_map(settings) do
+    for {pack, value} <- settings, is_binary(pack) and is_map(value), into: %{}, do: {pack, value}
+  end
+
+  defp parse_settings(_), do: %{}
 
   defp parse_allowed(names) when is_list(names), do: Enum.filter(names, &is_binary/1)
   defp parse_allowed(_), do: []

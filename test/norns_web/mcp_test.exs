@@ -256,6 +256,30 @@ defmodule NornsWeb.MCPTest do
       %{"data" => %{"workers" => "shared", "name" => "Mine 2"}} = ok!(call_tool(conn, "update_agent", %{agent: "mine", name: "Mine 2", workers: "shared"}))
     end
 
+    test "an Agent built here is edited here: the app's boot push is skipped", %{conn: conn, account: account} do
+      %{"data" => %{"definition_owner" => "norns"}} = ok!(call_tool(conn, "create_agent", %{name: "Bot"}))
+
+      %{"data" => %{"version" => 1, "changed" => true}} =
+        ok!(call_tool(conn, "push_agent_definition", %{agent: "bot", subagents: [%{name: "bot-qa", system_prompt: "Edited in Norns."}]}))
+
+      # An app pushing at boot (the REST API, source "code" by default).
+      %{"data" => data} =
+        conn
+        |> put("/api/v2/agents/bot", %{"subagents" => [%{"name" => "bot-qa", "system_prompt" => "From code."}]})
+        |> json_response(200)
+
+      assert %{"changed" => false, "version" => 1, "skipped" => "definition is edited in Norns"} = data
+      assert %{system_prompt: "Edited in Norns."} = Norns.Subagents.get_subagent_by_name(account.id, "bot-qa")
+
+      # Handing it back to code lets the push through.
+      %{"data" => %{"definition_owner" => "code"}} = ok!(call_tool(conn, "update_agent", %{agent: "bot", definition_owner: "code"}))
+
+      assert %{"data" => %{"changed" => true, "version" => 2}} =
+               conn
+               |> put("/api/v2/agents/bot", %{"subagents" => [%{"name" => "bot-qa", "system_prompt" => "From code."}]})
+               |> json_response(200)
+    end
+
     test "grants between two Agents", %{conn: conn} do
       ok!(call_tool(conn, "create_agent", %{name: "Family"}))
       assert %{"data" => %{"incoming" => [], "outgoing" => []}} = ok!(call_tool(conn, "list_grants", %{agent: "family"}))

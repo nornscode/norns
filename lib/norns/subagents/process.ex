@@ -589,6 +589,12 @@ defmodule Norns.Subagents.Process do
 
     launch_pending = launch_pending ++ ask_agent_pending
 
+    # Two workers serving this agent with different definitions of one
+    # name: the tool is not offered, and a call to it (the model can name
+    # one from history) is refused rather than sent to either.
+    {conflicted_blocks, regular_blocks} = split_conflicted(state, regular_blocks)
+    denied_results = denied_results ++ resolve_conflicted_tools(state, conflicted_blocks, log_calls?)
+
     sync_results =
       denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ goal_results ++ find_results ++
         launch_results ++
@@ -668,6 +674,7 @@ defmodule Norns.Subagents.Process do
               run_id: state.run.id,
               caller: state.run.caller,
               credentials: credentials,
+              settings: ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"])),
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
@@ -790,6 +797,41 @@ defmodule Norns.Subagents.Process do
     make_system_result(state, block, block["name"], kind, %{"credential" => name}, content, true)
   end
 
+  defp split_conflicted(_state, []), do: {[], []}
+
+  defp split_conflicted(state, blocks) do
+    case WorkerRegistry.conflicting_tools(state.account_id, gard: state.gard_id, agent: subagent_agent(state)) do
+      [] -> {[], blocks}
+      names -> Enum.split_with(blocks, &(&1["name"] in names))
+    end
+  end
+
+  defp resolve_conflicted_tools(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => block["name"],
+          "arguments" => block["arguments"] || %{},
+          "step" => state.step
+        }))
+      end
+
+      append(state.run, Events.build("tool_call_denied", %{
+        "requesting_agent_id" => state.subagent_id,
+        "requesting_agent_name" => (state.subagent && state.subagent.name) || "",
+        "mode" => "conflict",
+        "policy" => "tools",
+        "tool_name" => block["name"],
+        "reason" => "definition_conflict",
+        "step" => state.step
+      }))
+
+      make_system_result(state, block, block["name"], "tool_denied",
+        %{"tool_name" => block["name"], "reason" => "definition_conflict"}, "", true)
+    end)
+  end
+
   # A denied tool call gets an error result back to the LLM (recoverable — it
   # can pick an allowed tool) and a tool_call_denied audit event, mirroring
   # the child decision trail.
@@ -822,6 +864,11 @@ defmodule Norns.Subagents.Process do
 
       make_system_result(state, block, block["name"], "tool_denied", %{"tool_name" => block["name"]}, "", true)
     end)
+  end
+
+  # The pack a worker put the offered tool `name` in, or nil.
+  defp tool_pack(offered, name) do
+    Enum.find_value(offered, fn tool -> if tool.name == name, do: Map.get(tool, :pack) end)
   end
 
   defp policy_ctx(state, packs, name), do: %{caller: state.run && state.run.caller, pack: packs[name]}
