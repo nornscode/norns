@@ -25,6 +25,7 @@ defmodule Norns.OAuthStub do
     {:ok, body, conn} = Plug.Conn.read_body(conn)
     params = URI.decode_query(body)
     if pid, do: send(pid, {:oauth_request, conn.request_path, params})
+    if pid, do: send(pid, {:oauth_method, conn.request_path, conn.method})
 
     {status, reply} =
       case {conn.request_path, params["grant_type"]} do

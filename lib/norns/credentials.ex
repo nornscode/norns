@@ -18,6 +18,8 @@ defmodule Norns.Credentials do
 
   import Ecto.Query
 
+  require Logger
+
   alias Norns.Repo
   alias Norns.Connections.Vault
   alias Norns.Credentials.Credential
@@ -172,6 +174,86 @@ defmodule Norns.Credentials do
     end)
   end
 
+  @doc """
+  Stand-ins for work an Agent's worker does outside any run: an owner's Send
+  on a card, a mail watch, a webhook from the provider. `names` are
+  credentials the Agent's live subagents name, and `person` is a `person:`
+  owner of a subagent that names each of them (nil: the first such owner),
+  so the worker reaches only the sign-ins its own definition already uses,
+  and only its owners'.
+
+  `{:ok, %{"person" => id, "stand_ins" => %{name => "nst_..."}}}`, or
+  `{:error, reason, name_or_nil}` with reason `:not_used` (no live subagent
+  of the Agent names it, or the credential is not the Agent's),
+  `:no_owner` (no person owns a subagent that names it) or `:not_owner`.
+  Nothing is recorded on a run: there is none.
+  """
+  def outside_run_stand_ins(account_id, agent_id, names, person \\ nil)
+
+  def outside_run_stand_ins(_account_id, _agent_id, [], _person), do: {:error, :not_used, nil}
+
+  def outside_run_stand_ins(account_id, agent_id, names, person) when is_list(names) do
+    names = Enum.uniq(names)
+    owners = owners_by_credential(account_id, agent_id)
+
+    credentials =
+      from(c in Credential, where: c.account_id == ^account_id and c.name in ^names)
+      |> Repo.all()
+      |> Enum.filter(&usable_by?(&1, agent_id))
+      |> Map.new(&{&1.name, &1})
+
+    with :ok <- all_used(names, credentials, owners),
+         {:ok, person} <- outside_person(names, owners, person) do
+      stand_ins =
+        Map.new(names, fn name ->
+          claims = %{"c" => credentials[name].id, "a" => account_id, "g" => agent_id, "r" => nil, "t" => nil, "p" => person}
+          {name, @prefix <> Phoenix.Token.encrypt(NornsWeb.Endpoint, @salt, put_scope(claims, credentials[name], nil))}
+        end)
+
+      {:ok, %{"person" => person, "stand_ins" => stand_ins}}
+    end
+  end
+
+  # %{credential name => [person ids owning a live subagent that names it]}
+  defp owners_by_credential(account_id, agent_id) do
+    from(s in Norns.Subagents.Subagent,
+      where: s.account_id == ^account_id and s.agent_id == ^agent_id and is_nil(s.archived_at),
+      order_by: s.id,
+      select: s.model_config
+    )
+    |> Repo.all()
+    |> Enum.flat_map(fn config ->
+      config = config || %{}
+      people = for "person:" <> id <- Norns.Subagents.CallerPolicy.from_config(config).owners, do: id
+      for name <- Norns.Subagents.ToolPolicy.from_config(config).credentials, do: {name, people}
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.new(fn {name, people} -> {name, people |> List.flatten() |> Enum.uniq()} end)
+  end
+
+  defp all_used(names, credentials, owners) do
+    case Enum.find(names, &(not Map.has_key?(credentials, &1) or not Map.has_key?(owners, &1))) do
+      nil -> :ok
+      name -> {:error, :not_used, name}
+    end
+  end
+
+  defp outside_person(names, owners, nil) do
+    [first | rest] = names
+
+    case Enum.find(owners[first], fn p -> Enum.all?(rest, &(p in owners[&1])) end) do
+      nil -> {:error, :no_owner, first}
+      person -> {:ok, person}
+    end
+  end
+
+  defp outside_person(names, owners, person) do
+    case Enum.find(names, &(person not in owners[&1])) do
+      nil -> {:ok, person}
+      name -> {:error, :not_owner, name}
+    end
+  end
+
   # A GitHub App credential reaches only the repositories in the tool's pack
   # settings (`settings.repos`, set by the subagent's definition), so they
   # ride in the stand-in. None: the gateway refuses every request.
@@ -315,6 +397,15 @@ defmodule Norns.Credentials do
       _ ->
         :ok
     end
+  end
+
+  # Outside a run (`outside_run_stand_ins/4`) there is no run to record on;
+  # the log still says who used what.
+  defp record_event(%{"r" => nil, "g" => agent_id, "p" => person}, attrs) do
+    Logger.info(
+      "credential used outside a run: agent=#{agent_id} person=#{person} " <>
+        Enum.map_join(Map.take(attrs, ["credential", "method", "host", "path", "status", "denied"]), " ", fn {k, v} -> "#{k}=#{v}" end)
+    )
   end
 
   defp record_event(_claims, _attrs), do: :ok

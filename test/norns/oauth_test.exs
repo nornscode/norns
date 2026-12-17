@@ -169,4 +169,27 @@ defmodule Norns.OAuthTest do
 
     assert OAuth.person_for(%{"kind" => "api", "id" => "k"}) == nil
   end
+
+  test "Dropbox: refresh tokens asked for, and its userinfo is a POST", ctx do
+    {:ok, dropbox} =
+      OAuth.create_provider(
+        %{
+          account_id: ctx.account.id,
+          name: "dropbox",
+          preset: "dropbox",
+          client_id: "cid",
+          token_url: "http://localhost/token",
+          userinfo_url: "http://localhost/userinfo"
+        },
+        "shh"
+      )
+
+    assert dropbox.authorize_url == "https://www.dropbox.com/oauth2/authorize"
+    {url, state} = sign_in(%{ctx | provider: dropbox})
+    assert URI.decode_query(URI.parse(url).query)["token_access_type"] == "offline"
+
+    {:ok, grant, _} = OAuth.complete(state, "good")
+    assert grant.identity == "dana@example.com"
+    assert_received {:oauth_method, "/userinfo", "POST"}
+  end
 end
