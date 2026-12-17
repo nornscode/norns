@@ -189,7 +189,9 @@ defmodule NornsWeb.GatewayController do
         method: Map.fetch!(@methods, conn.method),
         url: url,
         headers: headers,
-        body: body,
+        # No body option for an empty body: Req sends a request that has one
+        # as a POST, so a GET with body "" reached Google as messages.insert.
+        body: if(body == "", do: nil, else: body),
         redirect: false,
         retry: false,
         decode_body: false,
