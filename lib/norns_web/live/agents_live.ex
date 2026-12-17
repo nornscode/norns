@@ -147,7 +147,7 @@ defmodule NornsWeb.AgentsLive do
       </div>
 
       <%= if @archived != [] do %>
-        <button id="toggle-archived" phx-click="toggle_archived" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 mb-3">
+        <button id="toggle-archived" phx-click="toggle_archived" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 mb-3">
           <%= if @show_archived, do: "hide archived", else: "show archived (#{length(@archived)})" %>
         </button>
         <%= if @show_archived do %>

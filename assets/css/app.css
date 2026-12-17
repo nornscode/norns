@@ -12,6 +12,12 @@ body {
   font-size: 13px;
 }
 
+/* Tailwind v4 dropped the pointer cursor on buttons; without it the small
+   text buttons (rename, set caps, change) don't read as clickable. */
+button:not(:disabled), [role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }

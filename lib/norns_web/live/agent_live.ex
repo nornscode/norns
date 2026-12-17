@@ -57,7 +57,7 @@ defmodule NornsWeb.AgentLive do
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
-      <button id="rename-agent" phx-click="toggle_rename" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
+      <button id="rename-agent" phx-click="toggle_rename" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
       <%= if @paused do %>
         <span id="paused-badge" class="text-xs bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300 px-2 py-0.5 rounded">paused</span>
       <% end %>
@@ -416,8 +416,8 @@ defmodule NornsWeb.AgentLive do
     <div id="agent-spend" class="mt-8">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
         Spend
-        <button id="edit-caps" phx-click="toggle_caps" class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">set caps</button>
-        <.link navigate={"/costs?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">costs &rarr;</.link>
+        <button id="edit-caps" phx-click="toggle_caps" class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">set caps</button>
+        <.link navigate={"/costs?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">costs &rarr;</.link>
       </h2>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
         <div :for={u <- @usage} id={"spend-#{u.window}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
@@ -466,7 +466,7 @@ defmodule NornsWeb.AgentLive do
     <div id="agent-workers" class="mt-8">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
         Workers
-        <button id="edit-workers" phx-click="toggle_workers" class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">change</button>
+        <button id="edit-workers" phx-click="toggle_workers" class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">change</button>
       </h2>
       <p id="workers-mode" class="text-xs text-gray-500 mb-2">
         <%= if @agent.workers == "shared" do %>
@@ -599,7 +599,7 @@ defmodule NornsWeb.AgentLive do
     ~H"""
     <div id="agent-tools" class="mt-8">
       <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
-        Tools <.link navigate={"/tools?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">where they come from &rarr;</.link>
+        Tools <.link navigate={"/tools?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">where they come from &rarr;</.link>
       </h2>
       <p :if={@tools.open != []} id="open-subagents" class="text-xs text-gray-500 mb-2">
         <span class="text-gray-700 dark:text-gray-300"><%= Enum.join(@tools.open, ", ") %></span>

@@ -109,7 +109,7 @@ defmodule NornsWeb.SubagentLive do
       <% clamped = long_prompt and not @prompt_expanded %>
       <div class="flex items-center justify-between mb-1">
         <span class="text-xs text-gray-500">System Prompt</span>
-        <button :if={long_prompt} phx-click="toggle_prompt" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
+        <button :if={long_prompt} phx-click="toggle_prompt" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
           <%= if @prompt_expanded, do: "collapse", else: "show all" %>
         </button>
       </div>
@@ -138,7 +138,7 @@ defmodule NornsWeb.SubagentLive do
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-6">
       <div class="flex items-center justify-between mb-3">
         <span class="text-xs text-gray-500 font-medium">Configuration</span>
-        <button phx-click="toggle_config_edit" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
+        <button phx-click="toggle_config_edit" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
           <%= if @editing_config, do: "cancel", else: "edit" %>
         </button>
       </div>
