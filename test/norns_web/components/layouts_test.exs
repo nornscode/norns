@@ -45,7 +45,7 @@ defmodule NornsWeb.LayoutsTest do
 
     assert Layouts.nav_sections(nil) == [
              {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
-             {"infrastructure", [{"workers", "/workers"}, {"gards", "/gards"}, {"connections", "/connections"}, {"credentials", "/credentials"}, {"deployments", "/deployments"}]},
+             {"infrastructure", [{"workers", "/workers"}, {"connections", "/connections"}, {"credentials", "/credentials"}, {"deployments", "/deployments"}]},
              {"operator", [{"telemetry", "/telemetry"}]},
              {"account", [{"keys", "/keys"}, {"costs", "/costs"}]}
            ]
