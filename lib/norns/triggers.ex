@@ -241,16 +241,30 @@ defmodule Norns.Triggers do
     end
   end
 
+  # A subagent working on a goal (`Norns.Goals`): while the goal is paused
+  # its scheduled runs wait, and an active goal with `fresh_runs` starts each
+  # in a new conversation; the goal and its status note carry what the run
+  # needs, and replies still go where the origin says.
   defp start_run(trigger, message) do
     type = if trigger.kind == "event", do: "event", else: "schedule"
     opts = [trigger_type: type, origin: origin(trigger, type)]
 
-    opts =
-      if trigger.conversation_key,
-        do: Keyword.put(opts, :conversation_key, trigger.conversation_key),
-        else: opts
+    case Norns.Goals.trigger_start(trigger.subagent_id) do
+      :skip ->
+        {:error, :goal_paused}
 
-    Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
+      {:fresh, goal_id} ->
+        key = "goal-#{goal_id}-#{System.unique_integer([:positive])}"
+        Registry.send_message(trigger.account_id, trigger.subagent_id, message, Keyword.put(opts, :conversation_key, key))
+
+      :as_is ->
+        opts =
+          if trigger.conversation_key,
+            do: Keyword.put(opts, :conversation_key, trigger.conversation_key),
+            else: opts
+
+        Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
+    end
   end
 
   # What the run records as having started it. A subagent's own follow-up
@@ -297,6 +311,7 @@ defmodule Norns.Triggers do
 
   defp skip_reason(:busy), do: "busy"
   defp skip_reason(:agent_paused), do: "paused"
+  defp skip_reason(:goal_paused), do: "goal_paused"
   defp skip_reason(reason), do: inspect(reason)
 
   defp mark_fired(trigger) do

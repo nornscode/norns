@@ -32,7 +32,10 @@ defmodule NornsWeb.AgentLive do
   def mount(%{"agent" => ref}, session, socket) do
     with {:ok, account} <- load_account(session),
          %{} = agent <- Agents.resolve(account.id, ref) do
-      if connected?(socket), do: Phoenix.PubSub.subscribe(Norns.PubSub, Runs.agent_topic(agent.id))
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(Norns.PubSub, Runs.agent_topic(agent.id))
+        Phoenix.PubSub.subscribe(Norns.PubSub, "goals:#{agent.id}")
+      end
 
       {:ok,
        socket
@@ -126,6 +129,8 @@ defmodule NornsWeb.AgentLive do
       </div>
       <.graph_legend />
     <% end %>
+
+    <.goals_section :if={@goals != []} goals={@goals} agent={@agent} subagent_names={@subagent_names} />
 
     <.spend_section agent={@agent} usage={@usage} editing={@editing_caps} error={@caps_error} />
 
@@ -289,6 +294,8 @@ defmodule NornsWeb.AgentLive do
     {:noreply, socket |> assign(agent: Agents.get_agent(account.id, agent.id)) |> load()}
   end
 
+  def handle_info({:goal_updated, _id}, socket), do: {:noreply, load(socket)}
+
   def handle_info(:refresh, socket), do: {:noreply, socket |> assign(refresh_queued: false) |> load()}
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -314,6 +321,8 @@ defmodule NornsWeb.AgentLive do
       incoming: Grants.list_incoming(agent),
       outgoing: Grants.list_outgoing(agent),
       others: Enum.reject(Agents.list_agents(account.id), &(&1.id == agent.id)),
+      goals: Norns.Goals.list_goals(account.id, agent_id: agent.id, limit: 20),
+      subagent_names: Map.new(graph.nodes, &{&1.subagent.id, &1.subagent.name}),
       active_runs: active,
       activity: activity(active),
       live_edges: live_edges(active)
@@ -336,6 +345,64 @@ defmodule NornsWeb.AgentLive do
 
     for {cause, to} <- causes, from = subagent_of[cause], into: MapSet.new(), do: {from, to}
   end
+
+  attr :goals, :list, required: true
+  attr :agent, :map, required: true
+  attr :subagent_names, :map, required: true
+
+  # What the subagents are working toward (Norns.Goals), open ones first.
+  defp goals_section(assigns) do
+    assigns = assign(assigns, goals: Enum.sort_by(assigns.goals, &(!Norns.Goals.Goal.open?(&1))))
+
+    ~H"""
+    <div id="agent-goals" class="mt-8">
+      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Goals</h2>
+      <div class="space-y-1">
+        <%= for goal <- @goals do %>
+          <.link navigate={"/agents/#{@agent.slug}/goals/#{goal.id}"} id={"goal-#{goal.id}"}
+            class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
+            <.goal_status status={goal.status} />
+            <span class="text-sm text-gray-900 dark:text-white"><%= goal.title %></span>
+            <span class="text-xs text-gray-500"><%= @subagent_names[goal.subagent_id] %></span>
+            <span class="ml-auto flex flex-wrap gap-x-3 text-xs text-gray-500">
+              <%= if goal.metric do %>
+                <span><%= goal.metric["name"] %>: <%= fmt_value(goal.metric_value) %><%= if goal.metric["target"], do: " / #{fmt_value(goal.metric["target"])}" %></span>
+              <% end %>
+              <span><%= Enum.count(goal.milestones, &(&1.status == "done")) %>/<%= Enum.count(goal.milestones, &(&1.status != "dropped")) %> milestones</span>
+              <%= if (waiting = Enum.count(goal.milestones, &(&1.status == "awaiting_approval"))) > 0 do %>
+                <span class="text-yellow-700 dark:text-yellow-400"><%= waiting %> awaiting your approval</span>
+              <% end %>
+              <%= if goal.deadline do %><span>due <.local_time id={"goal-#{goal.id}-due"} at={goal.deadline} format="date" /></span><% end %>
+            </span>
+          </.link>
+        <% end %>
+      </div>
+    </div>
+    """
+  end
+
+  attr :status, :string, required: true
+
+  def goal_status(assigns) do
+    ~H"""
+    <span class={[
+      "text-xs px-2 py-0.5 rounded whitespace-nowrap",
+      case @status do
+        "active" -> "bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300"
+        "paused" -> "bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300"
+        "done" -> "bg-green-100 dark:bg-green-900/40 text-green-800 dark:text-green-300"
+        "missed" -> "bg-red-100 dark:bg-red-900/40 text-red-800 dark:text-red-300"
+        _ -> "bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
+      end
+    ]}><%= @status %></span>
+    """
+  end
+
+  @doc false
+  def fmt_value(nil), do: "–"
+  def fmt_value(v) when is_float(v) and v == trunc(v), do: v |> trunc() |> Integer.to_string()
+  def fmt_value(v) when is_float(v), do: :erlang.float_to_binary(v, decimals: 2)
+  def fmt_value(v), do: to_string(v)
 
   attr :agent, :map, required: true
   attr :usage, :list, required: true

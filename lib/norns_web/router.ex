@@ -21,6 +21,7 @@ defmodule NornsWeb.Router do
 
     live "/", AgentsLive
     live "/agents/:agent", AgentLive
+    live "/agents/:agent/goals/:id", GoalLive
     live "/subagents", SubagentsLive
     live "/subagents/:id", SubagentLive
     live "/subagents/:subagent/runs/:id", RunLive
@@ -38,6 +39,24 @@ defmodule NornsWeb.Router do
     live "/costs", CostsLive
     live "/costs/:subagent_id", CostsLive
     post "/sign-out", SignOutController, :create
+  end
+
+  # A goal's public page: anyone with the link, no session auth. The token
+  # in the path is the credential (Norns.Goals.get_public_goal/1).
+  pipeline :public_browser do
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :fetch_live_flash
+    plug :put_root_layout, html: {NornsWeb.Layouts, :root}
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+  end
+
+  scope "/g", NornsWeb do
+    pipe_through :public_browser
+
+    live "/:token", PublicGoalLive
+    live "/:token/runs/:id", PublicGoalLive
   end
 
   # MCP (Streamable HTTP): POST JSON-RPC here with a bearer api key. Each
@@ -109,6 +128,15 @@ defmodule NornsWeb.Router do
     get "/agents/:agent/grants", AgentController, :grants
     post "/agents/:agent/grants", AgentController, :create_grant
     delete "/agents/:agent/grants/:id", AgentController, :revoke_grant
+
+    # Goals: what a subagent works toward over many runs, its milestones,
+    # status note and log (Norns.Goals).
+    get "/agents/:agent/goals", GoalController, :index
+    post "/agents/:agent/goals", GoalController, :create
+    get "/agents/:agent/goals/:id", GoalController, :show
+    patch "/agents/:agent/goals/:id", GoalController, :update
+    get "/agents/:agent/goals/:id/entries", GoalController, :entries
+    post "/agents/:agent/goals/:id/milestones/:milestone_id/decide", GoalController, :decide
 
     resources "/subagents", SubagentController, only: [:create, :index, :show, :update, :delete] do
       post "/messages", SubagentController, :send_message

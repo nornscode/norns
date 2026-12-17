@@ -20,6 +20,7 @@ defmodule NornsWeb.MCP.Tools do
     ConnectionController,
     ConversationController,
     CredentialController,
+    GoalController,
     HookController,
     RunController,
     SubagentController,
@@ -606,6 +607,158 @@ defmodule NornsWeb.MCP.Tools do
         annotations: write(destructive: true, idempotent: true),
         method: :delete,
         route: {AgentController, :revoke_grant, ["agent", {"grant_id", "id"}]}
+      },
+      # Goals
+      %{
+        name: "list_goals",
+        title: "List goals",
+        description:
+          "The Agent's goals: what each subagent is working toward over many runs, with milestones, status note, metric and deadline.",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              status: %{type: "string", description: "active, paused, done, abandoned or missed; comma-separated for several."}
+            },
+            ["agent"]
+          ),
+        annotations: @read,
+        method: :get,
+        route: {GoalController, :index, ["agent"]}
+      },
+      %{
+        name: "get_goal",
+        title: "Get goal",
+        description: "One goal in full: milestones, status note, metric readings, spend against its budget, runs, and its latest changes.",
+        inputSchema: schema(%{agent: @agent, goal_id: %{type: "integer"}}, ["agent", "goal_id"]),
+        annotations: @read,
+        method: :get,
+        route: {GoalController, :show, ["agent", {"goal_id", "id"}]}
+      },
+      %{
+        name: "get_goal_entries",
+        title: "Get goal log",
+        description: "A goal's log, newest first: notes, metric readings, milestones done or changed, status changes, each with the run that made it.",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              goal_id: %{type: "integer"},
+              kind: %{type: "string", description: "created, note, metric, milestone, status or edit; comma-separated for several."},
+              limit: %{type: "integer"},
+              before_id: %{type: "integer"}
+            },
+            ["agent", "goal_id"]
+          ),
+        annotations: @read,
+        method: :get,
+        route: {GoalController, :entries, ["agent", {"goal_id", "id"}]}
+      },
+      %{
+        name: "create_goal",
+        title: "Create goal",
+        description:
+          "Give a subagent a goal to work toward over days or weeks. While it is active, every run of that subagent carries it, " <>
+            "and the subagent can update its status note, record the metric and complete milestones. One open goal per subagent.",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              subagent: %{type: "string", description: "The subagent that works on it, by name or id."},
+              title: %{type: "string"},
+              target: %{type: "string", description: "What done looks like, in a sentence or two."},
+              done_when: %{type: "array", items: %{type: "string"}, description: "Checks that must all hold for the goal to be done."},
+              metric: %{
+                type: "object",
+                description: "Optional number to move: {name, unit, target, direction: up|down}.",
+                properties: %{
+                  name: %{type: "string"},
+                  unit: %{type: "string"},
+                  target: %{type: "number"},
+                  direction: %{type: "string", enum: ["up", "down"]}
+                }
+              },
+              deadline: %{type: "string", description: "ISO 8601."},
+              budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal; over it, the goal pauses."},
+              fresh_runs: %{type: "boolean", description: "Default true: each scheduled or event run starts a new conversation, carrying only the goal and its note."},
+              checker: %{type: "string", description: "A subagent of the same Agent that judges each milestone before it counts."},
+              review_cron: %{type: "string", description: "When the subagent reviews the goal, e.g. \"0 9 * * 1\" for Mondays at 9."},
+              review_timezone: %{type: "string", description: "IANA time zone for review_cron. Default UTC."},
+              status_note: %{type: "string", description: "A starting note."},
+              milestones: %{
+                type: "array",
+                description: "The plan: [{title, check, due_at}].",
+                items: %{
+                  type: "object",
+                  properties: %{title: %{type: "string"}, check: %{type: "string"}, due_at: %{type: "string"}, needs_approval: %{type: "boolean"}},
+                  required: ["title"]
+                }
+              }
+            },
+            ["agent", "subagent", "title", "target"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {GoalController, :create, ["agent"]}
+      },
+      %{
+        name: "update_goal",
+        title: "Update goal",
+        description:
+          "Change a goal: its fields, its status (paused, active, abandoned, done), its deadline or budget, or its plan " <>
+            "(add_milestones, drop_milestones by id).",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              goal_id: %{type: "integer"},
+              title: %{type: "string"},
+              target: %{type: "string"},
+              done_when: %{type: "array", items: %{type: "string"}},
+              deadline: %{type: "string"},
+              budget_usd: %{type: "number"},
+              fresh_runs: %{type: "boolean"},
+              checker: %{type: "string", description: "Subagent name or id; empty string removes it."},
+              public: %{type: "boolean", description: "Turn the goal's public read-only page on or off. Its link is public_path."},
+              public_tools: %{type: "array", items: %{type: "string"}, description: "Tools whose arguments and results the public page shows."},
+              review_cron: %{type: "string"},
+              review_timezone: %{type: "string"},
+              status: %{type: "string", enum: ["active", "paused", "done", "abandoned"]},
+              status_note: %{type: "string"},
+              add_milestones: %{
+                type: "array",
+                items: %{
+                  type: "object",
+                  properties: %{title: %{type: "string"}, check: %{type: "string"}, due_at: %{type: "string"}},
+                  required: ["title"]
+                }
+              },
+              drop_milestones: %{type: "array", items: %{type: "integer"}}
+            },
+            ["agent", "goal_id"]
+          ),
+        annotations: write([]),
+        method: :patch,
+        route: {GoalController, :update, ["agent", {"goal_id", "id"}]}
+      },
+      %{
+        name: "decide_milestone",
+        title: "Approve milestone",
+        description: "Approve a goal's milestone that is awaiting a person's approval, or send it back with a note (it is pending again).",
+        inputSchema:
+          schema(
+            %{
+              agent: @agent,
+              goal_id: %{type: "integer"},
+              milestone_id: %{type: "integer"},
+              approve: %{type: "boolean"},
+              note: %{type: "string"}
+            },
+            ["agent", "goal_id", "milestone_id", "approve"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {GoalController, :decide, ["agent", {"goal_id", "id"}, "milestone_id"]}
       },
       %{
         name: "list_credentials",

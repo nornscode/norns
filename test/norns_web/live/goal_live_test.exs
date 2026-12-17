@@ -1,0 +1,72 @@
+defmodule NornsWeb.GoalLiveTest do
+  use NornsWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Norns.{Agents, Goals, Runs}
+
+  setup %{conn: conn} do
+    account = create_account()
+    subagent = create_subagent(account, %{name: "grower"})
+    agent = Agents.get_agent(account.id, subagent.agent_id)
+    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+
+    {:ok, goal} =
+      Goals.create_goal(account.id, subagent, %{
+        "title" => "Reach 1,000 followers",
+        "target" => "1,000 followers by the deadline",
+        "done_when" => ["Follower count is at least 1,000"],
+        "metric" => %{"name" => "followers", "target" => 1000},
+        "budget_usd" => 150,
+        "milestones" => [%{"title" => "First 100", "check" => "followers >= 100"}]
+      })
+
+    {:ok, run} = Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "schedule", status: "completed"})
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "c1"}, goal, %{"note" => "Replies beat posts.", "metric_value" => 120})
+
+    %{conn: conn, agent: agent, goal: goal, run: run}
+  end
+
+  test "the Agent page lists goals and the goal page shows the work", %{conn: conn, agent: agent, goal: goal, run: run} do
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
+    assert has_element?(view, ~s(#agent-goals a[href="/agents/#{agent.slug}/goals/#{goal.id}"]), "Reach 1,000 followers")
+    assert render(view) =~ "followers: 120 / 1000"
+
+    {:ok, view, html} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert html =~ "Replies beat posts."
+    assert html =~ "Follower count is at least 1,000"
+    assert has_element?(view, "#goal-milestones", "First 100")
+    assert has_element?(view, "#goal-metric polyline")
+    assert has_element?(view, ~s(#goal-log a[href="/runs/#{run.id}"]))
+    assert has_element?(view, "#goal-spend", "of $150.00 budget")
+
+    view |> element("#pause-goal") |> render_click()
+    assert Goals.get_goal(goal.account_id, goal.id).status == "paused"
+    assert has_element?(view, "#resume-goal")
+  end
+
+  test "a person approves a milestone awaiting approval", %{conn: conn, agent: agent, goal: goal} do
+    [m] = goal.milestones
+    Norns.Repo.update!(Ecto.Changeset.change(m, status: "awaiting_approval", evidence: "Post is live"))
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
+    assert render(view) =~ "1 awaiting your approval"
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#milestone-#{m.id}", "awaiting approval")
+    view |> element("#approve-#{m.id}") |> render_click()
+    assert Norns.Repo.reload(m).status == "done"
+    assert Norns.Repo.reload(m).approved_by == "dashboard"
+  end
+
+  test "a person turns the public page on and off", %{conn: conn, agent: agent, goal: goal} do
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    html = view |> element("#publish-goal") |> render_click()
+    path = Goals.public_path(Goals.get_goal(goal.account_id, goal.id))
+    assert html =~ path
+
+    view |> element("#unpublish-goal") |> render_click()
+    assert Goals.get_goal(goal.account_id, goal.id).public_token == nil
+    assert has_element?(view, "#publish-goal")
+  end
+end

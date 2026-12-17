@@ -418,6 +418,9 @@ defmodule Norns.Subagents.Process do
       over = over_budget(state) ->
         {:noreply, fail_over_budget(state, over)}
 
+      over = goal_over_budget(state) ->
+        {:noreply, fail_goal_over_budget(state, over)}
+
       compaction = compaction_needed(state) ->
         dispatch_compaction(state, compaction)
 
@@ -551,6 +554,9 @@ defmodule Norns.Subagents.Process do
     {schedule_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.schedule_names() end)
 
+    {goal_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.goal_names() end)
+
     {launch_subagent_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
 
@@ -568,6 +574,9 @@ defmodule Norns.Subagents.Process do
     # schedule / list_schedules / cancel_schedule write and read triggers
     schedule_results = resolve_schedules(state, schedule_blocks, log_calls?)
 
+    # goal_read / goal_update / milestone_complete read and write the goal
+    goal_results = resolve_goals(state, goal_blocks, log_calls?)
+
     find_results = resolve_find_tools(state, find_blocks, log_calls?)
 
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
@@ -581,7 +590,8 @@ defmodule Norns.Subagents.Process do
     launch_pending = launch_pending ++ ask_agent_pending
 
     sync_results =
-      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ find_results ++ launch_results ++
+      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ goal_results ++ find_results ++
+        launch_results ++
         ask_agent_results
 
     # Idempotency keys are derived from the run, the step, and the tool call
@@ -951,6 +961,47 @@ defmodule Norns.Subagents.Process do
 
           "cancel_schedule" ->
             Norns.Schedules.cancel(state.account_id, subagent.id, args["schedule_id"])
+        end
+
+      case result do
+        {:ok, data} ->
+          data = data |> Jason.encode!() |> Jason.decode!()
+          make_system_result(state, block, name, name, data, "", false)
+
+        {:error, reason} ->
+          make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  # The subagent's goal (Norns.Goals). Writes are recorded with the run and
+  # tool call id, so a call re-run after a crash finds them and changes
+  # nothing twice.
+  defp resolve_goals(state, blocks, log_calls?) do
+    goal = if blocks != [], do: Norns.Goals.active_goal(state.subagent_id)
+
+    Enum.map(blocks, fn block ->
+      name = block["name"]
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => name,
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      ctx = %{run: state.run, tool_call_id: block["id"]}
+
+      result =
+        case {name, goal} do
+          {"milestone_verdict", _} -> Norns.Goals.tool_verdict(ctx, state.subagent_id, args)
+          {_, nil} -> {:error, "you have no active goal"}
+          {"goal_read", goal} -> Norns.Goals.tool_read(goal)
+          {"goal_update", goal} -> Norns.Goals.tool_update(ctx, goal, args)
+          {"milestone_complete", goal} -> Norns.Goals.tool_complete_milestone(ctx, goal, args)
         end
 
       case result do
@@ -1945,12 +1996,22 @@ defmodule Norns.Subagents.Process do
     # Resolved at dispatch time, through the same catalog the API and the
     # tools page read, so what a subagent is offered and what we say it is
     # offered cannot drift apart.
+    # The subagent's active goal (Norns.Goals), read fresh each step: its
+    # built-ins are offered only while there is one, and the goal rides in
+    # the envelope for the worker to put in the prompt.
+    goal = Norns.Goals.active_goal(state.subagent_id)
+
+    goal_tools =
+      if(goal, do: Norns.Goals.builtin_names(), else: []) ++
+        if(Norns.Goals.checker?(state.subagent_id), do: Norns.Goals.checker_builtin_names(), else: [])
+
     all_tools =
       Catalog.for_account(state.account_id,
         extra: state.subagent_def.tools,
         policy: state.subagent_def.tool_policy,
         gard: state.gard_id,
-        agent: subagent_agent(state)
+        agent: subagent_agent(state),
+        goal_tools: goal_tools
       )
       |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
 
@@ -1987,6 +2048,7 @@ defmodule Norns.Subagents.Process do
           "tools" => Enum.map(all_tools, & &1.name)
         }
         |> Messages.maybe_put("deferred_tools", if(deferred != [], do: length(deferred)))
+        |> Messages.maybe_put("goal_id", goal && goal.id)
         |> put_opening_history(state, messages_for_llm)
       )
     )
@@ -1996,6 +2058,9 @@ defmodule Norns.Subagents.Process do
       model: state.subagent_def.model,
       system_prompt: system_prompt,
       summary: summary,
+      # What the subagent is working toward, as data (Norns.Goals.describe/1);
+      # nil without an active goal. The worker writes it into the prompt.
+      goal: Norns.Goals.envelope(goal),
       date: Date.to_iso8601(Date.utc_today()),
       messages: messages_for_llm,
       tools: tools,
@@ -2268,6 +2333,33 @@ defmodule Norns.Subagents.Process do
     account_id = state.account_id
     agent_id = state.subagent.agent_id
     Task.start(fn -> Norns.Agents.Control.pause_for_budget(account_id, agent_id, over) end)
+    state
+  end
+
+  # The run's goal against its own budget (`Norns.Goals`), over the whole
+  # life of the goal rather than an hour or a day.
+  defp goal_over_budget(%{run: %{goal_id: goal_id}}) when is_integer(goal_id) do
+    case Norns.Goals.check_budget(goal_id) do
+      {:over, over} -> over
+      :ok -> nil
+    end
+  end
+
+  defp goal_over_budget(_state), do: nil
+
+  # The run fails and the goal pauses until a person raises its budget or
+  # resumes it; the subagent's scheduled runs wait meanwhile.
+  defp fail_goal_over_budget(state, over) do
+    error = Errors.classify({:policy, :budget_exceeded, Norns.Goals.budget_message(over)})
+
+    details = %{
+      goal_id: over.goal.id,
+      budget_usd: Decimal.to_string(over.budget, :normal),
+      spent_usd: Decimal.to_string(Decimal.round(over.spent, 4), :normal)
+    }
+
+    state = complete_with_error(state, %{error | details: details}, "terminal")
+    Task.start(fn -> Norns.Goals.pause_for_budget(over) end)
     state
   end
 

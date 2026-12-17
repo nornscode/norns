@@ -35,6 +35,8 @@ defmodule Norns.Runs.Run do
     # Set when a newer message superseded this run (status "superseded"): the
     # run that took over, or nil when the input policy started none.
     belongs_to :superseded_by_run, Norns.Runs.Run, foreign_key: :superseded_by_run_id
+    # The subagent's active goal when the run started (`Norns.Goals`), if any.
+    belongs_to :goal, Norns.Goals.Goal
     has_many :events, Norns.Runs.RunEvent
 
     timestamps(type: :utc_datetime_usec)
@@ -42,9 +44,10 @@ defmodule Norns.Runs.Run do
 
   def changeset(run, attrs) do
     run
-    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :caller, :superseded_by_run_id])
+    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :caller, :superseded_by_run_id, :goal_id])
     |> validate_required([:account_id, :subagent_id, :status, :trigger_type])
     |> put_agent_from_subagent()
+    |> put_goal_from_subagent()
     |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed", "superseded"])
     |> validate_number(:depth, greater_than_or_equal_to: 0)
     |> foreign_key_constraint(:subagent_id)
@@ -67,4 +70,17 @@ defmodule Norns.Runs.Run do
       _ -> changeset
     end
   end
+
+  # A new run works on its subagent's active goal, if it has one.
+  defp put_goal_from_subagent(%{data: %{id: nil}} = changeset) do
+    with nil <- get_field(changeset, :goal_id),
+         subagent_id when is_integer(subagent_id) <- get_field(changeset, :subagent_id),
+         goal_id when not is_nil(goal_id) <- Norns.Goals.active_goal_id(subagent_id) do
+      put_change(changeset, :goal_id, goal_id)
+    else
+      _ -> changeset
+    end
+  end
+
+  defp put_goal_from_subagent(changeset), do: changeset
 end

@@ -143,6 +143,40 @@ defmodule NornsWeb.JSON do
     }
   end
 
+  @doc """
+  A goal (`Norns.Goals`). With `detail: true`, also its spend, run count,
+  metric readings and latest entries.
+  """
+  def goal(goal, opts \\ []) do
+    base =
+      goal
+      |> Norns.Goals.describe()
+      |> Map.merge(%{
+        "agent_id" => goal.agent_id,
+        "subagent_id" => goal.subagent_id,
+        "created_by" => goal.created_by,
+        "public_path" => Norns.Goals.public_path(goal),
+        "public_tools" => goal.public_tools,
+        "finished_at" => goal.finished_at,
+        "inserted_at" => goal.inserted_at,
+        "updated_at" => goal.updated_at
+      })
+
+    if opts[:detail] do
+      spend = Norns.Goals.spend(goal)
+
+      Map.merge(base, %{
+        "spent_usd" => spend.usd |> Decimal.round(4) |> Decimal.to_string(:normal),
+        "unpriced" => Enum.map(spend.unpriced, &Map.take(&1, [:model, :input_tokens, :output_tokens])),
+        "runs" => Norns.Goals.run_count(goal),
+        "metric_series" => Norns.Goals.metric_series(goal),
+        "recent_changes" => goal |> Norns.Goals.entries(limit: 20) |> Enum.map(&Norns.Goals.describe_entry/1)
+      })
+    else
+      base
+    end
+  end
+
   defp agent_ref(%Norns.Agents.Agent{} = agent), do: %{id: agent.id, slug: agent.slug, name: agent.name}
   defp agent_ref(_), do: nil
 

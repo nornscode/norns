@@ -1,0 +1,202 @@
+defmodule NornsWeb.GoalComponents do
+  @moduledoc """
+  The parts of a goal's page (`Norns.Goals`): the metric over time, the
+  milestones, the status note and the log. Shared by the dashboard's goal
+  page and, later, the public one.
+  """
+  use Phoenix.Component
+
+  import NornsWeb.Time
+
+  alias NornsWeb.AgentLive
+
+  attr :series, :list, required: true, doc: "[%{at: DateTime, value: number}], oldest first"
+  attr :metric, :map, required: true
+  attr :started_at, :any, default: nil
+  attr :deadline, :any, default: nil
+  attr :id, :string, default: "goal-metric"
+
+  # A line of the metric's readings over the goal's time span, with the target
+  # as a dashed line. Time runs from the goal's start to its deadline (or the
+  # last reading), so the gap to the right is the time left.
+  def metric_chart(assigns) do
+    assigns = assign(assigns, chart: chart(assigns), current: assigns.series |> List.last() |> then(&(&1 && &1.value)))
+
+    ~H"""
+    <div id={@id} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
+      <div class="flex flex-wrap items-baseline gap-x-3 mb-2">
+        <span class="text-xs text-gray-500"><%= @metric["name"] %><%= if @metric["unit"], do: " (#{@metric["unit"]})" %></span>
+        <span class="text-2xl font-semibold text-gray-900 dark:text-white"><%= AgentLive.fmt_value(@current) %></span>
+        <%= if @metric["target"] do %>
+          <span class="text-xs text-gray-500">target <%= AgentLive.fmt_value(@metric["target"]) %><%= if @metric["direction"] == "down", do: " or lower", else: " or higher" %></span>
+        <% end %>
+        <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
+      </div>
+      <%= if @chart do %>
+        <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
+          <line x1="40" y1="140" x2="595" y2="140" class="stroke-gray-300 dark:stroke-gray-700" stroke-width="1" />
+          <text x="36" y={@chart.y_top + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.max) %></text>
+          <text x="36" y="144" text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.min) %></text>
+          <%= if @chart.target_y do %>
+            <line x1="40" y1={@chart.target_y} x2="595" y2={@chart.target_y} class="stroke-green-500" stroke-width="1" stroke-dasharray="4 4" />
+            <text x="595" y={@chart.target_y - 4} text-anchor="end" class="fill-green-600 dark:fill-green-400 text-[10px]">target</text>
+          <% end %>
+          <polyline points={@chart.points} fill="none" class="stroke-blue-500" stroke-width="2" vector-effect="non-scaling-stroke" />
+          <%= for {x, y} <- @chart.dots do %>
+            <circle cx={x} cy={y} r="2.5" class="fill-blue-500" />
+          <% end %>
+        </svg>
+        <div class="flex justify-between text-[11px] text-gray-500 pl-10">
+          <span><.local_time id={"#{@id}-from"} at={@chart.from} format="date" /></span>
+          <span><.local_time id={"#{@id}-to"} at={@chart.to} format="date" /></span>
+        </div>
+      <% else %>
+        <p class="text-xs text-gray-500">No readings yet. The subagent records them with goal_update.</p>
+      <% end %>
+    </div>
+    """
+  end
+
+  defp chart(%{series: []}), do: nil
+
+  defp chart(%{series: series, metric: metric} = assigns) do
+    values = Enum.map(series, & &1.value)
+    target = metric["target"]
+    lo = Enum.min([0 | values])
+    hi = Enum.max(values ++ List.wrap(target))
+    hi = if hi == lo, do: lo + 1, else: hi
+
+    from = assigns.started_at || hd(series).at
+    to = latest([assigns.deadline, List.last(series).at])
+    span = max(DateTime.diff(to, from), 1)
+
+    x = fn at -> 40 + 555 * min(max(DateTime.diff(at, from), 0), span) / span end
+    y = fn v -> 140 - 125 * (v - lo) / (hi - lo) end
+
+    dots = Enum.map(series, &{Float.round(x.(&1.at) / 1, 1), Float.round(y.(&1.value) / 1, 1)})
+
+    %{
+      points: Enum.map_join(dots, " ", fn {a, b} -> "#{a},#{b}" end),
+      dots: dots,
+      target_y: target && Float.round(y.(target) / 1, 1),
+      y_top: 15,
+      min: lo,
+      max: hi,
+      from: from,
+      to: to
+    }
+  end
+
+  defp latest(times) do
+    times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime)
+  end
+
+  attr :milestones, :list, required: true
+  attr :run_link, :any, default: nil, doc: "fn run_id -> path, or nil for no links"
+  attr :can_decide, :boolean, default: false, doc: "show approve / send back on milestones awaiting approval"
+
+  def milestones(assigns) do
+    assigns = assign(assigns, shown: Enum.reject(assigns.milestones, &(&1.status == "dropped")))
+
+    ~H"""
+    <ol id="goal-milestones" class="space-y-1">
+      <%= for m <- @shown do %>
+        <li id={"milestone-#{m.id}"} class="flex gap-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
+          <span class={["mt-0.5 w-4 h-4 shrink-0 rounded-full border flex items-center justify-center text-[10px]",
+            case m.status do
+              "done" -> "bg-green-500 border-green-500 text-white"
+              "checking" -> "border-blue-500 border-dashed"
+              "awaiting_approval" -> "border-yellow-500 bg-yellow-100 dark:bg-yellow-900/40"
+              _ -> "border-gray-400 dark:border-gray-600"
+            end]}>
+            <%= if m.status == "done", do: "✓" %>
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-baseline gap-x-3">
+              <span class="text-sm text-gray-900 dark:text-white"><%= m.title %></span>
+              <%= if m.status == "checking" do %><span class="text-xs text-blue-600 dark:text-blue-400">being checked</span><% end %>
+              <%= if m.status == "awaiting_approval" do %><span class="text-xs text-yellow-700 dark:text-yellow-400">awaiting approval</span><% end %>
+              <%= if m.needs_approval && m.status == "pending" do %><span class="text-xs text-gray-500">needs approval</span><% end %>
+              <%= if m.due_at && m.status != "done" do %>
+                <span class="text-xs text-gray-500">due <.local_time id={"milestone-#{m.id}-due"} at={m.due_at} format="date" /></span>
+              <% end %>
+              <%= if m.completed_at do %>
+                <span class="text-xs text-gray-500">done <.local_time id={"milestone-#{m.id}-done"} at={m.completed_at} format="date" />
+                  <%= if m.completed_by_run_id && @run_link do %>
+                    · <.link navigate={@run_link.(m.completed_by_run_id)} class="hover:text-gray-700 dark:hover:text-gray-300">run #<%= m.completed_by_run_id %></.link>
+                  <% end %>
+                </span>
+              <% end %>
+            </div>
+            <%= if m.check do %><p class="text-xs text-gray-500 mt-0.5">Check: <%= m.check %></p><% end %>
+            <%= if m.evidence do %><p class="text-xs text-gray-700 dark:text-gray-300 mt-1 whitespace-pre-wrap break-words"><%= m.evidence %></p><% end %>
+            <%= if m.check_result do %>
+              <p class={["text-xs mt-1 whitespace-pre-wrap break-words", if(m.status == "pending", do: "text-red-700 dark:text-red-400", else: "text-gray-500")]}><%= if m.status == "pending", do: "Sent back: ", else: "Checker: " %><%= m.check_result %></p>
+            <% end %>
+            <%= if m.approved_by do %><p class="text-xs text-gray-500 mt-0.5">Approved by <%= m.approved_by %></p><% end %>
+            <%= if @can_decide and m.status == "awaiting_approval" do %>
+              <div class="flex gap-2 mt-2">
+                <button id={"approve-#{m.id}"} phx-click="decide" phx-value-id={m.id} phx-value-approve="true" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-1 rounded">Approve</button>
+                <button id={"send-back-#{m.id}"} phx-click="decide" phx-value-id={m.id} phx-value-approve="false" class="text-xs border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-500 px-3 py-1 rounded">Send back</button>
+              </div>
+            <% end %>
+          </div>
+        </li>
+      <% end %>
+    </ol>
+    <%= if @shown == [] do %><p class="text-xs text-gray-500">No milestones yet.</p><% end %>
+    """
+  end
+
+  attr :entries, :list, required: true
+  attr :run_link, :any, default: nil
+
+  # The goal's log, newest first: one line per change.
+  def log(assigns) do
+    ~H"""
+    <ul id="goal-log" class="divide-y divide-gray-200 dark:divide-gray-800 border border-gray-200 dark:border-gray-800 rounded">
+      <%= for e <- @entries do %>
+        <li id={"entry-#{e.id}"} class="px-3 py-2 flex flex-col sm:flex-row gap-x-3 gap-y-0.5">
+          <span class="text-xs text-gray-500 sm:w-40 shrink-0"><.local_time id={"entry-#{e.id}-at"} at={e.inserted_at} /></span>
+          <span class="text-xs text-gray-500 sm:w-20 shrink-0"><%= e.kind %></span>
+          <span class="text-xs text-gray-800 dark:text-gray-200 min-w-0 flex-1 whitespace-pre-wrap break-words"><%= entry_text(e) %></span>
+          <span class="text-xs text-gray-500 shrink-0">
+            <%= cond do %>
+              <% e.run_id && @run_link -> %><.link navigate={@run_link.(e.run_id)} class="hover:text-gray-700 dark:hover:text-gray-300">run #<%= e.run_id %></.link>
+              <% e.by -> %><%= e.by %>
+              <% true -> %>
+            <% end %>
+          </span>
+        </li>
+      <% end %>
+    </ul>
+    <%= if @entries == [] do %><p class="text-xs text-gray-500">Nothing yet.</p><% end %>
+    """
+  end
+
+  @doc "One log entry as a line of text."
+  def entry_text(%{kind: "created", data: d}), do: "Goal set: #{d["title"]}"
+  def entry_text(%{kind: "note", data: d}), do: d["text"] || ""
+  def entry_text(%{kind: "metric", data: d}), do: "Reading: #{AgentLive.fmt_value(d["value"])}"
+  def entry_text(%{kind: "status", data: d}), do: "#{d["from"]} → #{d["to"]}#{if d["reason"], do: " (#{d["reason"]})"}"
+  def entry_text(%{kind: "edit", data: d}), do: "Changed #{Enum.join(d["fields"] || [], ", ")}"
+  def entry_text(%{kind: "budget", data: d}), do: d["message"] || "Budget"
+
+  def entry_text(%{kind: "review", data: d}), do: d["text"] || ""
+  def entry_text(%{kind: "check", data: d}), do: "#{if d["pass"], do: "Passed", else: "Failed"}: #{d["title"]} — #{d["reason"]}"
+
+  def entry_text(%{kind: "milestone", data: %{"action" => "submitted"} = d}),
+    do: "Submitted: #{d["title"]}#{if d["evidence"], do: " — #{d["evidence"]}"}"
+
+  def entry_text(%{kind: "milestone", data: %{"action" => "done"} = d}),
+    do: "Done: #{d["title"]}#{if d["evidence"], do: " — #{d["evidence"]}"}"
+
+  def entry_text(%{kind: "milestone", data: %{"action" => "plan"} = d}) do
+    added = Enum.map(d["added"] || [], &"+ #{&1["title"]}")
+    dropped = Enum.map(d["dropped"] || [], &"− #{&1["title"]}")
+    Enum.join(added ++ dropped, "\n")
+  end
+
+  def entry_text(%{kind: "milestone", data: d}), do: "#{String.capitalize(d["action"] || "")}: #{d["title"]}"
+  def entry_text(%{data: d}), do: inspect(d)
+end
