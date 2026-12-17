@@ -40,10 +40,7 @@
         <span class="text-gray-700 dark:text-gray-300"><%= @current_account.name %></span>
       </div>
       <div class="flex items-center gap-4">
-        <button onclick="toggleTheme()" class="hover:text-gray-700 dark:hover:text-gray-300">
-          <span class="dark:hidden">dark</span>
-          <span class="hidden dark:inline">light</span>
-        </button>
+        <.theme_toggle class="hover:text-gray-700 dark:hover:text-gray-300" />
         <form :if={assigns[:current_account] && @current_account} method="post" action="/sign-out">
           <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
           <button type="submit" class="hover:text-gray-700 dark:hover:text-gray-300">sign out</button>
