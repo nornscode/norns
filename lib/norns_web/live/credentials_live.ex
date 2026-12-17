@@ -13,7 +13,7 @@ defmodule NornsWeb.CredentialsLive do
 
   @impl true
   def mount(_params, session, socket) do
-    socket = assign(socket, page_title: "Credentials", form_error: nil)
+    socket = assign(socket, page_title: "Credentials", form_error: nil, form_kind: "secret")
 
     case load_account(session) do
       {:ok, account} ->
@@ -30,18 +30,25 @@ defmodule NornsWeb.CredentialsLive do
       (params["hosts"] || "")
       |> String.split([",", " ", "\n"], trim: true)
 
+    kind = if params["kind"] == "github_app", do: "github_app", else: "secret"
+
     attrs = %{
       "account_id" => socket.assigns.account.id,
       "agent_id" => blank_to_nil(params["agent_id"]),
       "name" => String.trim(params["name"] || ""),
-      "hosts" => hosts
+      "hosts" => if(kind == "github_app", do: [], else: hosts),
+      "kind" => kind,
+      "app_id" => blank_to_nil(params["app_id"])
     }
 
     case Credentials.create_credential(attrs, blank_to_nil(params["secret"])) do
-      {:ok, _} -> {:noreply, socket |> assign(form_error: nil) |> load()}
+      {:ok, _} -> {:noreply, socket |> assign(form_error: nil, form_kind: "secret") |> load()}
       {:error, changeset} -> {:noreply, assign(socket, form_error: errors(changeset))}
     end
   end
+
+  def handle_event("kind", params, socket),
+    do: {:noreply, assign(socket, form_kind: if(params["kind"] == "github_app", do: "github_app", else: "secret"))}
 
   def handle_event("delete", %{"id" => id}, socket) do
     case Credentials.get_credential(socket.assigns.account.id, id) do
@@ -147,13 +154,21 @@ defmodule NornsWeb.CredentialsLive do
         </div>
       <% end %>
 
-      <form phx-submit="create" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 space-y-3 max-w-2xl">
+      <form phx-submit="create" phx-change="kind" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 space-y-3 max-w-2xl">
         <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Add a credential</h2>
         <div class="flex flex-wrap gap-3">
           <div>
             <label class="text-xs text-gray-500 block mb-1">Name</label>
             <input type="text" name="name" required placeholder="github"
               class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+          </div>
+          <div>
+            <label class="text-xs text-gray-500 block mb-1">Kind</label>
+            <select name="kind"
+              class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+              <option value="secret" selected={@form_kind == "secret"}>secret</option>
+              <option value="github_app" selected={@form_kind == "github_app"}>GitHub App</option>
+            </select>
           </div>
           <div>
             <label class="text-xs text-gray-500 block mb-1">Agent</label>
@@ -166,16 +181,34 @@ defmodule NornsWeb.CredentialsLive do
             </select>
           </div>
         </div>
-        <div>
-          <label class="text-xs text-gray-500 block mb-1">Allowed hosts</label>
-          <input type="text" name="hosts" required placeholder="api.github.com, uploads.github.com"
-            class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
-        </div>
-        <div>
-          <label class="text-xs text-gray-500 block mb-1">Secret</label>
-          <input type="password" name="secret" required autocomplete="off"
-            class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
-        </div>
+        <%= if @form_kind == "github_app" do %>
+          <div>
+            <label class="text-xs text-gray-500 block mb-1">App ID</label>
+            <input type="text" name="app_id" required inputmode="numeric" placeholder="123456"
+              class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+          </div>
+          <div>
+            <label class="text-xs text-gray-500 block mb-1">Private key (the App's .pem file)</label>
+            <textarea name="secret" required rows="4" autocomplete="off" spellcheck="false"
+              placeholder="-----BEGIN RSA PRIVATE KEY-----"
+              class="w-full font-mono text-xs bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-gray-900 dark:text-white"></textarea>
+            <p class="text-xs text-gray-500 mt-1">
+              Sent to api.github.com only. Norns mints a token per request, for the repositories in the
+              tool's <code>repos</code> setting and no others.
+            </p>
+          </div>
+        <% else %>
+          <div>
+            <label class="text-xs text-gray-500 block mb-1">Allowed hosts</label>
+            <input type="text" name="hosts" required placeholder="api.github.com, uploads.github.com"
+              class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+          </div>
+          <div>
+            <label class="text-xs text-gray-500 block mb-1">Secret</label>
+            <input type="password" name="secret" required autocomplete="off"
+              class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+          </div>
+        <% end %>
         <%= if @form_error do %>
           <p class="text-xs text-red-600"><%= @form_error %></p>
         <% end %>
@@ -187,6 +220,7 @@ defmodule NornsWeb.CredentialsLive do
   end
 
   defp kind_label(%Credential{oauth_provider: p}) when is_binary(p), do: "sign-in per person"
+  defp kind_label(%Credential{kind: "github_app"}), do: "GitHub App"
   defp kind_label(%Credential{}), do: "secret"
 
   defp result(%{"denied" => reason}), do: "denied: " <> String.replace(reason, "_", " ")

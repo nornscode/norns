@@ -30,5 +30,7 @@ config :norns, :run_webhook_req_options, plug: {Req.Test, Norns.Runs.RunWebhooks
 config :norns, :oauth_req_options, plug: Norns.OAuthStub
 config :norns, :public_url, "https://norns.test"
 config :norns, :gateway_req_options, plug: NornsWeb.GatewayStub
+# A GitHub App credential's installation and token calls (same stub).
+config :norns, :github_app_req_options, plug: NornsWeb.GatewayStub
 
 config :logger, level: :warning

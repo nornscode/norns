@@ -9,6 +9,11 @@ defmodule Norns.Credentials.Credential do
 
   `agent_id` narrows which Agent's subagents may use it; nil lets any Agent
   of the Account.
+
+  `kind` is "secret" (the secret is sent as-is) or "github_app" (the secret
+  is a GitHub App's private key, kept with its `app_id`; the gateway mints a
+  short installation token per request, for the repositories in the tool's
+  pack settings only: `Norns.Credentials.GitHubApp`).
   """
 
   use Ecto.Schema
@@ -18,6 +23,7 @@ defmodule Norns.Credentials.Credential do
     field(:name, :string)
     field(:secret, :binary, redact: true)
     field(:oauth_provider, :string)
+    field(:kind, :string, default: "secret")
     field(:hosts, {:array, :string}, default: [])
     field(:last_used_at, :utc_datetime_usec)
 
@@ -27,11 +33,15 @@ defmodule Norns.Credentials.Credential do
     timestamps(type: :utc_datetime_usec)
   end
 
+  @kinds ~w(secret github_app)
+
   @host ~r/\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?\z/
 
   def changeset(credential, attrs) do
     credential
-    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts])
+    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts, :kind])
+    |> validate_inclusion(:kind, @kinds)
+    |> default_github_hosts()
     |> update_change(:hosts, fn hosts -> hosts |> Enum.map(&String.downcase(String.trim(&1))) |> Enum.uniq() end)
     |> validate_required([:account_id, :name])
     |> validate_format(:name, ~r/\A[a-z0-9][a-z0-9_-]{0,62}\z/,
@@ -39,6 +49,7 @@ defmodule Norns.Credentials.Credential do
     )
     |> validate_format(:oauth_provider, ~r/\A[a-z0-9][a-z0-9_-]{0,62}\z/)
     |> validate_hosts_present()
+    |> validate_github_hosts()
     |> validate_change(:hosts, fn :hosts, hosts ->
       case Enum.reject(hosts, &Regex.match?(@host, &1)) do
         [] -> []
@@ -49,6 +60,19 @@ defmodule Norns.Credentials.Credential do
     |> foreign_key_constraint(:agent_id)
   end
 
+  # A GitHub App's tokens only ever go to GitHub's API.
+  defp default_github_hosts(changeset) do
+    if get_field(changeset, :kind) == "github_app" and get_field(changeset, :hosts) in [nil, []],
+      do: put_change(changeset, :hosts, ["api.github.com"]),
+      else: changeset
+  end
+
+  defp validate_github_hosts(changeset) do
+    if get_field(changeset, :kind) == "github_app" and get_field(changeset, :hosts) != ["api.github.com"],
+      do: add_error(changeset, :hosts, "a GitHub App credential is sent to api.github.com only"),
+      else: changeset
+  end
+
   defp validate_hosts_present(changeset) do
     case get_field(changeset, :hosts) do
       [_ | _] -> changeset
@@ -57,5 +81,6 @@ defmodule Norns.Credentials.Credential do
   end
 
   def kind(%__MODULE__{oauth_provider: p}) when is_binary(p), do: "oauth"
+  def kind(%__MODULE__{kind: "github_app"}), do: "github_app"
   def kind(%__MODULE__{}), do: "secret"
 end

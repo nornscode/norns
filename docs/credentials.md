@@ -30,6 +30,22 @@ secret: the gateway uses the run's caller's own OAuth token from that
 provider (`Norns.OAuth.token_for/4`). A run that acts for no person is
 refused; a person who has not connected gets a 401 with `connect_url`.
 
+### A GitHub App
+
+`{"name": "github-app", "kind": "github_app", "app_id": "123456", "agent": "pls", "secret": "<the App's .pem>"}`
+keeps a GitHub App's private key. Its hosts are `api.github.com` only. The
+gateway never sends the key: for each request it mints an installation token
+for just the repositories that request is about, read from the path
+(`/repos/<owner>/<name>/...`) or from the `repo:` qualifiers of a
+`/search/...` query, and swaps that in (`Norns.Credentials.GitHubApp`).
+
+Those repositories must be in the tool's pack settings (`settings.repos`,
+set by the subagent's definition), which ride in the stand-in. A request
+for any other repository, or one with no repository in it, is refused; with
+no `repos` in settings, every request is. Tokens are cached until five
+minutes before GitHub expires them. `PATCH` with a new `secret` rotates the
+key and keeps the `app_id`.
+
 ## Using one
 
 Name it on the subagent: `model_config.tools.credentials: ["github"]`

@@ -654,6 +654,8 @@ defmodule Norns.Subagents.Process do
     if has_async do
       worker_pending =
         Enum.map(all_async_blocks, fn tc ->
+          settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]))
+
           credentials =
             Norns.Credentials.stand_ins(
               state.account_id,
@@ -663,7 +665,8 @@ defmodule Norns.Subagents.Process do
                 run_id: state.run.id,
                 task_id: tc["id"],
                 caller: state.run.caller,
-                owners: state.subagent_def.caller_policy.owners
+                owners: state.subagent_def.caller_policy.owners,
+                settings: settings
               }
             )
 
@@ -674,7 +677,7 @@ defmodule Norns.Subagents.Process do
               run_id: state.run.id,
               caller: state.run.caller,
               credentials: credentials,
-              settings: ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"])),
+              settings: settings,
               gard: tool_gard(offered, tc, state),
               agent: subagent_agent(state),
               idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
