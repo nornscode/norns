@@ -174,6 +174,8 @@ defmodule NornsWeb.Router do
     delete "/oauth/grants/:id", OAuthProviderController, :revoke_grant
     # Credentials: secrets tools use through the gateway without seeing
     # them. The secret is write-only.
+    # Stand-ins for a worker's work outside any run (a card's Send, a mail watch).
+    post "/credentials/stand-ins", CredentialController, :stand_ins
     resources "/credentials", CredentialController, only: [:create, :index, :show, :update, :delete]
 
     resources "/triggers", TriggerController, only: [:create, :index, :show, :update, :delete] do

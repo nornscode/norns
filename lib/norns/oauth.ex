@@ -500,12 +500,12 @@ defmodule Norns.OAuth do
   # Who signed in: an email where the provider gives one, else a login or id.
   defp identity(%Provider{userinfo_url: nil}, _token), do: nil
 
-  defp identity(%Provider{userinfo_url: url}, token) do
+  defp identity(%Provider{userinfo_url: url} = provider, token) do
     opts =
       [url: url, auth: {:bearer, token}, retry: false]
       |> Keyword.merge(Application.get_env(:norns, :oauth_req_options, []))
 
-    case Req.get(Req.new(opts)) do
+    case userinfo_request(provider, opts) do
       {:ok, %Req.Response{status: 200, body: %{} = body}} ->
         body["email"] || body["login"] || body["preferred_username"] || body["sub"] ||
           (body["id"] && to_string(body["id"]))
@@ -514,6 +514,10 @@ defmodule Norns.OAuth do
         nil
     end
   end
+
+  # Dropbox answers userinfo only to a POST with a JSON body.
+  defp userinfo_request(%Provider{preset: "dropbox"}, opts), do: Req.post(Req.new(Keyword.put(opts, :json, %{})))
+  defp userinfo_request(_provider, opts), do: Req.get(Req.new(opts))
 
   # PKCE: the verifier is derived from the link's nonce and the server's
   # secret, so it is never in the browser and needs no storage.

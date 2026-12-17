@@ -16,7 +16,7 @@ them, and only be used when a run is acting for them.
 Two tables, one sign-in link, one tool flag.
 
 * **OAuth app** (`oauth_providers`): an Account registers a client id and
-  secret once per service (`google`, `microsoft`, `github`, or a custom one
+  secret once per service (`google`, `microsoft`, `dropbox`, `github`, or a custom one
   with its own URLs and scopes). Optionally kept to one Agent. The secret is
   encrypted with `Norns.Connections.Vault`.
 * **Grant** (`oauth_grants`): one per (Agent, app, person). `person_id` is

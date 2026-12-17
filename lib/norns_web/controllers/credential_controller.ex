@@ -57,6 +57,36 @@ defmodule NornsWeb.CredentialController do
     end
   end
 
+  @doc """
+  `POST /api/v2/credentials/stand-ins` `{"agent", "credentials": [names],
+  "person"}`: stand-ins for work the Agent's worker does outside any run
+  (`Norns.Credentials.outside_run_stand_ins/4`). `person` defaults to the
+  first `person:` owner of a subagent that names them.
+  """
+  def stand_ins(conn, params) do
+    names = List.wrap(params["credentials"]) |> Enum.filter(&is_binary/1)
+    person = if is_binary(params["person"]) and params["person"] != "", do: params["person"]
+
+    with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params),
+         {:ok, data} <-
+           Norns.Credentials.outside_run_stand_ins(conn.assigns.current_account.id, agent.id, names, person) do
+      json(conn, %{data: Map.merge(data, %{"agent_id" => agent.id, "expires_in" => 300})})
+    else
+      {:error, message} when is_binary(message) ->
+        conn |> put_status(422) |> json(%{error: %{agent: [message]}})
+
+      {:error, reason, name} ->
+        message =
+          case reason do
+            :not_used -> "no live subagent of this agent names credential #{inspect(name)}"
+            :no_owner -> "no person owns a subagent that names credential #{inspect(name)}"
+            :not_owner -> "that person doesn't own a subagent that names credential #{inspect(name)}"
+          end
+
+        conn |> put_status(422) |> json(%{error: %{credentials: [message]}})
+    end
+  end
+
   # A key over every agent may leave the agent out: any Agent may then use
   # the credential. A narrower key's credential belongs to one of its agents.
   defp credential_agent(conn, params) do

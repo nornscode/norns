@@ -19,6 +19,15 @@ defmodule Norns.OAuth.Presets do
       userinfo_url: "https://graph.microsoft.com/oidc/userinfo",
       scopes: ["openid", "email", "offline_access"]
     },
+    # Dropbox's sign-in is OpenID Connect too; its userinfo is a POST
+    # (`Norns.OAuth`). `offline` asks for a refresh token.
+    "dropbox" => %{
+      authorize_url: "https://www.dropbox.com/oauth2/authorize",
+      token_url: "https://api.dropboxapi.com/oauth2/token",
+      userinfo_url: "https://api.dropboxapi.com/2/openid/userinfo",
+      scopes: ["openid", "email", "account_info.read"],
+      auth_params: %{"token_access_type" => "offline"}
+    },
     "github" => %{
       authorize_url: "https://github.com/login/oauth/authorize",
       token_url: "https://github.com/login/oauth/access_token",

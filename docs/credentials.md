@@ -74,6 +74,23 @@ run, tool call and caller. It lasts 330 seconds, a little longer than a
 tool task's timeout. It is useless outside the gateway and against any
 other host.
 
+## Outside a run
+
+Some of an Agent's work happens with no run: an owner's Send on a card
+the worker posted, a mail watch, a webhook from the provider. The worker
+asks for stand-ins itself:
+
+    POST /api/v2/credentials/stand-ins
+    {"agent": "pls", "credentials": ["google"], "person": "owner-id"}
+
+    {"data": {"person": "owner-id", "stand_ins": {"google": "nst_..."}, "expires_in": 300}}
+
+Each credential must be named by a live subagent of the Agent, and the
+person must be a `person:` owner of that subagent (left out: the first
+such owner). So a worker reaches only the sign-ins its own definition
+already uses, and only its owners'. The key must cover the Agent. With no
+run to record on, uses are logged by the server instead.
+
 ## Not yet
 
 - Stand-ins in request bodies (some token-exchange APIs) are not swapped.
