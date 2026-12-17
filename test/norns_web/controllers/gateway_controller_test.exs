@@ -91,6 +91,8 @@ defmodule NornsWeb.GatewayControllerTest do
       |> json_response(200)
 
     assert body["query"] == "access_token=ghp_real_secret"
+    assert body["method"] == "GET"
+    assert body["body"] == ""
     assert body["authorization"] == ["Basic " <> Base.encode64("x-access-token:ghp_real_secret")]
   end
 
