@@ -42,4 +42,30 @@ defmodule NornsWeb.CredentialsLiveTest do
     view |> element(~s(button[phx-value-id="#{id}"])) |> render_click()
     assert Credentials.get_credential(account.id, "stripe") == nil
   end
+
+  test "shows personal sign-ins and revokes one", %{conn: conn, account: account} do
+    {:ok, agent} = Norns.Agents.create_agent(account.id, %{"slug" => "pa", "name" => "pa"})
+
+    {:ok, provider} =
+      Norns.OAuth.create_provider(
+        %{"account_id" => account.id, "name" => "google", "preset" => "google", "client_id" => "cid",
+          "scopes" => ["https://www.googleapis.com/auth/gmail.readonly"]},
+        "sec"
+      )
+
+    grant =
+      %Norns.OAuth.Grant{}
+      |> Norns.OAuth.Grant.changeset(%{account_id: account.id, agent_id: agent.id, provider_id: provider.id,
+        person_id: "owner", identity: "me@example.com"})
+      |> Norns.Repo.insert!()
+
+    {:ok, view, html} = live(conn, "/credentials")
+    assert html =~ "Personal sign-ins"
+    assert html =~ "gmail.readonly"
+    assert html =~ "me@example.com"
+
+    view |> element(~s(button[phx-click="revoke_grant"][phx-value-id="#{grant.id}"])) |> render_click()
+    assert Norns.OAuth.get_grant(account.id, grant.id) == nil
+    refute render(view) =~ "me@example.com"
+  end
 end
