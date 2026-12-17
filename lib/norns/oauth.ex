@@ -7,7 +7,7 @@ defmodule Norns.OAuth do
     * `Norns.OAuth.Provider` — an OAuth app the Account registers.
     * `Norns.OAuth.Grant` — one person's tokens for one app on one Agent,
       keyed by the run's verified principal (`Norns.Runs.Caller`).
-    * `sign_in_link/5` → `/oauth/start/:token` → the provider →
+    * `sign_in_link/5` → `/s/:code` → the provider →
       `/oauth/callback` (`complete/2`).
     * `token_for/4` — the access token for a person, refreshed when close to
       expiry. The refresh token never leaves here. The credential gateway
@@ -24,7 +24,7 @@ defmodule Norns.OAuth do
 
   alias Norns.Repo
   alias Norns.Connections.Vault
-  alias Norns.OAuth.{Grant, Presets, Provider}
+  alias Norns.OAuth.{Grant, Link, Presets, Provider}
   alias Norns.Runs.Caller
 
   @link_max_age 15 * 60
@@ -322,9 +322,9 @@ defmodule Norns.OAuth do
   # ------------------------------------------------------------ sign-in
 
   @doc """
-  A link the person opens to sign `provider` in for `agent_id`. Signed,
-  valid for 15 minutes, bound to the person and, when given, the run parked
-  waiting for it.
+  A short link the person opens to sign `provider` in for `agent_id`
+  (`<base>/s/<code>`). Stored, valid for 15 minutes, used once, bound to
+  the person and, when given, the run parked waiting for it.
   """
   def sign_in_link(
         account_id,
@@ -333,29 +333,77 @@ defmodule Norns.OAuth do
         %{"id" => person_id} = person,
         run_id \\ nil
       ) do
-    token =
-      Phoenix.Token.sign(endpoint(), "oauth link", %{
-        "a" => account_id,
-        "g" => agent_id,
-        "p" => provider.id,
-        "i" => person_id,
-        "n" => person["name"],
-        "r" => run_id,
-        "x" => Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-      })
+    code = Link.new_code()
+    now = DateTime.utc_now()
 
-    base_url() <> "/oauth/start/" <> token
+    # Expired links are never read again.
+    from(l in Link, where: l.expires_at < ^DateTime.add(now, -3600)) |> Repo.delete_all()
+
+    Repo.insert!(%Link{
+      account_id: account_id,
+      agent_id: agent_id,
+      provider_id: provider.id,
+      code_hash: Link.hash(code),
+      person_id: person_id,
+      person_name: person["name"],
+      run_id: run_id,
+      nonce: Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false),
+      expires_at: DateTime.add(now, @link_max_age)
+    })
+
+    base_url() <> "/s/" <> code
   end
 
-  @doc "What a sign-in link is for: `{:ok, link, provider, agent}` or `{:error, :invalid | :expired}`."
-  def verify_link(token) do
-    with {:ok, link} <-
-           Phoenix.Token.verify(endpoint(), "oauth link", token, max_age: @link_max_age),
+  @doc """
+  What a sign-in link is for: `{:ok, link, provider, agent}` or
+  `{:error, :invalid | :expired | :used}`. Reading it does not use it up
+  (chat apps fetch links to preview them); `claim_link/1` does.
+  """
+  def verify_link(code) when is_binary(code) do
+    with %Link{} = row <- Repo.get_by(Link, code_hash: Link.hash(code)) || {:error, :invalid},
+         :ok <- usable(row),
          %Provider{} = provider <-
-           Repo.get_by(Provider, id: link["p"], account_id: link["a"]) || {:error, :invalid},
-         %{} = agent <- Norns.Agents.get_agent(link["a"], link["g"]) || {:error, :invalid} do
-      {:ok, link, provider, agent}
+           Repo.get_by(Provider, id: row.provider_id, account_id: row.account_id) || {:error, :invalid},
+         %{} = agent <- Norns.Agents.get_agent(row.account_id, row.agent_id) || {:error, :invalid} do
+      {:ok, link_claims(row), provider, agent}
     end
+  end
+
+  def verify_link(_code), do: {:error, :invalid}
+
+  @doc "Like `verify_link/1`, and marks the link used, so a second visit is refused."
+  def claim_link(code) do
+    with {:ok, link, provider, agent} <- verify_link(code) do
+      now = DateTime.utc_now()
+
+      {count, _} =
+        from(l in Link,
+          where: l.code_hash == ^Link.hash(code) and is_nil(l.used_at) and l.expires_at > ^now
+        )
+        |> Repo.update_all(set: [used_at: now])
+
+      if count == 1, do: {:ok, link, provider, agent}, else: {:error, :used}
+    end
+  end
+
+  defp usable(%Link{used_at: %DateTime{}}), do: {:error, :used}
+
+  defp usable(%Link{expires_at: expires_at}) do
+    if DateTime.compare(expires_at, DateTime.utc_now()) == :gt, do: :ok, else: {:error, :expired}
+  end
+
+  # The claims the sign-in carries on through the provider, in the shape the
+  # signed token had, so `authorize_url/2` and `complete/2` are unchanged.
+  defp link_claims(%Link{} = row) do
+    %{
+      "a" => row.account_id,
+      "g" => row.agent_id,
+      "p" => row.provider_id,
+      "i" => row.person_id,
+      "n" => row.person_name,
+      "r" => row.run_id,
+      "x" => row.nonce
+    }
   end
 
   @doc "Where to send the browser for a verified link: the provider's consent page."

@@ -1,11 +1,13 @@
 defmodule NornsWeb.OAuthController do
   @moduledoc """
-  The browser half of personal sign-ins (`Norns.OAuth`). Public: the signed
-  link is the credential.
+  The browser half of personal sign-ins (`Norns.OAuth`). Public: the short
+  link's code is the credential.
 
-    * `GET /oauth/start/:token` — says whose account this connects, to
-      which Agent, with a button on to the provider.
-    * `GET /oauth/start/:token/go` — redirects to the provider's consent page.
+    * `GET /s/:code` — says whose account this connects, to which Agent,
+      with a button on to the provider. Chat apps fetch it for previews,
+      so it does not use the link up.
+    * `GET /s/:code/go` — uses the link up and redirects to the provider's
+      consent page.
     * `GET /oauth/callback` — the provider's redirect: keeps the tokens and
       answers the run parked waiting for them.
   """
@@ -20,8 +22,8 @@ defmodule NornsWeb.OAuthController do
   plug(:put_view, html: NornsWeb.OAuthHTML)
   plug(:put_layout, false)
 
-  def start(conn, %{"token" => token}) do
-    case OAuth.verify_link(token) do
+  def start(conn, %{"code" => code}) do
+    case OAuth.verify_link(code) do
       {:ok, link, provider, agent} ->
         render(conn, :start,
           page_title: "Connect #{OAuth.label(provider)}",
@@ -30,7 +32,7 @@ defmodule NornsWeb.OAuthController do
           person_id: link["i"],
           agent: agent.name,
           scopes: provider.scopes || [],
-          go: "/oauth/start/#{token}/go"
+          go: "/s/#{code}/go"
         )
 
       {:error, reason} ->
@@ -38,8 +40,8 @@ defmodule NornsWeb.OAuthController do
     end
   end
 
-  def go(conn, %{"token" => token}) do
-    case OAuth.verify_link(token) do
+  def go(conn, %{"code" => code}) do
+    case OAuth.claim_link(code) do
       {:ok, link, provider, _agent} ->
         redirect(conn, external: OAuth.authorize_url(link, provider))
 
@@ -118,5 +120,6 @@ defmodule NornsWeb.OAuthController do
   end
 
   defp link_error(:expired), do: "This sign-in link has expired. Ask the agent for a new one."
+  defp link_error(:used), do: "This sign-in link was already used. Ask the agent for a new one."
   defp link_error(_), do: "This sign-in link is not valid. Ask the agent for a new one."
 end

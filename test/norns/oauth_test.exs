@@ -26,7 +26,7 @@ defmodule Norns.OAuthTest do
   end
 
   defp sign_in(ctx, person \\ %{"id" => "slack-acme:U1", "name" => "Dana"}) do
-    "https://norns.test/oauth/start/" <> token =
+    "https://norns.test/s/" <> token =
       OAuth.sign_in_link(ctx.account.id, ctx.agent.id, ctx.provider, person, nil)
 
     {:ok, link, provider, _agent} = OAuth.verify_link(token)
@@ -77,7 +77,7 @@ defmodule Norns.OAuthTest do
     assert {:ok, "access-1"} =
              OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
 
-    assert {:error, :not_connected, "https://norns.test/oauth/start/" <> _} =
+    assert {:error, :not_connected, "https://norns.test/s/" <> _} =
              OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U2")
 
     assert {:error, :no_provider} =
@@ -148,10 +148,28 @@ defmodule Norns.OAuthTest do
   end
 
   test "an expired or tampered link is refused", ctx do
-    "https://norns.test/oauth/start/" <> token =
+    "https://norns.test/s/" <> token =
       OAuth.sign_in_link(ctx.account.id, ctx.agent.id, ctx.provider, %{"id" => "p"}, nil)
 
+    assert String.length(token) == 10
     assert {:error, :invalid} = OAuth.verify_link(token <> "x")
+
+    # Only a hash of the code is stored.
+    refute inspect(Repo.all(Norns.OAuth.Link)) =~ token
+
+    Repo.update_all(Norns.OAuth.Link, set: [expires_at: DateTime.add(DateTime.utc_now(), -1)])
+    assert {:error, :expired} = OAuth.verify_link(token)
+  end
+
+  test "a link works once: viewing it does not use it up, going on to the provider does", ctx do
+    "https://norns.test/s/" <> token =
+      OAuth.sign_in_link(ctx.account.id, ctx.agent.id, ctx.provider, %{"id" => "p"}, nil)
+
+    assert {:ok, %{"i" => "p"}, _, _} = OAuth.verify_link(token)
+    assert {:ok, %{"i" => "p"}, _, _} = OAuth.verify_link(token)
+    assert {:ok, _, _, _} = OAuth.claim_link(token)
+    assert {:error, :used} = OAuth.verify_link(token)
+    assert {:error, :used} = OAuth.claim_link(token)
   end
 
   test "who a run's calls act as" do

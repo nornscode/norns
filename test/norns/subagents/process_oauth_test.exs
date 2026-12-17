@@ -120,7 +120,7 @@ defmodule Norns.Subagents.ProcessOAuthTest do
   end
 
   defp connect(ctx, person_id) do
-    "https://norns.test/oauth/start/" <> token =
+    "https://norns.test/s/" <> token =
       OAuth.sign_in_link(
         ctx.account.id,
         ctx.agent.id,
@@ -165,7 +165,7 @@ defmodule Norns.Subagents.ProcessOAuthTest do
     run_id = start(ctx, origin("U1"))
 
     assert_receive {:waiting_for_user, %{question: question}}, 5_000
-    assert question =~ "Connect it here: https://norns.test/oauth/start/"
+    assert question =~ ~r"Connect Google: https://norns.test/s/[2-9a-zA-Z]{10}$"
     refute_received {:tool_task, %{tool_name: "gmail_search"}}
 
     run = wait_for_status(run_id, "waiting")
@@ -173,7 +173,7 @@ defmodule Norns.Subagents.ProcessOAuthTest do
     assert waiting.payload["credential"] == "google"
 
     # Clicking the link: the callback stores the grant and answers the park.
-    [_, token] = Regex.run(~r{/oauth/start/(\S+)}, question)
+    [_, token] = Regex.run(~r{/s/(\S+)}, question)
     {:ok, link, provider, _} = OAuth.verify_link(token)
     assert link["r"] == run_id
 
