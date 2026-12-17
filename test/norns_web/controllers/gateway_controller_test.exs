@@ -231,7 +231,7 @@ defmodule NornsWeb.GatewayControllerTest do
 
     %{"google" => stranger} = stand_in(ctx, ["google"], %{"kind" => "person", "id" => "slack-acme:U9"})
 
-    assert %{"error" => %{"code" => "not_connected", "connect_url" => "https://norns.test/oauth/start/abc"}} =
+    assert %{"error" => %{"code" => "not_connected", "connect_url" => "https://norns.test/s/abc"}} =
              build_conn()
              |> put_req_header("authorization", "Bearer #{stranger}")
              |> get("/gateway/www.googleapis.com/calendar/v3/users/me/calendarList")
@@ -278,7 +278,7 @@ defmodule NornsWeb.GatewayControllerTest do
     assert body["credential"] == "google"
     assert [%{"identity" => "dana@acme.test", "status" => "active", "default" => true},
             %{"identity" => "dana@home.test", "status" => "error", "default" => false}] = body["accounts"]
-    assert body["connect_url"] =~ "/oauth/start/"
+    assert body["connect_url"] =~ "/s/"
 
     assert %{"error" => %{"code" => "not_oauth"}} =
              build_conn()
@@ -293,6 +293,6 @@ defmodule NornsWeb.GatewayControllerTest do
     def token_for(_account_id, _agent_id, provider, "slack-acme:U1", nil), do: {:ok, "ya29.slack-acme:U1.#{provider}"}
     def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", "work@acme.test"), do: {:ok, "ya29.work"}
     def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", _other), do: {:error, :no_such_account}
-    def token_for(_account_id, _agent_id, _provider, _person, _identity), do: {:error, :not_connected, "https://norns.test/oauth/start/abc"}
+    def token_for(_account_id, _agent_id, _provider, _person, _identity), do: {:error, :not_connected, "https://norns.test/s/abc"}
   end
 end

@@ -100,7 +100,9 @@ defmodule NornsWeb.OAuthControllerTest do
     assert html =~ "slack-acme:U1"
     assert html =~ "pls"
 
+    assert path =~ ~r"^/s/[2-9a-zA-Z]{10}$"
     to = ctx.conn |> get(path <> "/go") |> redirected_to(302)
+    assert ctx.conn |> get(path <> "/go") |> html_response(400) =~ "already used"
     assert to =~ "https://accounts.google.com/o/oauth2/v2/auth?"
     state = to |> URI.parse() |> Map.get(:query) |> URI.decode_query() |> Map.fetch!("state")
 
@@ -132,7 +134,7 @@ defmodule NornsWeb.OAuthControllerTest do
   end
 
   test "a bad link or a cancelled consent connects nothing", ctx do
-    assert ctx.conn |> get("/oauth/start/nope") |> html_response(400) =~ "not valid"
+    assert ctx.conn |> get("/s/nope") |> html_response(400) =~ "not valid"
 
     assert ctx.conn
            |> get("/oauth/callback", %{"state" => "x", "error" => "access_denied"})

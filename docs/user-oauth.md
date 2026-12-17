@@ -56,10 +56,13 @@ When a run calls a flagged tool and the person has no grant:
 
 1. For a tool that declared the credential, core does not dispatch the call. It parks the run on it, the way
    `ask_human` parks, with the question "To do that I need access to your
-   Google account. Connect it here: <link>". Channel runs send that to the
+   Google account. Connect Google: <link>". Channel runs send that to the
    person through the connection, like any `ask_human` question.
-2. The link is a signed, 15-minute token bound to the Account, Agent, app
-   and person (`/oauth/start/:token`). The page says who it connects
+2. The link is short (`/s/<code>`, 10 characters) and stands for a stored
+   record bound to the Account, Agent, app, person and parked run (only a
+   hash of the code is kept). It lasts 15 minutes and works once: opening
+   the page doesn't use it (chat apps fetch links for previews), going on
+   to the provider does. The page says who it connects
    ("Connect Google for Dana (slack-acme:U123) on pls") before sending the
    browser to the provider, with PKCE.
 3. `/oauth/callback` exchanges the code, stores the grant and answers the

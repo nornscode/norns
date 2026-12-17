@@ -63,19 +63,19 @@ defmodule NornsWeb.Router do
   # tool is an /api/v2 action under the key's scope; see NornsWeb.MCP.
   forward "/mcp", NornsWeb.MCP
 
-  # Personal sign-in pages (Norns.OAuth): public, the signed link is the
+  # Personal sign-in pages (Norns.OAuth): public, the short link is the
   # credential. No session, no dashboard auth.
   pipeline :public_html do
     plug :accepts, ["html"]
     plug :put_secure_browser_headers
   end
 
-  scope "/oauth", NornsWeb do
+  scope "/", NornsWeb do
     pipe_through :public_html
 
-    get "/start/:token", OAuthController, :start
-    get "/start/:token/go", OAuthController, :go
-    get "/callback", OAuthController, :callback
+    get "/s/:code", OAuthController, :start
+    get "/s/:code/go", OAuthController, :go
+    get "/oauth/callback", OAuthController, :callback
   end
 
   pipeline :api_public do

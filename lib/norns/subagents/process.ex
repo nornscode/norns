@@ -744,10 +744,10 @@ defmodule Norns.Subagents.Process do
               label = Norns.OAuth.label(provider)
 
               if asks == [] do
-                question = "To do that I need access to your #{label} account. Connect it here: #{link}"
+                question = "To do that I need access to your #{label} account.\nConnect #{label}: #{link}"
                 {ready, results, [Map.merge(block, %{"credential" => provider.name, "credential_question" => question})]}
               else
-                content = "#{label} isn't connected for #{person["name"] || person["id"]}. Ask them to open #{link} and then call #{block["name"]} again."
+                content = "#{label} isn't connected for #{person["name"] || person["id"]}. Give them this link, labeled \"Connect #{label}\", and call #{block["name"]} again once they have: #{link}"
                 {ready, [credential_error(state, block, "credential_missing", provider.name, content, log_calls?) | results], asks}
               end
 
