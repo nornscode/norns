@@ -175,7 +175,7 @@ defmodule Norns.OAuth do
   @doc """
   The accounts `person_id` has signed in at app `provider_name` on
   `agent_id`, oldest (the default) first:
-  `[%{"identity", "status", "default", "last_used_at"}]`.
+  `[%{"identity", "status", "default", "scopes", "last_used_at"}]`.
   """
   def accounts(account_id, agent_id, provider_name, person_id) do
     case provider_for(account_id, agent_id, provider_name) do
@@ -192,6 +192,7 @@ defmodule Norns.OAuth do
              "identity" => g.identity,
              "status" => g.status,
              "default" => default != nil and g.id == default.id,
+             "scopes" => g.scopes || [],
              "last_used_at" => g.last_used_at && DateTime.to_iso8601(g.last_used_at)
            }
          end)}
