@@ -19,6 +19,7 @@ defmodule Norns.Application do
       {DynamicSupervisor, name: Norns.SubagentSupervisor, strategy: :one_for_one},
       Norns.Workers.WorkerRegistry,
       Norns.Workers.TaskQueue,
+      Norns.Credentials.GitHubApp,
       {Task.Supervisor, name: Norns.TaskSupervisor},
       NornsWeb.Telemetry,
       NornsWeb.Endpoint

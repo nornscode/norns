@@ -43,7 +43,7 @@ defmodule NornsWeb.GatewayController do
     account = conn |> get_req_header("x-norns-account") |> List.first()
 
     with {:ok, stand_ins} <- stand_ins(conn),
-         {:ok, resolved} <- resolve_all(stand_ins, host, conn.method, path, account),
+         {:ok, resolved} <- resolve_all(stand_ins, host, conn.method, path, conn.query_string, account),
          {:ok, body, conn} <- raw_body(conn),
          {:ok, response} <- send_upstream(conn, host, path, body, resolved) do
       duration = System.monotonic_time(:millisecond) - started
@@ -115,9 +115,9 @@ defmodule NornsWeb.GatewayController do
     end
   end
 
-  defp resolve_all(stand_ins, host, method, path, account) do
+  defp resolve_all(stand_ins, host, method, path, query, account) do
     Enum.reduce_while(stand_ins, {:ok, %{}}, fn stand_in, {:ok, acc} ->
-      case Credentials.resolve(stand_in, host, account: account) do
+      case Credentials.resolve(stand_in, host, account: account, path: path, query: query) do
         {:ok, secret, credential, claims} ->
           {:cont, {:ok, Map.put(acc, stand_in, {secret, credential, claims})}}
 
@@ -150,6 +150,11 @@ defmodule NornsWeb.GatewayController do
   defp denial(:no_such_account, _), do: {404, "the person has not connected that account (see /gateway/_accounts)"}
   defp denial(:not_connected, _), do: {401, "the person has not connected this account yet"}
   defp denial(:oauth_unavailable, _), do: {501, "OAuth credentials are not available on this Norns"}
+  defp denial(:no_repo_scope, _), do: {403, "this GitHub App credential has no repositories in the tool's settings"}
+  defp denial(:repo_not_in_scope, _), do: {403, "that repository is not among the tool's settings repos"}
+  defp denial(:no_repo_in_request, _), do: {403, "a GitHub App credential only serves requests about one of its repositories"}
+  defp denial(:not_installed, _), do: {403, "the GitHub App is not installed on that repository"}
+  defp denial(:github_app_failed, _), do: {502, "GitHub did not issue a token for the App"}
   defp denial(reason, _), do: {502, "the credential could not be used (#{reason})"}
 
   # --------------------------------------------------------------- forward

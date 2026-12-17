@@ -23,7 +23,7 @@ defmodule NornsWeb.CredentialController do
     with {:ok, agent_id} <- credential_agent(conn, params) do
       attrs =
         params
-        |> Map.take(["name", "hosts", "oauth_provider"])
+        |> Map.take(["name", "hosts", "oauth_provider", "kind", "app_id"])
         |> Map.merge(%{"account_id" => conn.assigns.current_account.id, "agent_id" => agent_id})
 
       case Credentials.create_credential(attrs, params["secret"]) do
@@ -42,7 +42,7 @@ defmodule NornsWeb.CredentialController do
   @doc "Change `hosts`, or rotate the secret with a new `secret`. Takes effect on the next call."
   def update(conn, %{"id" => id} = params) do
     with {:ok, credential} <- fetch(conn, id) do
-      case Credentials.update_credential(credential, Map.take(params, ["hosts"]), params["secret"]) do
+      case Credentials.update_credential(credential, Map.take(params, ["hosts", "app_id"]), params["secret"]) do
         {:ok, credential} -> json(conn, %{data: credential_json(credential)})
         {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end

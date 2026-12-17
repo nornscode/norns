@@ -21,6 +21,7 @@ defmodule Norns.Credentials do
   alias Norns.Repo
   alias Norns.Connections.Vault
   alias Norns.Credentials.Credential
+  alias Norns.Credentials.GitHubApp
   alias Norns.Runs
 
   @prefix "nst_"
@@ -52,41 +53,85 @@ defmodule Norns.Credentials do
 
   @doc """
   Create a credential. `secret` is a string, encrypted at rest; leave it out
-  for an OAuth credential (`oauth_provider`).
+  for an OAuth credential (`oauth_provider`). A `kind: "github_app"`
+  credential's secret is the App's private key (PEM), and `attrs` carries
+  its `app_id`, kept encrypted beside it.
   """
   def create_credential(attrs, secret \\ nil) do
     %Credential{}
     |> Credential.changeset(attrs)
-    |> put_secret(secret)
+    |> put_secret(secret, app_id(attrs, nil))
     |> require_secret_or_provider()
     |> Repo.insert()
   end
 
-  @doc "Change hosts or agent, or rotate the secret (a non-nil `secret`)."
+  @doc """
+  Change hosts or agent, or rotate the secret (a non-nil `secret`). A GitHub
+  App's key keeps its `app_id` unless `attrs` names a new one.
+  """
   def update_credential(%Credential{} = credential, attrs, secret \\ nil) do
     credential
     |> Credential.changeset(attrs)
-    |> put_secret(secret)
+    |> put_secret(secret, app_id(attrs, credential))
     |> require_secret_or_provider()
     |> Repo.update()
+    |> tap(fn _ -> GitHubApp.clear_cache() end)
   end
 
+  defp app_id(attrs, credential) do
+    case attrs["app_id"] || attrs[:app_id] do
+      id when id not in [nil, ""] -> to_string(id) |> String.trim()
+      _ -> stored_app_id(credential)
+    end
+  end
+
+  defp stored_app_id(%Credential{secret: encrypted}) when is_binary(encrypted) do
+    case Vault.decrypt(encrypted) do
+      {:ok, %{"app_id" => id}} -> id
+      _ -> nil
+    end
+  end
+
+  defp stored_app_id(_), do: nil
+
   @doc "Delete a credential. Its stand-ins stop working on their next request."
-  def delete_credential(%Credential{} = credential), do: Repo.delete(credential)
+  def delete_credential(%Credential{} = credential) do
+    GitHubApp.clear_cache()
+    Repo.delete(credential)
+  end
 
-  defp put_secret(changeset, nil), do: changeset
+  defp put_secret(changeset, nil, _app_id), do: changeset
 
-  defp put_secret(changeset, secret) when is_binary(secret) and secret != "",
-    do: Ecto.Changeset.put_change(changeset, :secret, Vault.encrypt(%{"secret" => secret}))
+  defp put_secret(changeset, secret, app_id) when is_binary(secret) and secret != "" do
+    if Ecto.Changeset.get_field(changeset, :kind) == "github_app" do
+      put_github_app_key(changeset, secret, app_id)
+    else
+      Ecto.Changeset.put_change(changeset, :secret, Vault.encrypt(%{"secret" => secret}))
+    end
+  end
 
-  defp put_secret(changeset, _),
+  defp put_secret(changeset, _, _),
     do: Ecto.Changeset.add_error(changeset, :secret, "must be a non-empty string")
+
+  defp put_github_app_key(changeset, pem, app_id) do
+    cond do
+      not (is_binary(app_id) and Regex.match?(~r/\A\d+\z/, app_id)) ->
+        Ecto.Changeset.add_error(changeset, :app_id, "is the GitHub App's numeric ID")
+
+      not GitHubApp.valid_key?(pem) ->
+        Ecto.Changeset.add_error(changeset, :secret, "is not a private key (paste the App's .pem file)")
+
+      true ->
+        Ecto.Changeset.put_change(changeset, :secret, Vault.encrypt(%{"secret" => pem, "app_id" => app_id}))
+    end
+  end
 
   defp require_secret_or_provider(changeset) do
     secret? = Ecto.Changeset.get_field(changeset, :secret) != nil
     provider? = Ecto.Changeset.get_field(changeset, :oauth_provider) != nil
 
     cond do
+      Keyword.has_key?(changeset.errors, :secret) or Keyword.has_key?(changeset.errors, :app_id) -> changeset
       secret? and provider? -> Ecto.Changeset.add_error(changeset, :secret, "an OAuth credential takes no secret")
       secret? or provider? -> changeset
       true -> Ecto.Changeset.add_error(changeset, :secret, "can't be blank (or set oauth_provider)")
@@ -112,18 +157,29 @@ defmodule Norns.Credentials do
     |> Repo.all()
     |> Enum.filter(&usable_by?(&1, agent_id))
     |> Map.new(fn credential ->
-      claims = %{
-        "c" => credential.id,
-        "a" => account_id,
-        "g" => agent_id,
-        "r" => task[:run_id],
-        "t" => task[:task_id],
-        "p" => person
-      }
+      claims =
+        %{
+          "c" => credential.id,
+          "a" => account_id,
+          "g" => agent_id,
+          "r" => task[:run_id],
+          "t" => task[:task_id],
+          "p" => person
+        }
+        |> put_scope(credential, task[:settings])
 
       {credential.name, @prefix <> Phoenix.Token.encrypt(NornsWeb.Endpoint, @salt, claims)}
     end)
   end
+
+  # A GitHub App credential reaches only the repositories in the tool's pack
+  # settings (`settings.repos`, set by the subagent's definition), so they
+  # ride in the stand-in. None: the gateway refuses every request.
+  defp put_scope(claims, %Credential{kind: "github_app"}, settings) when is_map(settings),
+    do: Map.put(claims, "s", GitHubApp.scope(settings))
+
+  defp put_scope(claims, %Credential{kind: "github_app"}, _settings), do: Map.put(claims, "s", [])
+  defp put_scope(claims, _credential, _settings), do: claims
 
   # Whose sign-in an OAuth credential uses: the person the run acts for, or
   # for a run with no person behind it, the subagent's first `person:` owner.
@@ -152,7 +208,8 @@ defmodule Norns.Credentials do
   @doc """
   The secret a stand-in stands for, on a request to `host`. Checked on every
   call, so a deleted or rotated credential, or a host taken off its list,
-  takes effect at once.
+  takes effect at once. `opts`: `account` (an OAuth account), and `path` and
+  `query` (the request's, which a GitHub App credential mints its token for).
 
   Returns `{:ok, secret, credential, claims}` or `{:error, reason, detail}`
   where `detail` is a map safe to return to the tool (an OAuth sign-in link,
@@ -163,7 +220,7 @@ defmodule Norns.Credentials do
          %Credential{} = credential <- Repo.get(Credential, claims["c"]) || {:error, :unknown_credential},
          true <- credential.account_id == claims["a"] || {:error, :unknown_credential},
          true <- host in credential.hosts || {:error, :host_not_allowed},
-         {:ok, secret} <- secret(credential, claims, opts[:account]) do
+         {:ok, secret} <- secret(credential, claims, opts) do
       {:ok, secret, credential, claims}
     else
       {:error, reason} -> {:error, reason, %{}}
@@ -171,19 +228,30 @@ defmodule Norns.Credentials do
     end
   end
 
-  defp secret(%Credential{oauth_provider: nil, secret: encrypted}, _claims, _account) do
+  defp secret(%Credential{kind: "github_app", oauth_provider: nil, secret: encrypted} = credential, claims, opts) do
+    case Vault.decrypt(encrypted) do
+      {:ok, %{"secret" => pem, "app_id" => app_id}} ->
+        GitHubApp.token(credential.id, app_id, pem, claims["s"] || [], opts[:path] || "", opts[:query] || "")
+
+      _ ->
+        {:error, :undecryptable}
+    end
+  end
+
+  defp secret(%Credential{oauth_provider: nil, secret: encrypted}, _claims, _opts) do
     case Vault.decrypt(encrypted) do
       {:ok, %{"secret" => secret}} when is_binary(secret) -> {:ok, secret}
       _ -> {:error, :undecryptable}
     end
   end
 
-  defp secret(%Credential{oauth_provider: _}, %{"p" => nil}, _account), do: {:error, :no_person}
+  defp secret(%Credential{oauth_provider: _}, %{"p" => nil}, _opts), do: {:error, :no_person}
 
   # An OAuth grant is a person's, within the Agent whose run made the call.
   # `account` picks one of that person's accounts there (an email); nil is
   # their default.
-  defp secret(%Credential{oauth_provider: provider} = credential, %{"p" => person} = claims, account) do
+  defp secret(%Credential{oauth_provider: provider} = credential, %{"p" => person} = claims, opts) do
+    account = opts[:account]
     oauth = Application.get_env(:norns, :oauth_tokens, Norns.OAuth)
 
     if Code.ensure_loaded?(oauth) and function_exported?(oauth, :token_for, 5) do
