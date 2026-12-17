@@ -17,7 +17,7 @@ defmodule Norns.Subagents.ProcessOnDemandToolsTest do
         tools: tools()
       )
 
-    on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
+    on_exit(fn -> try do GenServer.stop(worker) catch :exit, _ -> :ok end end)
     %{account: account}
   end
 

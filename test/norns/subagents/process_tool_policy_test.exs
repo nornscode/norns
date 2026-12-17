@@ -282,7 +282,7 @@ defmodule Norns.Subagents.ProcessToolPolicyTest do
 
       on_exit(fn ->
         try do
-          if Process.alive?(worker), do: GenServer.stop(worker)
+          try do GenServer.stop(worker) catch :exit, _ -> :ok end
         catch
           :exit, _ -> :ok
         end

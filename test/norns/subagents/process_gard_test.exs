@@ -33,7 +33,7 @@ defmodule Norns.Subagents.ProcessGardTest do
     # socket's owner is gone), so a stop racing that exit is not a failure.
     on_exit(fn ->
       try do
-        if Process.alive?(pid), do: GenServer.stop(pid)
+        try do GenServer.stop(pid) catch :exit, _ -> :ok end
       catch
         :exit, _ -> :ok
       end

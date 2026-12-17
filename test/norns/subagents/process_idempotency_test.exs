@@ -31,7 +31,7 @@ defmodule Norns.Subagents.ProcessIdempotencyTest do
         Keyword.merge([account: account.id, name: nil, capabilities: [:tools], tools: tools], opts)
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> try do GenServer.stop(pid) catch :exit, _ -> :ok end end)
     pid
   end
 
