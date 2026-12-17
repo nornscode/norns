@@ -94,6 +94,82 @@ defmodule Norns.Subagents.ProcessToolPolicyTest do
     end
   end
 
+  describe "Agents served by shared workers" do
+    defp offered_tools(account, subagent, tools) do
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, tools: tools)
+      subscribe_and_send(pid, subagent.id, "hello")
+      wait_for(:completed)
+
+      run = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+      Enum.find(Runs.list_events(run.id), &(&1.event_type == "llm_request")).payload["tools"]
+    end
+
+    test "a subagent with no tool list gets no worker tools", %{account: account} do
+      {:ok, agent} = Norns.Agents.create_agent(account.id, %{name: "demo", workers: "shared"})
+      subagent = create_subagent(account, %{agent_id: agent.id})
+
+      offered = offered_tools(account, subagent, [tool("gmail_search"), tool("now")])
+
+      refute "gmail_search" in offered
+      refute "now" in offered
+      assert "wait" in offered
+    end
+
+    test "\"mode\": \"open\" does not reopen them; named tools and packs still work", %{account: account} do
+      {:ok, agent} = Norns.Agents.create_agent(account.id, %{name: "demo", workers: "shared"})
+
+      subagent =
+        create_subagent(account, %{
+          agent_id: agent.id,
+          model_config: %{"tools" => %{"mode" => "open", "allowed_tools" => ["now"], "packs" => ["web"]}}
+        })
+
+      offered =
+        offered_tools(account, subagent, [tool("gmail_search"), tool("now"), %{tool("web_fetch") | pack: "web"}])
+
+      assert "now" in offered
+      assert "web_fetch" in offered
+      refute "gmail_search" in offered
+    end
+
+    test "a call to an unlisted tool is denied", %{account: account} do
+      {:ok, agent} = Norns.Agents.create_agent(account.id, %{name: "demo", workers: "shared"})
+      subagent = create_subagent(account, %{agent_id: agent.id})
+
+      LLM.set_responses([
+        %{
+          content: [%{"type" => "tool_use", "id" => "call_1", "name" => "gmail_search", "input" => %{}}],
+          stop_reason: "tool_use"
+        },
+        %{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} =
+        SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, tools: [tool("gmail_search")])
+
+      subscribe_and_send(pid, subagent.id, "read my mail")
+      wait_for(:completed)
+
+      run = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+      denial = Enum.find(Runs.list_events(run.id), &(&1.event_type == "tool_call_denied"))
+      assert denial.payload["tool_name"] == "gmail_search"
+      assert denial.payload["reason"] == "not_allowlisted"
+    end
+
+    test "an own-workers Agent keeps today's default of every tool", %{account: account} do
+      {:ok, agent} = Norns.Agents.create_agent(account.id, %{name: "mine"})
+      subagent = create_subagent(account, %{agent_id: agent.id})
+
+      offered = offered_tools(account, subagent, [tool("gmail_search")])
+
+      assert "gmail_search" in offered
+    end
+  end
+
   describe "dispatch enforcement" do
     test "a call to a tool outside the allowlist is denied with an audit event", %{account: account} do
       subagent = allowlist_subagent(account, ["allowed_tool"])

@@ -470,7 +470,7 @@ defmodule NornsWeb.AgentLive do
       </h2>
       <p id="workers-mode" class="text-xs text-gray-500 mb-2">
         <%= if @agent.workers == "shared" do %>
-          Shared: the account's shared workers serve its runs, along with any worker of its own.
+          Shared: the account's shared workers serve its runs, along with any worker of its own. Each subagent gets only the tools it lists.
         <% else %>
           Own: only workers whose key names this Agent, or that serve every Agent, get its runs.
         <% end %>
