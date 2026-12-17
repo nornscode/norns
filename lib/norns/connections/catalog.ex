@@ -14,9 +14,9 @@ defmodule Norns.Connections.Catalog do
     %{
       "name" => "slack",
       "title" => "Slack",
-      "summary" => "Messages in channels the bot is in, mentions, and DMs to the bot.",
+      "summary" => "Channels, mentions and DMs.",
       "needs" =>
-        "A Slack app. Hosted: create it from the manifest Norns gives you. On your own gateway: Socket Mode on, its bot token (xoxb-) and an app-level token (xapp-).",
+        "A Slack app. Hosted: made from a manifest we give you. Own gateway: Socket Mode, a bot token (xoxb-) and an app token (xapp-).",
       "secrets" => ["bot_token", "app_token"],
       "config" => [],
       "listens" => "socket"
@@ -24,8 +24,8 @@ defmodule Norns.Connections.Catalog do
     %{
       "name" => "telegram",
       "title" => "Telegram",
-      "summary" => "Messages to a Telegram bot, one to one or in groups.",
-      "needs" => "A bot token from @BotFather (free, about a minute).",
+      "summary" => "Chats and groups with a bot.",
+      "needs" => "A bot token from @BotFather.",
       "secrets" => ["bot_token"],
       "config" => [],
       "listens" => "webhook"
@@ -33,7 +33,7 @@ defmodule Norns.Connections.Catalog do
     %{
       "name" => "sms",
       "title" => "SMS",
-      "summary" => "Text messages to a phone number.",
+      "summary" => "Texts to a phone number.",
       "needs" => "A Twilio account and a number on it.",
       "secrets" => ["account_sid", "auth_token"],
       "config" => ["number"],
@@ -42,8 +42,8 @@ defmodule Norns.Connections.Catalog do
     %{
       "name" => "x-dm",
       "title" => "X DMs",
-      "summary" => "Direct messages to an X account.",
-      "needs" => "An X developer app (pay-per-use credits) and the bot account's sign-in.",
+      "summary" => "Direct messages to an account.",
+      "needs" => "An X developer app and the account's sign-in.",
       "secrets" => ["bearer_token", "access_token", "access_secret"],
       "config" => [],
       "listens" => "poll"
@@ -51,8 +51,8 @@ defmodule Norns.Connections.Catalog do
     %{
       "name" => "signal",
       "title" => "Signal",
-      "summary" => "Signal messages to a number registered with signal-cli.",
-      "needs" => "A phone number and a signal-cli REST host registered on it.",
+      "summary" => "Messages to a Signal number.",
+      "needs" => "A number registered on a signal-cli REST host.",
       "secrets" => [],
       "config" => ["api_url", "number"],
       "listens" => "socket"

@@ -12,6 +12,27 @@ defmodule Norns.Subagents.ToolPolicyTest do
       assert policy.allowed_tools == []
     end
 
+    test "shared_workers forces allowlist mode, keeping named tools, packs and built-ins" do
+      assert ToolPolicy.from_config(%{}, shared_workers: true).mode == :allowlist
+      assert ToolPolicy.from_config(%{"tools" => %{"mode" => "open"}}, shared_workers: true).mode == :allowlist
+
+      policy =
+        ToolPolicy.from_config(
+          %{"tools" => %{"packs" => ["google"], "allowed_tools" => ["now"], "builtins" => ["wait"]}},
+          shared_workers: true
+        )
+
+      assert policy.mode == :allowlist
+      assert policy.packs == ["google"]
+      assert policy.allowed_tools == ["now"]
+      assert policy.builtins == ["wait"]
+      assert ToolPolicy.authorize(policy, "gmail_search", "google") == :ok
+      assert ToolPolicy.authorize(policy, "now") == :ok
+      assert ToolPolicy.authorize(policy, "web_fetch", "web") == {:error, "not_allowlisted"}
+
+      assert ToolPolicy.from_config(%{}, shared_workers: false).mode == :open
+    end
+
     test "reads an allowlist when configured" do
       policy =
         ToolPolicy.from_config(%{

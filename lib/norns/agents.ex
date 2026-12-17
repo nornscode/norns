@@ -216,6 +216,17 @@ defmodule Norns.Agents do
   end
 
   @doc """
+  Whether Agent `agent_id` lets shared workers serve it (`workers:
+  "shared"`). Its subagents then get only the worker tools they name
+  (`Norns.Subagents.ToolPolicy`). False for nil.
+  """
+  def shared_workers?(nil), do: false
+
+  def shared_workers?(agent_id) do
+    Repo.exists?(from(a in Agent, where: a.id == ^agent_id and a.workers == "shared"))
+  end
+
+  @doc """
   The ids of the account's live Agents that shared workers may serve
   (`workers: "shared"`), within `scope`.
   """

@@ -99,7 +99,13 @@ defmodule Norns.Subagents.ToolPolicy do
   and tool calls are the hot path.
 
   Defaults are deliberately permissive so that adding the policy doesn't
-  change behaviour for subagents that don't configure it.
+  change behaviour for subagents that don't configure it, with one
+  exception: a subagent of an Agent served by shared workers
+  (`workers: "shared"`) is always in `:allowlist` mode. Shared workers
+  serve every opted-in Agent, so "every tool they serve" can include tools
+  (a mail pack acting on the caller's sign-in) its author never chose.
+  Such a subagent gets the worker tools its definition names, by name or
+  pack, and none otherwise; `"mode": "open"` is ignored there.
   """
 
   alias Norns.Tools.Builtins
@@ -119,9 +125,27 @@ defmodule Norns.Subagents.ToolPolicy do
           settings: %{optional(String.t()) => map()}
         }
 
-  @doc "Parse a policy out of a subagent's `model_config`. Unknown values fall back to the permissive default."
-  @spec from_config(map() | nil) :: t()
-  def from_config(config) when is_map(config) do
+  @doc """
+  The policy for `subagent`: its `model_config` read with `from_config/2`,
+  in `:allowlist` mode when its Agent is served by shared workers.
+  """
+  @spec for_subagent(map()) :: t()
+  def for_subagent(%{model_config: config, agent_id: agent_id}) do
+    from_config(config, shared_workers: Norns.Agents.shared_workers?(agent_id))
+  end
+
+  @doc """
+  Parse a policy out of a subagent's `model_config`. Unknown values fall
+  back to the permissive default. `shared_workers: true` (its Agent is
+  served by shared workers) forces `:allowlist` mode.
+  """
+  @spec from_config(map() | nil, keyword()) :: t()
+  def from_config(config, opts \\ []) do
+    policy = parse(config)
+    if Keyword.get(opts, :shared_workers, false), do: %{policy | mode: :allowlist}, else: policy
+  end
+
+  defp parse(config) when is_map(config) do
     case Map.get(config, "tools") do
       settings when is_map(settings) ->
         %__MODULE__{
@@ -140,7 +164,7 @@ defmodule Norns.Subagents.ToolPolicy do
     end
   end
 
-  def from_config(_), do: %__MODULE__{}
+  defp parse(_), do: %__MODULE__{}
 
   @doc """
   Whether this subagent may call `tool_name`, which a worker put in `pack`

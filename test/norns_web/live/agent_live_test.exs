@@ -68,6 +68,16 @@ defmodule NornsWeb.AgentLiveTest do
     assert has_element?(view, "#open-subagents", "open-one")
   end
 
+  test "a shared-workers Agent's subagents are never listed as offered every tool", %{conn: conn, account: account} do
+    {:ok, agent} = Agents.create_agent(account.id, %{name: "demo", workers: "shared"})
+    create_subagent(account, %{name: "no-list", agent_id: agent.id})
+
+    {:ok, view, _html} = live(conn, "/agents/#{agent.slug}")
+
+    refute has_element?(view, "#open-subagents")
+    assert has_element?(view, "#workers-mode", "Each subagent gets only the tools it lists")
+  end
+
   test "another account's agent redirects", %{conn: conn} do
     other = create_account()
     agent = Agents.default_agent!(other.id)

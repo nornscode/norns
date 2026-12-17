@@ -9,6 +9,7 @@ defmodule NornsWeb.CredentialsLive do
 
   alias Norns.{Agents, Credentials}
   alias Norns.Credentials.Credential
+  import NornsWeb.BrandLogos, only: [logo: 1]
 
   @impl true
   def mount(_params, session, socket) do
@@ -85,11 +86,8 @@ defmodule NornsWeb.CredentialsLive do
         <h1 class="text-xl font-bold text-gray-900 dark:text-white">Credentials</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
-      <p class="text-xs text-gray-500 mb-6 max-w-2xl">
-        Secrets your tools use without seeing them. A tool call gets a short-lived stand-in and sends its
-        request through <code class="text-gray-600 dark:text-gray-400">/gateway/&lt;host&gt;/…</code>;
-        Norns swaps in the secret for the listed hosts only.
-      </p>
+      <p class="text-xs text-gray-500 mb-1">API keys and sign-ins your tools use.</p>
+      <p class="text-xs text-gray-500 mb-6">Tools never see them. Norns adds them to requests, only for the hosts you list.</p>
 
       <div class="space-y-2 mb-8">
         <%= if @credentials == [] do %>
@@ -98,6 +96,7 @@ defmodule NornsWeb.CredentialsLive do
         <%= for c <- @credentials do %>
           <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <.logo name={c.oauth_provider || c.name} />
               <span class="text-sm text-gray-900 dark:text-white font-medium"><%= c.name %></span>
               <span class="text-xs text-gray-500 border border-gray-300 dark:border-gray-700 rounded px-1.5"><%= kind_label(c) %></span>
               <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">
@@ -117,7 +116,7 @@ defmodule NornsWeb.CredentialsLive do
               <%= if ok != [] do %>used by <%= Enum.map_join(ok, ", ", &elem(&1, 0)) %><% end %>
               <%= if blocked != [] do %>
                 <span class="text-orange-600 dark:text-orange-400">
-                  <%= if ok != [], do: "· " %>named by <%= Enum.map_join(blocked, ", ", &elem(&1, 0)) %>, which belong to another Agent and get nothing
+                  <%= if ok != [], do: "· " %>blocked for <%= Enum.map_join(blocked, ", ", &elem(&1, 0)) %> (other Agent)
                 </span>
               <% end %>
             </div>
@@ -127,7 +126,7 @@ defmodule NornsWeb.CredentialsLive do
 
       <h2 class="text-sm font-semibold text-gray-900 dark:text-white mb-2">Recent calls</h2>
       <%= if @uses == [] do %>
-        <p class="text-xs text-gray-500 mb-8">No calls through the gateway yet.</p>
+        <p class="text-xs text-gray-500 mb-8">No calls yet.</p>
       <% else %>
         <div class="overflow-x-auto mb-8">
           <table class="w-full text-xs">
@@ -200,7 +199,7 @@ defmodule NornsWeb.CredentialsLive do
           </div>
         <% else %>
           <div>
-            <label class="text-xs text-gray-500 block mb-1">Hosts it may be sent to</label>
+            <label class="text-xs text-gray-500 block mb-1">Allowed hosts</label>
             <input type="text" name="hosts" required placeholder="api.github.com, uploads.github.com"
               class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
           </div>
@@ -220,7 +219,7 @@ defmodule NornsWeb.CredentialsLive do
     """
   end
 
-  defp kind_label(%Credential{oauth_provider: p}) when is_binary(p), do: "#{p} sign-in, per person"
+  defp kind_label(%Credential{oauth_provider: p}) when is_binary(p), do: "sign-in per person"
   defp kind_label(%Credential{kind: "github_app"}), do: "GitHub App"
   defp kind_label(%Credential{}), do: "secret"
 

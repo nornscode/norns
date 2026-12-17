@@ -10,6 +10,8 @@ defmodule NornsWeb.ConnectionsLive do
   alias Norns.Connections
   alias Norns.Connections.{Catalog, Gateways, Host}
 
+  import NornsWeb.BrandLogos, only: [logo: 1]
+
   @impl true
   def mount(_params, session, socket) do
     case load_account(session) do
@@ -273,6 +275,7 @@ defmodule NornsWeb.ConnectionsLive do
     ~H"""
     <div class="mb-1 text-xs text-gray-500"><.link navigate="/connections" class="hover:underline">connections</.link> /</div>
     <div class="flex flex-wrap items-center gap-3 mb-1">
+      <.logo name={@connection.connector} class="w-6 h-6" />
       <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @connection.name %></h1>
       <span class="text-xs text-gray-500"><%= @entry["title"] %></span>
       <span class={["text-xs", status_class(@connection, @gateway)]}>● <%= status_label(@connection, @gateway) %></span>
@@ -446,22 +449,17 @@ defmodule NornsWeb.ConnectionsLive do
     <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
       <h1 class="text-xl font-bold text-gray-900 dark:text-white">Connections</h1>
     </div>
-    <p class="text-xs text-gray-500 mb-6 max-w-2xl">
-      A connection is one identity on a messaging service, set up once for the account. Its routes send each
-      message to a subagent, and replies go back the same way. Add routes on a connection's page, or as
-      channels in an Agent's definition.
-    </p>
+    <p class="text-xs text-gray-500 mb-6">Where your agents hear people and reply.</p>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Connected</h2>
     <%= if @connections == [] do %>
-      <p class="text-xs text-gray-500 mb-8">None yet. Pick a service below.</p>
+      <p class="text-xs text-gray-500 mb-8">None yet.</p>
     <% else %>
       <div class="overflow-x-auto mb-8">
         <table id="connections" class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs text-gray-500 border-b border-gray-200 dark:border-gray-800">
               <th class="py-1.5 pr-4 font-normal">Name</th>
-              <th class="py-1.5 pr-4 font-normal">Service</th>
               <th class="py-1.5 pr-4 font-normal">Status</th>
               <th class="py-1.5 pr-4 font-normal">Routes to</th>
               <th class="py-1.5 font-normal text-right">Last day</th>
@@ -471,10 +469,14 @@ defmodule NornsWeb.ConnectionsLive do
             <%= for %{connection: c, bindings: bindings, counts: counts, gateway: gateway} <- @connections do %>
               <tr class="border-b border-gray-100 dark:border-gray-900">
                 <td class="py-2 pr-4">
-                  <.link navigate={"/connections/#{c.id}"} class="text-blue-700 dark:text-blue-500 hover:underline"><%= c.name %></.link>
-                  <%= if c.identity do %><div class="text-xs text-gray-500"><%= c.identity %></div><% end %>
+                  <div class="flex items-center gap-2.5">
+                    <.logo name={c.connector} class="w-5 h-5" />
+                    <div>
+                      <.link navigate={"/connections/#{c.id}"} class="text-blue-700 dark:text-blue-500 hover:underline"><%= c.name %></.link>
+                      <div class="text-xs text-gray-500"><%= title(@directory, c.connector) %><%= if c.identity do %> · <%= c.identity %><% end %></div>
+                    </div>
+                  </div>
                 </td>
-                <td class="py-2 pr-4 text-gray-900 dark:text-white"><%= title(@directory, c.connector) %></td>
                 <td class={["py-2 pr-4 text-xs whitespace-nowrap", status_class(c, gateway)]}>● <%= status_label(c, gateway) %></td>
                 <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400">
                   <%= if bindings == [], do: "nothing yet", else: bindings |> Enum.map(&"#{&1.agent.slug} / #{&1.channel["subagent"]}") |> Enum.uniq() |> Enum.join(", ") %>
@@ -490,30 +492,36 @@ defmodule NornsWeb.ConnectionsLive do
     <% end %>
 
     <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Personal sign-ins</h2>
-    <p class="text-xs text-gray-500 mb-3 max-w-2xl">
-      People sign their own accounts in from a conversation. A tool that declares one gets the token of the
-      person its run acts for, never anyone else's. Register an app with the provider using the redirect URI
-      <span class="font-mono text-gray-700 dark:text-gray-300"><%= @oauth_redirect %></span>.
-    </p>
+    <p class="text-xs text-gray-500 mb-1">Each person signs in with their own account.</p>
+    <p class="text-xs text-gray-500 mb-3">Agents use only that person's sign-in.</p>
+    <details class="mb-3 text-xs text-gray-500">
+      <summary class="cursor-pointer hover:text-gray-700 dark:hover:text-gray-300 w-fit">Set up an app</summary>
+      <div class="mt-2 space-y-1 pl-3 border-l border-gray-200 dark:border-gray-800">
+        <p>Redirect URI: <span class="font-mono text-gray-700 dark:text-gray-300 select-all"><%= @oauth_redirect %></span></p>
+        <p>Add it with <span class="font-mono">POST /api/v2/oauth/providers</span>.</p>
+      </div>
+    </details>
     <%= if @oauth_providers == [] do %>
-      <p class="text-xs text-gray-500 mb-8">No apps yet. Add one with <span class="font-mono">POST /api/v2/oauth/providers</span>.</p>
+      <p class="text-xs text-gray-500 mb-8">No apps yet.</p>
     <% else %>
       <div class="overflow-x-auto mb-3">
         <table id="oauth-providers" class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs text-gray-500 border-b border-gray-200 dark:border-gray-800">
               <th class="py-1.5 pr-4 font-normal">App</th>
-              <th class="py-1.5 pr-4 font-normal">For</th>
-              <th class="py-1.5 pr-4 font-normal">Asks for</th>
+              <th class="py-1.5 pr-4 font-normal">Agent</th>
+              <th class="py-1.5 pr-4 font-normal">Access</th>
               <th class="py-1.5 font-normal text-right">People</th>
             </tr>
           </thead>
           <tbody>
             <%= for p <- @oauth_providers do %>
               <tr class="border-b border-gray-100 dark:border-gray-900">
-                <td class="py-2 pr-4 text-gray-900 dark:text-white"><%= p.name %></td>
+                <td class="py-2 pr-4 text-gray-900 dark:text-white">
+                  <span class="inline-flex items-center gap-2"><.logo name={p.preset || p.name} /><%= p.name %></span>
+                </td>
                 <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= agent_label(@agents, p.agent_id) %></td>
-                <td class="py-2 pr-4 text-xs font-mono text-gray-600 dark:text-gray-400 break-all"><%= Enum.join(p.scopes, " ") %></td>
+                <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400 break-all" title={Enum.join(p.scopes, " ")}><%= scope_list(p.scopes) %></td>
                 <td class="py-2 text-xs text-gray-600 dark:text-gray-400 text-right"><%= Enum.count(@oauth_grants, &(&1.provider_id == p.id)) %></td>
               </tr>
             <% end %>
@@ -521,7 +529,7 @@ defmodule NornsWeb.ConnectionsLive do
         </table>
       </div>
       <%= if @oauth_grants == [] do %>
-        <p class="text-xs text-gray-500 mb-8">Nobody has signed in yet. An agent sends a sign-in link the first time a tool needs one.</p>
+        <p class="text-xs text-gray-500 mb-8">Nobody has signed in yet.</p>
       <% else %>
         <div class="overflow-x-auto mb-8">
           <table id="oauth-grants" class="w-full text-sm">
@@ -543,7 +551,7 @@ defmodule NornsWeb.ConnectionsLive do
                     <div :if={g.person_name} class="text-xs font-mono text-gray-500"><%= g.person_id %></div>
                   </td>
                   <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400">
-                    <%= g.provider.name %><%= if g.identity do %> · <span class="text-gray-900 dark:text-white"><%= g.identity %></span><% end %>
+                    <span class="inline-flex items-center gap-2"><.logo name={g.provider.preset || g.provider.name} class="w-3.5 h-3.5" /><%= if g.identity do %><span class="text-gray-900 dark:text-white"><%= g.identity %></span><% else %><%= g.provider.name %><% end %></span>
                   </td>
                   <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= g.agent.name %></td>
                   <td class={["py-2 pr-4 text-xs whitespace-nowrap", if(g.status == "active", do: "text-green-600", else: "text-yellow-700 dark:text-yellow-500")]} title={g.status_detail}>
@@ -563,26 +571,28 @@ defmodule NornsWeb.ConnectionsLive do
       <% end %>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Directory</h2>
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Add a connection</h2>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
       <%= for entry <- @directory do %>
         <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 flex flex-col">
-          <div class="flex items-center gap-2 mb-1">
+          <div class="flex items-center gap-2.5 mb-1">
+            <.logo name={entry["name"]} class="w-5 h-5" />
             <span class="text-sm font-medium text-gray-900 dark:text-white"><%= entry["title"] %></span>
-            <%= if not entry["first_party"] do %><span class="text-xs text-gray-500">your connector</span><% end %>
             <span class={["ml-auto text-xs", if(entry["served"] or entry["hosted"], do: "text-green-600", else: "text-gray-500")]}>
               <%= cond do %>
-                <% entry["hosted"] -> %><%= @host_title %> hosts it
-                <% entry["served"] -> %>gateway connected
-                <% true -> %>no gateway
+                <% entry["hosted"] -> %>hosted
+                <% entry["served"] -> %>ready
+                <% true -> %>needs a gateway
               <% end %>
             </span>
           </div>
-          <p class="text-xs text-gray-600 dark:text-gray-400 mb-2"><%= entry["summary"] %></p>
-          <p class="text-xs text-gray-500 mb-3 flex-1">Needs: <%= entry["needs"] %></p>
+          <p class="text-xs text-gray-600 dark:text-gray-400 mb-3 flex-1"><%= entry["summary"] %></p>
 
           <%= if @connecting == entry["name"] do %>
             <form phx-submit="create" phx-change="connect_form" class="space-y-2">
+              <%= if entry["needs"] not in [nil, ""] do %>
+                <p class="text-xs text-gray-500">Needs: <%= entry["needs"] %></p>
+              <% end %>
               <input type="hidden" name="connector" value={entry["name"]} />
               <%= if entry["hosted"] do %>
                 <div>
@@ -650,6 +660,11 @@ defmodule NornsWeb.ConnectionsLive do
       end
 
     Map.merge(takes, %{"chats" => params["chats"], "senders" => params["senders"]})
+  end
+
+  # Google's scopes are URLs; show their last part ("gmail.readonly").
+  defp scope_list(scopes) do
+    Enum.map_join(scopes, ", ", &(&1 |> String.trim_trailing("/") |> String.split("/") |> List.last()))
   end
 
   defp binding_example(connection) do
