@@ -529,12 +529,13 @@ defmodule Norns.Workers.WorkerRegistry do
 
   def handle_cast({:deliver_result, task_id, payload}, state) do
     case Map.pop(state.pending, task_id) do
-      {%{from_pid: pid}, pending} ->
-
+      {%{from_pid: pid} = info, pending} ->
         result =
           case payload do
-            # LLM result — pass through the full map
-            %{"status" => "ok", "content" => _} = full -> {:ok, full}
+            # LLM result — pass through the full map, marked when one of the
+            # account's shared workers served it (its model key is the
+            # operator's, so a hosted operator bills for it).
+            %{"status" => "ok", "content" => _} = full -> {:ok, mark_shared(full, state.workers[Map.get(info, :worker_key)])}
             # Tool result. `duplicate` is the worker saying it recognised the
             # idempotency key and answered from the result it kept, rather
             # than doing the side effect a second time.
@@ -961,6 +962,10 @@ defmodule Norns.Workers.WorkerRegistry do
   defp serves_agent?(_scope, nil), do: true
   defp serves_agent?(:all, _agent), do: true
   defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
+
+  # Marks an LLM result served by one of the account's shared workers.
+  defp mark_shared(result, %{shared: shared}) when not is_nil(shared), do: Map.put(result, "shared_worker", true)
+  defp mark_shared(result, _worker), do: Map.delete(result, "shared_worker")
 
   # How a scope reads outside the registry: a shared worker's current list.
   defp agents_out({:shared, ids}), do: ids

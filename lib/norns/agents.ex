@@ -63,13 +63,26 @@ defmodule Norns.Agents do
 
   def resolve(_account_id, _ref), do: nil
 
+  @doc """
+  Create an Agent. The operator's limits (`Norns.Limits.check_new_agent/1`)
+  may refuse it: the changeset then carries the reason on `:agents`.
+  """
   def create_agent(account_id, attrs) do
     attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.put("account_id", account_id)
+    changeset = Agent.changeset(%Agent{}, attrs)
 
-    %Agent{}
-    |> Agent.changeset(attrs)
-    |> Repo.insert()
-    |> tap(&workers_changed/1)
+    with :ok <- check_limit(account_id, changeset) do
+      changeset
+      |> Repo.insert()
+      |> tap(&workers_changed/1)
+    end
+  end
+
+  defp check_limit(account_id, changeset) do
+    case Norns.Limits.check_new_agent(account_id) do
+      :ok -> :ok
+      {:error, message} -> {:error, Ecto.Changeset.add_error(%{changeset | action: :insert}, :agents, message)}
+    end
   end
 
   @doc "The account's `default` agent, created on first use."
@@ -185,7 +198,11 @@ defmodule Norns.Agents do
   def unarchive_agent(%Agent{archived_at: nil} = agent), do: {:ok, agent}
 
   def unarchive_agent(%Agent{} = agent) do
-    agent |> Ecto.Changeset.change(archived_at: nil) |> Repo.update() |> tap(&workers_changed/1)
+    changeset = Ecto.Changeset.change(agent, archived_at: nil)
+
+    with :ok <- check_limit(agent.account_id, changeset) do
+      changeset |> Repo.update() |> tap(&workers_changed/1)
+    end
   end
 
   @doc """
@@ -204,15 +221,19 @@ defmodule Norns.Agents do
         {:ok, %{agent: agent, restored: [], skipped: []}}
 
       %Agent{archived_at: at} = agent ->
-        {:ok, agent} = unarchive_agent(agent)
-
-        {restored, skipped} =
-          Norns.Subagents.list_archived(account_id, agent.id)
-          |> Enum.filter(&(DateTime.compare(&1.archived_at, at) != :lt))
-          |> Enum.split_with(&match?({:ok, _}, Norns.Subagents.restore(account_id, &1.id)))
-
-        {:ok, %{agent: agent, restored: Enum.map(restored, & &1.name), skipped: Enum.map(skipped, & &1.name)}}
+        with {:ok, agent} <- unarchive_agent(agent) do
+          restore_archived_with(account_id, agent, at)
+        end
     end
+  end
+
+  defp restore_archived_with(account_id, agent, at) do
+    {restored, skipped} =
+      Norns.Subagents.list_archived(account_id, agent.id)
+      |> Enum.filter(&(DateTime.compare(&1.archived_at, at) != :lt))
+      |> Enum.split_with(&match?({:ok, _}, Norns.Subagents.restore(account_id, &1.id)))
+
+    {:ok, %{agent: agent, restored: Enum.map(restored, & &1.name), skipped: Enum.map(skipped, & &1.name)}}
   end
 
   @doc """

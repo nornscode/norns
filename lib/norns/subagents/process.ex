@@ -421,6 +421,9 @@ defmodule Norns.Subagents.Process do
       over = goal_over_budget(state) ->
         {:noreply, fail_goal_over_budget(state, over)}
 
+      refusal = limits_refusal(state) ->
+        {:noreply, fail_refused(state, refusal)}
+
       compaction = compaction_needed(state) ->
         dispatch_compaction(state, compaction)
 
@@ -1745,7 +1748,8 @@ defmodule Norns.Subagents.Process do
         usage = worker_usage(resp["usage"])
 
         state = add_usage(state, usage["input_tokens"], usage["output_tokens"])
-        {:noreply, apply_compaction(state, compaction, summary, usage, served_model(resp, state)), {:continue, :llm_loop}}
+        served = %{model: served_model(resp, state), shared_worker: resp["shared_worker"] == true}
+        {:noreply, apply_compaction(state, compaction, summary, usage, served), {:continue, :llm_loop}}
 
       other ->
         # No summary: carry on uncompacted and try again after the next response.
@@ -1766,7 +1770,8 @@ defmodule Norns.Subagents.Process do
           tool_calls: resp["tool_calls"] || [],
           finish_reason: finish_reason,
           usage: worker_usage(usage),
-          model: served_model(resp, state)
+          model: served_model(resp, state),
+          shared_worker: resp["shared_worker"] == true
         }
 
         state =
@@ -2220,17 +2225,20 @@ defmodule Norns.Subagents.Process do
      %{state | status: :awaiting_llm, pending_llm_task: task_id, task_timer: timer, pending_compaction: compaction}}
   end
 
-  defp apply_compaction(state, %{drop: drop}, summary, usage, model) do
+  defp apply_compaction(state, %{drop: drop}, summary, usage, served) do
     kept = Enum.drop(state.messages, drop)
 
-    append(state.run, Events.context_compacted(%{
+    payload = %{
       "step" => state.step,
       "dropped" => drop,
       "kept" => length(kept),
       "summary" => summary,
       "usage" => usage,
-      "model" => model
-    }))
+      "model" => served.model
+    }
+
+    payload = if served.shared_worker, do: Map.put(payload, "shared_worker", true), else: payload
+    append(state.run, Events.context_compacted(payload))
 
     state = %{state | messages: kept, summary: summary, last_input_tokens: nil}
 
@@ -2295,6 +2303,8 @@ defmodule Norns.Subagents.Process do
       "model" => response.model,
       "step" => state.step
     }
+
+    event_payload = if response[:shared_worker], do: Map.put(event_payload, "shared_worker", true), else: event_payload
 
     append(state.run, Events.llm_response(event_payload))
 
@@ -2383,6 +2393,40 @@ defmodule Norns.Subagents.Process do
     account_id = state.account_id
     agent_id = state.subagent.agent_id
     Task.start(fn -> Norns.Agents.Control.pause_for_budget(account_id, agent_id, over) end)
+    state
+  end
+
+  # The operator's limits on the account (`Norns.Limits`), such as a hosted
+  # account's credit balance. Self-hosted: always nil.
+  defp limits_refusal(%{subagent: %{agent_id: agent_id}, account_id: account_id, run: %{id: run_id}}) do
+    case Norns.Limits.check_llm(%{account_id: account_id, agent_id: agent_id, run_id: run_id}) do
+      {:refuse, reason, message} -> {reason, message}
+      _ -> nil
+    end
+  end
+
+  defp limits_refusal(_state), do: nil
+
+  # The run fails, then the Agent pauses with the operator's reason, outside
+  # this process for the same reason as `fail_over_budget/2`. It stays paused
+  # until someone resumes it (the operator, once the reason is gone).
+  defp fail_refused(state, {reason, message}) do
+    error = Errors.classify({:policy, String.to_atom(reason), message})
+    state = complete_with_error(state, error, "terminal")
+    account_id = state.account_id
+
+    case state.subagent.agent_id do
+      nil ->
+        :ok
+
+      agent_id ->
+        Task.start(fn ->
+          with %Norns.Agents.Agent{} = agent <- Norns.Repo.get_by(Norns.Agents.Agent, id: agent_id, account_id: account_id) do
+            Norns.Agents.Control.pause(agent, reason: reason)
+          end
+        end)
+    end
+
     state
   end
 
@@ -2730,7 +2774,7 @@ defmodule Norns.Subagents.Process do
         "model" => resp["model"],
         "step" => step,
         "superseded" => true
-      }))
+      } |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))))
 
       Runs.update_run(run, %{
         input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
