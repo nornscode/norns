@@ -11,13 +11,19 @@ defmodule Norns.LimitsTest do
     defp conf, do: :persistent_term.get({__MODULE__, :conf})
 
     @impl true
-    def check_llm(call), do: (send(conf().pid, {:check_llm, call}); conf()[:check_llm] || :ok)
+    def check_llm(call) do
+      send(conf().pid, {:check_llm, call})
+      conf()[:check_llm] || :ok
+    end
 
     @impl true
     def record_usage(call), do: send(conf().pid, {:usage, call})
 
     @impl true
-    def check_new_agent(account_id), do: (send(conf().pid, {:new_agent, account_id}); conf()[:new_agent] || :ok)
+    def check_new_agent(account_id) do
+      send(conf().pid, {:new_agent, account_id})
+      conf()[:new_agent] || :ok
+    end
 
     @impl true
     def retention_days(_account_id), do: conf()[:days]
