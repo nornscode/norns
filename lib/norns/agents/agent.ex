@@ -45,6 +45,11 @@ defmodule Norns.Agents.Agent do
     # restart can't undo the edit.
     field :definition_owner, :string, default: "code"
 
+    # The creator key that made it (`Norns.Accounts.ApiKey`, scope
+    # `agents: "created"`), or nil. That key sees and changes it; set once,
+    # at create, never cast.
+    field :created_by_key_id, :id
+
     belongs_to :account, Norns.Accounts.Account
 
     timestamps(type: :utc_datetime_usec)

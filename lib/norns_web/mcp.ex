@@ -84,7 +84,13 @@ defmodule NornsWeb.MCP do
         :error
 
       {:ok, account, key} ->
-        {:ok, %{account: account, agents: Norns.Accounts.agents_for(key), key_name: key_name(key)}}
+        {:ok,
+         %{
+           account: account,
+           agents: Norns.Accounts.agents_for(key),
+           key_name: key_name(key),
+           creator: Norns.Accounts.creator_for(key)
+         }}
 
       _ ->
         :error
@@ -190,8 +196,14 @@ defmodule NornsWeb.MCP do
   ## Tools
 
   @doc false
-  def call_tool(%{admin: true}, _args, %{agents: agents}) when agents != :all do
-    tool_error("this needs a key over every Agent; this one is limited to some")
+  def call_tool(%{admin: true} = tool, args, %{agents: agents} = caller) when agents != :all do
+    # A creator key may make Agents and change its own (`creator: true`
+    # tools); the controller holds it to those.
+    if tool[:creator] == true and is_map(caller[:creator]) do
+      call_tool(Map.delete(tool, :admin), args, caller)
+    else
+      tool_error("this needs a key over every Agent; this one is limited to some")
+    end
   end
 
   def call_tool(tool, args, caller) when is_map(args) do
@@ -245,6 +257,7 @@ defmodule NornsWeb.MCP do
     |> assign(:current_account, caller.account)
     |> assign(:agents, caller.agents)
     |> assign(:api_key_name, caller.key_name)
+    |> assign(:creator, Map.get(caller, :creator))
     |> controller.call(controller.init(action))
   rescue
     error ->

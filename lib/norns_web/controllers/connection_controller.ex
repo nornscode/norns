@@ -119,7 +119,7 @@ defmodule NornsWeb.ConnectionController do
   (name), optional `match` and `conversation`, as in a channel.
   """
   def create_route(conn, %{"connection_id" => id} = params) do
-    with {:ok, connection} <- fetch(conn, id),
+    with {:ok, connection} <- fetch_for_route(conn, id),
          {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params) do
       attrs = %{
         "agent_id" => agent.id,
@@ -150,7 +150,7 @@ defmodule NornsWeb.ConnectionController do
   def delete_route(conn, %{"connection_id" => id, "id" => route_id}) do
     scope = NornsWeb.AgentScope.agents(conn)
 
-    with {:ok, connection} <- fetch(conn, id),
+    with {:ok, connection} <- fetch_for_route(conn, id),
          %{} = route <- Connections.get_route(connection, route_id),
          true <- scope == :all or route.agent_id in scope do
       {:ok, _} = Connections.delete_route(connection, route)
@@ -183,6 +183,22 @@ defmodule NornsWeb.ConnectionController do
       {:ok, nil}
     else
       with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params), do: {:ok, agent.id}
+    end
+  end
+
+  # A creator key routes its Agents on the account's open connections too:
+  # any Agent's definition may bind those already. It still sees nothing
+  # else of them, and touches only its own Agents' routes.
+  defp fetch_for_route(conn, id) do
+    case {fetch(conn, id), conn.assigns[:creator]} do
+      {{:error, :not_found}, %{}} ->
+        case Connections.get_connection(conn.assigns.current_account.id, id) do
+          %{agent_id: nil} = connection -> {:ok, connection}
+          _ -> {:error, :not_found}
+        end
+
+      {result, _} ->
+        result
     end
   end
 

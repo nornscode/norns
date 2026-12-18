@@ -15,6 +15,11 @@ defmodule NornsWeb.WorkerSocket do
       {:ok, account, %ApiKey{scope: %{"kind" => "worker"}} = key} ->
         {:ok, socket |> assign(:account_id, account.id) |> assign(:api_key, key) |> assign(:agents, :all)}
 
+      # A creator key's Agents run on the account's shared workers; it
+      # serves none itself.
+      {:ok, _account, %ApiKey{scope: %{"agents" => "created"}}} ->
+        :error
+
       {:ok, account, key} ->
         {:ok,
          socket

@@ -5,8 +5,10 @@ defmodule NornsWeb.AgentController do
   alias Norns.Agents.{Control, Definition, Grants}
   alias Norns.Subagents.Graph
 
-  # index answers any api key with the agents it can see; create and delete
-  # sit behind NornsWeb.Plugs.RequireAllAgents.
+  # index answers any api key with the agents it can see. create, update,
+  # delete and restore take a key over every agent, or a creator key
+  # (`Norns.Accounts.ApiKey.creator?/1`) over the agents it made: see
+  # manage/3.
 
   # ?archived=true lists the archived ones instead.
   def index(conn, %{"archived" => archived}) when archived in ["true", "1"] do
@@ -24,14 +26,63 @@ defmodule NornsWeb.AgentController do
 
   def create(conn, params) do
     account = conn.assigns.current_account
+    attrs = Map.take(params, ["name", "slug", "workers", "definition_owner"])
 
-    case Agents.create_agent(account.id, Map.take(params, ["name", "slug", "workers", "definition_owner"])) do
-      {:ok, agent} ->
-        conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
+    with {:ok, attrs, opts} <- create_attrs(conn, attrs) do
+      case Agents.create_agent(account.id, attrs, opts) do
+        {:ok, agent} ->
+          conn |> put_status(201) |> json(%{data: NornsWeb.JSON.agent(agent)})
 
-      {:error, changeset} ->
-        conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+        {:error, changeset} ->
+          conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+      end
     end
+  end
+
+  # Who may create an Agent, and on what terms. A creator key's Agents are
+  # its own and run on the account's shared workers: it holds no key a
+  # worker of their own could join with.
+  defp create_attrs(conn, attrs) do
+    cond do
+      NornsWeb.AgentScope.agents(conn) == :all ->
+        {:ok, attrs, []}
+
+      creator = conn.assigns[:creator] ->
+        if Map.get(attrs, "workers", "shared") == "shared" do
+          {:ok, Map.put(attrs, "workers", "shared"), created_by_key_id: creator.key_id}
+        else
+          shared_only(conn)
+        end
+
+      true ->
+        forbidden(conn)
+    end
+  end
+
+  # The agent an admin change acts on: any agent for a key over every agent
+  # (resolved by the context, as before), one it made for a creator key.
+  # Returns `{:ok, ref}` or the halted conn.
+  defp manage(conn, ref) do
+    cond do
+      NornsWeb.AgentScope.agents(conn) == :all ->
+        {:ok, ref}
+
+      conn.assigns[:creator] ->
+        with {:ok, agent} <- fetch_agent(conn, ref), do: {:ok, agent.id}
+
+      true ->
+        forbidden(conn)
+    end
+  end
+
+  defp forbidden(conn) do
+    conn
+    |> put_status(403)
+    |> json(%{error: "forbidden", reason: "this key is limited to some agents; this route needs a key over all agents"})
+  end
+
+  defp shared_only(conn) do
+    conn |> put_status(422) |> json(%{error: %{workers: ["an Agent a creator key makes is served by shared workers"]}})
   end
 
   def show(conn, %{"agent" => ref}) do
@@ -127,7 +178,9 @@ defmodule NornsWeb.AgentController do
   def update(conn, %{"agent" => ref} = params) do
     account_id = conn.assigns.current_account.id
 
-    with {:ok, agent} <- update_caps(account_id, ref, params) do
+    with {:ok, ref} <- manage(conn, ref),
+         :ok <- creator_workers(conn, params),
+         {:ok, agent} <- update_caps(account_id, ref, params) do
       case Map.take(params, ["name", "slug", "workers", "definition_owner"]) do
         empty when empty == %{} -> json(conn, %{data: NornsWeb.JSON.agent(agent)})
         attrs -> rename(conn, account_id, ref, attrs)
@@ -135,7 +188,15 @@ defmodule NornsWeb.AgentController do
     else
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
       {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
+      %Plug.Conn{} = halted -> halted
     end
+  end
+
+  defp creator_workers(conn, params) do
+    if conn.assigns[:creator] && NornsWeb.AgentScope.agents(conn) != :all &&
+         Map.get(params, "workers", "shared") != "shared",
+       do: shared_only(conn),
+       else: :ok
   end
 
   defp update_caps(account_id, ref, %{"spend_caps" => caps}) when is_map(caps) do
@@ -172,7 +233,13 @@ defmodule NornsWeb.AgentController do
     account = conn.assigns.current_account
     force = Map.get(params, "force") in [true, "true"]
 
-    case Agents.delete_agent(account.id, ref, force: force) do
+    with {:ok, ref} <- manage(conn, ref) do
+      delete_agent(conn, account.id, ref, force)
+    end
+  end
+
+  defp delete_agent(conn, account_id, ref, force) do
+    case Agents.delete_agent(account_id, ref, force: force) do
       {:ok, _} -> send_resp(conn, 204, "")
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
       {:error, :default_agent} -> conn |> put_status(409) |> json(%{error: "the default agent cannot be deleted"})
@@ -182,6 +249,12 @@ defmodule NornsWeb.AgentController do
 
   # Restore an archived agent and the subagents archived with it.
   def restore(conn, %{"agent" => ref}) do
+    with {:ok, ref} <- manage(conn, ref) do
+      restore_agent(conn, ref)
+    end
+  end
+
+  defp restore_agent(conn, ref) do
     case Agents.restore_agent(conn.assigns.current_account.id, ref) do
       {:ok, %{agent: agent, restored: restored, skipped: skipped}} ->
         json(conn, %{data: agent |> NornsWeb.JSON.agent() |> Map.merge(%{restored: restored, skipped: skipped})})
@@ -266,8 +339,9 @@ defmodule NornsWeb.AgentController do
     end
   end
 
-  # A push names its agent by slug. A key over every agent may push to one
-  # that doesn't exist yet: that creates it, so a new app is one call.
+  # A push names its agent by slug. A key over every agent, or a creator
+  # key, may push to one that doesn't exist yet: that creates it, so a new
+  # app is one call.
   # Who is pushing: "code" (an app, the default) or "norns" (MCP sets it).
   defp push_source(%{"source" => "norns"}), do: "norns"
   defp push_source(_params), do: "code"
@@ -275,13 +349,15 @@ defmodule NornsWeb.AgentController do
   defp agent_for_push(conn, ref, params) do
     account_id = conn.assigns.current_account.id
 
-    case {Agents.resolve(account_id, ref), NornsWeb.AgentScope.agents(conn)} do
-      {nil, :all} ->
+    case {Agents.resolve(account_id, ref), NornsWeb.AgentScope.agents(conn), conn.assigns[:creator]} do
+      {nil, scope, creator} when scope == :all or is_map(creator) ->
         attrs = %{"slug" => ref, "name" => Map.get(params, "name") || ref, "definition_owner" => push_source(params)}
 
-        case Agents.create_agent(account_id, attrs) do
-          {:ok, agent} -> {:ok, agent}
-          {:error, cs} -> conn |> put_status(422) |> json(%{error: format_errors(cs)})
+        with {:ok, attrs, opts} <- create_attrs(conn, attrs) do
+          case Agents.create_agent(account_id, attrs, opts) do
+            {:ok, agent} -> {:ok, agent}
+            {:error, cs} -> conn |> put_status(422) |> json(%{error: format_errors(cs)})
+          end
         end
 
       _ ->

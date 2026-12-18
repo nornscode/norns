@@ -137,6 +137,8 @@ defmodule NornsWeb.KeysLive do
 
   defp describe(%ApiKey{scope: %{"kind" => "worker", "gard_id" => gard_id}}, _agents), do: "worker · gard ##{gard_id}"
 
+  defp describe(%ApiKey{scope: %{"agents" => "created"}}, _agents), do: "creator · agents it makes"
+
   defp describe(%ApiKey{} = key, agents) do
     case ApiKey.agents(key) do
       :all ->

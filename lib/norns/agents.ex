@@ -67,9 +67,13 @@ defmodule Norns.Agents do
   Create an Agent. The operator's limits (`Norns.Limits.check_new_agent/1`)
   may refuse it: the changeset then carries the reason on `:agents`.
   """
-  def create_agent(account_id, attrs) do
+  def create_agent(account_id, attrs, opts \\ []) do
     attrs = attrs |> Map.new(fn {k, v} -> {to_string(k), v} end) |> Map.put("account_id", account_id)
-    changeset = Agent.changeset(%Agent{}, attrs)
+
+    changeset =
+      %Agent{}
+      |> Agent.changeset(attrs)
+      |> Ecto.Changeset.put_change(:created_by_key_id, Keyword.get(opts, :created_by_key_id))
 
     with :ok <- check_limit(account_id, changeset) do
       changeset
@@ -83,6 +87,14 @@ defmodule Norns.Agents do
       :ok -> :ok
       {:error, message} -> {:error, Ecto.Changeset.add_error(%{changeset | action: :insert}, :agents, message)}
     end
+  end
+
+  @doc """
+  The ids of the Agents a creator key made, archived ones included so the
+  key can restore them. This is that key's agent scope.
+  """
+  def created_by(key_id) do
+    Repo.all(from a in Agent, where: a.created_by_key_id == ^key_id, select: a.id, order_by: a.id)
   end
 
   @doc "The account's `default` agent, created on first use."
