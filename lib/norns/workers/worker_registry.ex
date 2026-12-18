@@ -117,8 +117,14 @@ defmodule Norns.Workers.WorkerRegistry do
   """
   def conflicting_tools(account_id, opts \\ []) do
     case Keyword.get(opts, :agent) do
-      nil -> []
-      agent -> GenServer.call(__MODULE__, {:conflicting_tools, account_id, Keyword.get(opts, :gard), agent})
+      nil ->
+        []
+
+      agent ->
+        GenServer.call(
+          __MODULE__,
+          {:conflicting_tools, account_id, Keyword.get(opts, :gard), agent}
+        )
     end
   end
 
@@ -150,7 +156,7 @@ defmodule Norns.Workers.WorkerRegistry do
 
   @doc """
   Every serverless worker declared for an account, awake or not, as
-  `%{worker_id:, capabilities:, tools:, tool_count:, awake:, last_woken_at:}`.
+  `%{worker_id:, capabilities:, tools:, tool_count:, packs:, awake:, last_woken_at:}`.
 
   The complement of `connected_workers/1`: a declared worker that is asleep
   holds no connection, so it appears only here. `awake` says whether a
@@ -173,7 +179,7 @@ defmodule Norns.Workers.WorkerRegistry do
 
   @doc """
   Workers currently connected for an account, as
-  `%{worker_id:, capabilities:, tools:, tool_count:, gard:, draining:, serverless:, connected_at:}`.
+  `%{worker_id:, capabilities:, tools:, tool_count:, packs:, gard:, draining:, serverless:, connected_at:}`.
 
   Lets a caller tell "no tools because nothing is connected" apart from "no
   tools because none were registered" — different problems with different fixes.
@@ -262,6 +268,7 @@ defmodule Norns.Workers.WorkerRegistry do
       last_wake_at: previous[:last_wake_at],
       last_woken_at: previous[:last_woken_at] || worker.last_woken_at
     }
+
     state = put_in(state.serverless[key], entry)
 
     # Work may already be waiting for what this worker declares — a task
@@ -270,7 +277,12 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   @impl true
-  def handle_call({:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features, agents}, _from, state) do
+  def handle_call(
+        {:register, account_id, worker_id, channel_pid, tools, capabilities, gard, features,
+         agents},
+        _from,
+        state
+      ) do
     key = {account_id, worker_id}
 
     # A registration under a key that already holds a worker means a reconnect
@@ -282,8 +294,11 @@ defmodule Norns.Workers.WorkerRegistry do
 
     {agents, shared} =
       case agents do
-        {:shared, key_scope} -> {{:shared, Norns.Agents.shared_ids(account_id, key_scope)}, key_scope}
-        agents -> {agents, nil}
+        {:shared, key_scope} ->
+          {{:shared, Norns.Agents.shared_ids(account_id, key_scope)}, key_scope}
+
+        agents ->
+          {agents, nil}
       end
 
     worker = %{
@@ -318,7 +333,8 @@ defmodule Norns.Workers.WorkerRegistry do
     # then the no-gard workers' tools, each tagged nil because that is the
     # worker dispatch will reach them on. For a no-gard caller the two
     # halves are the same half.
-    conflicts = if agent, do: MapSet.new(conflicts(state, account_id, gard, agent)), else: MapSet.new()
+    conflicts =
+      if agent, do: MapSet.new(conflicts(state, account_id, gard, agent)), else: MapSet.new()
 
     tools =
       [gard, nil]
@@ -359,6 +375,7 @@ defmodule Norns.Workers.WorkerRegistry do
           capabilities: w.capabilities,
           tools: Enum.map(w.tools, &tool_name/1),
           tool_count: length(w.tools),
+          packs: packs_of(w.tools),
           gard: w.gard,
           agents: agents_out(w.agents),
           shared: w.shared != nil,
@@ -381,6 +398,7 @@ defmodule Norns.Workers.WorkerRegistry do
           capabilities: Enum.map(w.capabilities, &String.to_existing_atom/1),
           tools: ServerlessWorker.tool_names(w),
           tool_count: length(w.tools),
+          packs: packs_of(w.tools),
           agents: ServerlessWorker.agents(w),
           awake: connected?(state, key),
           last_woken_at: woken
@@ -433,7 +451,8 @@ defmodule Norns.Workers.WorkerRegistry do
           agent: agent
         })
 
-        {:reply, {:ok, task_id, %{worker: nil, caches?: false}}, wake_for(state, account_id, gard, agent, "__llm__")}
+        {:reply, {:ok, task_id, %{worker: nil, caches?: false}},
+         wake_for(state, account_id, gard, agent, "__llm__")}
     end
   end
 
@@ -479,8 +498,11 @@ defmodule Norns.Workers.WorkerRegistry do
         acc = put_in(acc.workers[key].agents, {:shared, now})
 
         case now -- before do
-          added when added != [] and not w.draining -> flush_to(acc, key, acc.workers[key], {:shared, added})
-          _ -> acc
+          added when added != [] and not w.draining ->
+            flush_to(acc, key, acc.workers[key], {:shared, added})
+
+          _ ->
+            acc
         end
       end)
 
@@ -535,14 +557,23 @@ defmodule Norns.Workers.WorkerRegistry do
             # LLM result — pass through the full map, marked when one of the
             # account's shared workers served it (its model key is the
             # operator's, so a hosted operator bills for it).
-            %{"status" => "ok", "content" => _} = full -> {:ok, mark_shared(full, state.workers[Map.get(info, :worker_key)])}
+            %{"status" => "ok", "content" => _} = full ->
+              {:ok, mark_shared(full, state.workers[Map.get(info, :worker_key)])}
+
             # Tool result. `duplicate` is the worker saying it recognised the
             # idempotency key and answered from the result it kept, rather
             # than doing the side effect a second time.
-            %{"status" => "ok", "result" => result, "duplicate" => true} -> {:ok, result, :duplicate}
-            %{"status" => "ok", "result" => result} -> {:ok, result}
-            %{"status" => "error", "error" => error} -> {:error, error}
-            _ -> {:error, "invalid result payload"}
+            %{"status" => "ok", "result" => result, "duplicate" => true} ->
+              {:ok, result, :duplicate}
+
+            %{"status" => "ok", "result" => result} ->
+              {:ok, result}
+
+            %{"status" => "error", "error" => error} ->
+              {:error, error}
+
+            _ ->
+              {:error, "invalid result payload"}
           end
 
         send(pid, {:task_result, task_id, result})
@@ -660,7 +691,8 @@ defmodule Norns.Workers.WorkerRegistry do
       rescue
         e -> Logger.warning("failed to record wake of #{w.worker_id}: #{Exception.message(e)}")
       catch
-        :exit, reason -> Logger.warning("failed to record wake of #{w.worker_id}: #{inspect(reason)}")
+        :exit, reason ->
+          Logger.warning("failed to record wake of #{w.worker_id}: #{inspect(reason)}")
       end
     end)
 
@@ -675,7 +707,9 @@ defmodule Norns.Workers.WorkerRegistry do
   end
 
   defp serves?(%ServerlessWorker{} = w, "__llm__"), do: "llm" in w.capabilities
-  defp serves?(%ServerlessWorker{} = w, tool_name), do: tool_name in ServerlessWorker.tool_names(w)
+
+  defp serves?(%ServerlessWorker{} = w, tool_name),
+    do: tool_name in ServerlessWorker.tool_names(w)
 
   # Put a tool task on a worker, or in the queue if none can take it.
   #
@@ -724,7 +758,13 @@ defmodule Norns.Workers.WorkerRegistry do
   # it serves them, for runs of `agents` (its scope, or the part of it that
   # was just added).
   defp flush_to(state, key, worker, agents) do
-    %{account_id: account_id, channel_pid: channel_pid, tools: tools, capabilities: capabilities, gard: gard} = worker
+    %{
+      account_id: account_id,
+      channel_pid: channel_pid,
+      tools: tools,
+      capabilities: capabilities,
+      gard: gard
+    } = worker
 
     state =
       tools
@@ -753,7 +793,13 @@ defmodule Norns.Workers.WorkerRegistry do
       |> TaskQueue.flush("__llm__", gard: gard, agents: agents)
       |> Enum.reduce(state, fn task, pending_state ->
         push_to_worker(channel_pid, {:llm_task, llm_task_payload(task)})
-        put_in(pending_state.pending[task.task_id], %{from_pid: task.from_pid, account_id: account_id, type: :llm, worker_key: key})
+
+        put_in(pending_state.pending[task.task_id], %{
+          from_pid: task.from_pid,
+          account_id: account_id,
+          type: :llm,
+          worker_key: key
+        })
       end)
     else
       state
@@ -812,13 +858,16 @@ defmodule Norns.Workers.WorkerRegistry do
         []
       end
 
-    Enum.flat_map(connected, fn {_, w} -> w.tools end) ++ Enum.flat_map(declared, fn {_, %{worker: w}} -> w.tools end)
+    Enum.flat_map(connected, fn {_, w} -> w.tools end) ++
+      Enum.flat_map(declared, fn {_, %{worker: w}} -> w.tools end)
   end
 
   defp tool_defs_serving(state, account_id, gard, agent) do
     connected =
       state.workers
-      |> Enum.filter(fn {{tid, _}, w} -> tid == account_id and w.gard == gard and serves_agent?(w, agent) end)
+      |> Enum.filter(fn {{tid, _}, w} ->
+        tid == account_id and w.gard == gard and serves_agent?(w, agent)
+      end)
       |> Enum.flat_map(fn {_, worker} -> worker.tools end)
 
     declared =
@@ -904,7 +953,8 @@ defmodule Norns.Workers.WorkerRegistry do
       rescue
         e -> Logger.warning("failed to mark gard #{gard} disconnected: #{Exception.message(e)}")
       catch
-        :exit, reason -> Logger.warning("failed to mark gard #{gard} disconnected: #{inspect(reason)}")
+        :exit, reason ->
+          Logger.warning("failed to mark gard #{gard} disconnected: #{inspect(reason)}")
       end
     end)
 
@@ -919,13 +969,34 @@ defmodule Norns.Workers.WorkerRegistry do
   defp tool_name(%{"name" => name}), do: name
   defp tool_name(name) when is_binary(name), do: name
 
+  # A worker's tools grouped by the pack it put them in, packs by name and
+  # tools in none (`pack: nil`) last: `[%{pack:, tools: [name]}]`.
+  defp packs_of(tools) do
+    tools
+    |> Enum.group_by(&tool_pack/1, &tool_name/1)
+    |> Enum.map(fn {pack, names} -> %{pack: pack, tools: Enum.sort(names)} end)
+    |> Enum.sort_by(&{&1.pack == nil, &1.pack})
+  end
+
+  defp tool_pack(%{"pack" => pack}) when is_binary(pack) and pack != "", do: pack
+  defp tool_pack(_), do: nil
+
   defp generate_task_id do
     :crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false)
   end
 
   defp task_payload(task) do
     task
-    |> Map.take([:task_id, :tool_name, :input, :subagent_id, :run_id, :caller, :idempotency_key, :credentials])
+    |> Map.take([
+      :task_id,
+      :tool_name,
+      :input,
+      :subagent_id,
+      :run_id,
+      :caller,
+      :idempotency_key,
+      :credentials
+    ])
     |> Map.put(:agent_id, Map.get(task, :agent))
     |> Map.put(:settings, Map.get(task, :settings) || %{})
   end
@@ -956,7 +1027,9 @@ defmodule Norns.Workers.WorkerRegistry do
   # no agent comes from a caller that predates agents and matches any
   # worker; every subagent run names its agent. The `:default`-account pool
   # registers without a scope and serves every agent.
-  defp serves_agent?(%{} = worker, agent), do: serves_agent?(Map.get(worker, :agents, :all), agent)
+  defp serves_agent?(%{} = worker, agent),
+    do: serves_agent?(Map.get(worker, :agents, :all), agent)
+
   defp serves_agent?({:shared, _ids}, nil), do: false
   defp serves_agent?({:shared, ids}, agent), do: agent in ids
   defp serves_agent?(_scope, nil), do: true
@@ -964,7 +1037,9 @@ defmodule Norns.Workers.WorkerRegistry do
   defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
 
   # Marks an LLM result served by one of the account's shared workers.
-  defp mark_shared(result, %{shared: shared}) when not is_nil(shared), do: Map.put(result, "shared_worker", true)
+  defp mark_shared(result, %{shared: shared}) when not is_nil(shared),
+    do: Map.put(result, "shared_worker", true)
+
   defp mark_shared(result, _worker), do: Map.delete(result, "shared_worker")
 
   # How a scope reads outside the registry: a shared worker's current list.

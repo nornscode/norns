@@ -21,16 +21,35 @@ defmodule NornsWeb.WorkersLive do
     case load_account(session) do
       {:ok, account} ->
         if connected?(socket), do: :timer.send_interval(@refresh_ms, :refresh)
-        {:ok, assign(socket, account: account, current_account: account) |> load_workers()}
+
+        {:ok,
+         assign(socket, account: account, current_account: account, open: MapSet.new())
+         |> load_workers()}
 
       :error ->
-        {:ok, assign(socket, account: nil, current_account: nil, workers: [], asleep: [], agent_names: %{})}
+        {:ok,
+         assign(socket,
+           account: nil,
+           current_account: nil,
+           workers: [],
+           asleep: [],
+           agent_names: %{},
+           open: MapSet.new()
+         )}
     end
   end
 
   @impl true
   def handle_event("refresh", _params, socket) do
     {:noreply, load_workers(socket)}
+  end
+
+  # Opens or closes one worker's pack, showing its tools under the pack list.
+  def handle_event("toggle_pack", %{"worker" => worker, "pack" => pack}, socket) do
+    key = {worker, pack}
+    open = socket.assigns.open
+    open = if MapSet.member?(open, key), do: MapSet.delete(open, key), else: MapSet.put(open, key)
+    {:noreply, assign(socket, open: open)}
   end
 
   @impl true
@@ -103,7 +122,7 @@ defmodule NornsWeb.WorkersLive do
                 </span>
               </div>
 
-              <.tool_list worker={worker} />
+              <.tool_list worker={worker} open={@open} />
             </div>
           <% end %>
         </div>
@@ -136,7 +155,7 @@ defmodule NornsWeb.WorkersLive do
                 </span>
               </div>
 
-              <.tool_list worker={worker} />
+              <.tool_list worker={worker} open={@open} />
             </div>
           <% end %>
         </div>
@@ -145,20 +164,64 @@ defmodule NornsWeb.WorkersLive do
     """
   end
 
-  attr :worker, :map, required: true
+  attr(:worker, :map, required: true)
+  attr(:open, :any, required: true)
 
+  # The worker's tools as a row of packs with counts. Clicking a pack opens
+  # its tool names (each linking to the tool's page) below the row.
   defp tool_list(assigns) do
     ~H"""
-    <div class="mt-2 text-xs text-gray-600 dark:text-gray-400 sm:pl-6 [overflow-wrap:anywhere]">
+    <div class="mt-2 text-xs text-gray-600 dark:text-gray-400 sm:pl-6">
       <%= if @worker.tools == [] do %>
         no tools
       <% else %>
-        <%= @worker.tool_count %> <%= if @worker.tool_count == 1, do: "tool", else: "tools" %>:
-        <%= Enum.join(@worker.tools, ", ") %>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="mr-1">
+            <%= @worker.tool_count %> <%= if @worker.tool_count == 1, do: "tool", else: "tools" %><%= if named_packs(@worker.packs) > 0 do %>
+              in <%= named_packs(@worker.packs) %> <%= if named_packs(@worker.packs) == 1, do: "pack", else: "packs" %><% end %>
+          </span>
+          <button
+            :for={p <- @worker.packs}
+            type="button"
+            id={"pack-#{@worker.worker_id}-#{pack_key(p.pack)}"}
+            phx-click="toggle_pack"
+            phx-value-worker={@worker.worker_id}
+            phx-value-pack={pack_key(p.pack)}
+            aria-expanded={to_string(open?(@open, @worker, p))}
+            class={[
+              "px-1.5 py-0.5 rounded border no-underline",
+              if(open?(@open, @worker, p),
+                do: "border-gray-400 dark:border-gray-500 bg-gray-200 dark:bg-gray-800 text-gray-900 dark:text-white",
+                else: "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 hover:border-gray-400 dark:hover:border-gray-600"
+              )
+            ]}
+          >
+            <span class={if p.pack == nil, do: "italic"}><%= p.pack || "no pack" %></span>
+            <span class="text-gray-500 ml-0.5"><%= length(p.tools) %></span>
+          </button>
+        </div>
+        <div :for={p <- @worker.packs} :if={open?(@open, @worker, p)} class="mt-2 [overflow-wrap:anywhere]">
+          <.link navigate={pack_path(p.pack)} class="text-gray-900 dark:text-white hover:underline"><%= p.pack || "no pack" %></.link>:
+          <%= for {tool, i} <- Enum.with_index(p.tools) do %><span :if={i > 0}>, </span><.link navigate={tool_path(tool)} class="hover:underline"><%= tool %></.link><% end %>
+        </div>
       <% end %>
     </div>
     """
   end
+
+  # Matches ToolsLive's `/tools/packs/_none` for tools in no pack.
+  @no_pack "_none"
+
+  defp pack_key(nil), do: @no_pack
+  defp pack_key(pack), do: pack
+
+  defp named_packs(packs), do: Enum.count(packs, &(&1.pack != nil))
+
+  defp open?(open, worker, %{pack: pack}),
+    do: MapSet.member?(open, {worker.worker_id, pack_key(pack)})
+
+  defp pack_path(pack), do: "/tools/packs/#{URI.encode(pack_key(pack), &URI.char_unreserved?/1)}"
+  defp tool_path(name), do: "/tools/#{URI.encode(name, &URI.char_unreserved?/1)}"
 
   defp load_account(%{"account_id" => account_id}) do
     {:ok, Norns.Accounts.get_account!(account_id)}

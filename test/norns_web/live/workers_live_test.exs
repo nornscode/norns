@@ -38,7 +38,10 @@ defmodule NornsWeb.WorkersLiveTest do
     assert html =~ "No workers connected"
   end
 
-  test "lists connected workers with capabilities, tools, and gard", %{conn: conn, account: account} do
+  test "lists connected workers with capabilities, tools, and gard", %{
+    conn: conn,
+    account: account
+  } do
     register_worker(account, "slack-connector",
       tools: [tool_def("post_to_slack"), tool_def("list_slack_channels")],
       capabilities: [:llm, :tools]
@@ -50,11 +53,41 @@ defmodule NornsWeb.WorkersLiveTest do
 
     assert html =~ "slack-connector"
     assert html =~ "2 tools"
-    assert html =~ "post_to_slack, list_slack_channels"
+    assert html =~ "no pack"
     assert html =~ "llm"
     assert html =~ "coding-worker"
     assert html =~ "gard gard_abc"
     assert html =~ "no tools"
+  end
+
+  test "groups a worker's tools by pack and opens a pack to list its tools", %{
+    conn: conn,
+    account: account
+  } do
+    register_worker(account, "tools-worker",
+      tools: [
+        Map.put(tool_def("gmail_search"), "pack", "google"),
+        Map.put(tool_def("calendar_list"), "pack", "google"),
+        Map.put(tool_def("github_pr"), "pack", "github"),
+        tool_def("now")
+      ]
+    )
+
+    {:ok, view, html} = live(conn, "/workers")
+
+    assert html =~ "4 tools"
+    assert html =~ "in 2 packs"
+    assert has_element?(view, "#pack-tools-worker-google", "google")
+    assert has_element?(view, "#pack-tools-worker-_none", "no pack")
+    refute html =~ "gmail_search"
+
+    html = view |> element("#pack-tools-worker-google") |> render_click()
+    assert html =~ "calendar_list"
+    assert html =~ ~s(href="/tools/gmail_search")
+    refute html =~ "github_pr"
+
+    html = view |> element("#pack-tools-worker-google") |> render_click()
+    refute html =~ "gmail_search"
   end
 
   test "shows a draining worker as draining", %{conn: conn, account: account} do
@@ -89,8 +122,14 @@ defmodule NornsWeb.WorkersLiveTest do
       on_exit(fn -> WorkerRegistry.unregister_serverless_worker(account.id, worker_id) end)
     end
 
-    test "a declared worker with no connection is listed as asleep", %{conn: conn, account: account} do
-      declare(account, "search-fn", tools: [tool_def("web_search")], capabilities: ["llm", "tools"])
+    test "a declared worker with no connection is listed as asleep", %{
+      conn: conn,
+      account: account
+    } do
+      declare(account, "search-fn",
+        tools: [tool_def("web_search")],
+        capabilities: ["llm", "tools"]
+      )
 
       {:ok, _view, html} = live(conn, "/workers")
 
@@ -98,12 +137,15 @@ defmodule NornsWeb.WorkersLiveTest do
       assert html =~ "search-fn"
       assert html =~ "never woken"
       assert html =~ "1 tool"
-      assert html =~ "web_search"
+      assert html =~ "no pack"
       # Nothing is connected, so the connected list is still empty.
       assert html =~ "No workers connected"
     end
 
-    test "an awake serverless worker is listed once, as connected", %{conn: conn, account: account} do
+    test "an awake serverless worker is listed once, as connected", %{
+      conn: conn,
+      account: account
+    } do
       declare(account, "search-fn", tools: [tool_def("web_search")])
       register_worker(account, "search-fn", tools: [tool_def("web_search")])
 
