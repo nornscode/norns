@@ -6,7 +6,7 @@ defmodule NornsWeb.Layouts do
 
   # The first section has no heading: its links sit at the top level.
   @core_nav [
-    {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
+    {nil, [{"agents", "/"}, {"runs", "/runs"}, {"goals", "/goals"}, {"tools", "/tools"}]},
     {"infrastructure", [{"workers", "/workers"}, {"connections", "/connections"}, {"credentials", "/credentials"}]}
   ]
 
