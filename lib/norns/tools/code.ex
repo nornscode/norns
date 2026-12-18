@@ -140,12 +140,13 @@ defmodule Norns.Tools.Code do
     what matched; fetch several items and compare them. For a single call, call the tool \
     directly.
 
-    The program runs in a sandbox: a subset of Python with no imports beyond what the sandbox \
-    provides, no files, no network. Its only way out is the functions below. Call them with \
-    keyword arguments; each returns the tool's result (parsed JSON when the tool returns JSON, \
-    otherwise text) or raises ToolError. The value of the last expression is your result, so end \
-    with what you want to read, kept short: return what matters, not everything you fetched. \
-    At most 20 calls per program.
+    The program runs in a sandbox: a subset of Python with no files, no network and only the \
+    standard modules the sandbox provides. Its only way out is the functions below. Call them \
+    directly with keyword arguments, one at a time (no await or asyncio); each returns the tool's \
+    result (parsed JSON when the tool returns JSON, otherwise text) or raises RuntimeError with \
+    the tool's error. print() output comes back to you. The value of the last expression is your \
+    result, so end with what you want to read, kept short: return what matters, not everything \
+    you fetched. At most 20 calls per program.
 
     #{listing}\
     """
