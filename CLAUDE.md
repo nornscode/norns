@@ -90,6 +90,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
 - Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`, the opt-in `ask_agent` for asking another Agent through a grant, `find_tools` for a subagent whose tools load on demand, and the goal tools `goal_read`, `goal_update`, `milestone_complete`, offered while the subagent has an active goal, and `milestone_verdict` for a goal's checker) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Code mode (`run_code`, `Norns.Tools.Code`) runs a model-written program on a code worker; every tool call the program makes is a normal core-dispatched call tagged `parent_tool_call_id`, and the program resumes by replay against that journal
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
 - Every table has `account_id` — multi-tenancy enforced at the data model level

@@ -214,6 +214,12 @@ defmodule Norns.Subagents.Replay do
 
         {msgs ++ [assistant_msg], event.payload["step"] || current_step, tool_calls, summary}
 
+      # A call a code-mode program made (`Norns.Tools.Code`): the program's
+      # business, not the model's. Its `run_code` call stays pending until
+      # the program's own result lands.
+      "tool_result" when is_map_key(event.payload, "parent_tool_call_id") ->
+        {msgs, current_step, pending_calls, summary}
+
       "tool_result" ->
         tool_msg =
           %{
