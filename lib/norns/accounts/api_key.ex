@@ -13,6 +13,16 @@ defmodule Norns.Accounts.ApiKey do
       worker joining on it serves only those agents, and the account-wide
       administration (keys, agents, gards, workers) answers 403.
 
+    * `api` creator key — `%{"kind" => "api", "agents" => "created"}`.
+      For a product built on Norns (an agent builder) that makes Agents for
+      its users. It may create Agents, always served by the account's shared
+      workers, and sees and changes only the Agents it created, like a key
+      over those. On the account's open connections (no Agent of their own,
+      e.g. the product's Slack app), which any Agent's definition may bind
+      already, it may also add and remove its own Agents' routes.
+      Account-wide administration answers 403, and it cannot join as a
+      worker.
+
     * `worker` — `%{"kind" => "worker", "gard_id" => id, "capabilities" =>
       [...]}`. A worker running inside a gard needs a key to join, and a
       command the subagent runs on that machine as the worker's user can read
@@ -61,8 +71,14 @@ defmodule Norns.Accounts.ApiKey do
   ids. A worker key has none: it reaches no agent's data.
   """
   def agents(%__MODULE__{scope: %{"kind" => "api", "agents" => "all"}}), do: :all
+  # A creator key's Agents are the ones it made: `Norns.Accounts.agents_for/1`.
+  def agents(%__MODULE__{scope: %{"kind" => "api", "agents" => "created"}}), do: []
   def agents(%__MODULE__{scope: %{"kind" => "api", "agents" => ids}}) when is_list(ids), do: ids
   def agents(_key), do: []
+
+  @doc "Whether this is a creator key: it makes Agents and touches only those."
+  def creator?(%__MODULE__{scope: %{"kind" => "api", "agents" => "created"}}), do: true
+  def creator?(_key), do: false
 
   @doc "Whether this is an api key over every agent: the account's full power."
   def full?(key), do: agents(key) == :all
@@ -110,6 +126,10 @@ defmodule Norns.Accounts.ApiKey do
       true ->
         {:ok, Map.take(scope, ["kind", "gard_id", "capabilities"])}
     end
+  end
+
+  defp validate_kind(%{"kind" => "api", "agents" => created}) when created in ["created", :created] do
+    {:ok, %{"kind" => "api", "agents" => "created"}}
   end
 
   defp validate_kind(%{"kind" => "api"} = scope) do

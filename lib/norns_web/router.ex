@@ -105,13 +105,19 @@ defmodule NornsWeb.Router do
   scope "/api/v2", NornsWeb do
     pipe_through :api
 
-    # The agents this key can see. Creating and deleting them is admin.
+    # The agents this key can see. Creating, changing, deleting and
+    # restoring them takes a key over every agent, or a creator key over the
+    # ones it made (the controller checks).
     get "/agents", AgentController, :index
+    post "/agents", AgentController, :create
     get "/agents/:agent", AgentController, :show
+    patch "/agents/:agent", AgentController, :update
+    delete "/agents/:agent", AgentController, :delete
+    post "/agents/:agent/restore", AgentController, :restore
 
     # An agent declared whole: its subagents and channels in one body. Each
     # change is a numbered version. Putting a slug that doesn't exist creates
-    # the agent, for a key over every agent.
+    # the agent, for a key over every agent or a creator key.
     put "/agents/:agent", AgentController, :put_definition
     get "/agents/:agent/definition", AgentController, :show_definition
     get "/agents/:agent/versions", AgentController, :versions
@@ -215,11 +221,6 @@ defmodule NornsWeb.Router do
   # Account-wide administration: a key over every agent only.
   scope "/api/v2", NornsWeb do
     pipe_through [:api, :api_admin]
-
-    post "/agents", AgentController, :create
-    patch "/agents/:agent", AgentController, :update
-    delete "/agents/:agent", AgentController, :delete
-    post "/agents/:agent/restore", AgentController, :restore
 
     # Every key of the account: api keys (all agents or some) and worker keys
     # (one gard). Listed and revoked by name.

@@ -49,7 +49,19 @@ defmodule Norns.Accounts do
 
   @doc "The agent scope of an authenticated key: `nil` (a legacy account key) is `:all`."
   def agents_for(nil), do: :all
-  def agents_for(%ApiKey{} = key), do: ApiKey.agents(key)
+  def agents_for(%ApiKey{} = key) do
+    if ApiKey.creator?(key), do: Norns.Agents.created_by(key.id), else: ApiKey.agents(key)
+  end
+
+  @doc """
+  What a creator key may do beyond its agent scope (`ApiKey.creator?/1`):
+  `%{key_id: id}`, or nil for any other key.
+  """
+  def creator_for(%ApiKey{} = key) do
+    if ApiKey.creator?(key), do: %{key_id: key.id}
+  end
+
+  def creator_for(_key), do: nil
 
   @doc "Create an account, with its default agent."
   def create_account(attrs) do

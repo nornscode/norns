@@ -427,7 +427,7 @@ defmodule NornsWeb.MCP.Tools do
         name: "create_agent",
         title: "Create Agent",
         description:
-          "Create an empty Agent. Then push_agent_definition to give it subagents and channels. Needs a key over every Agent.",
+          "Create an empty Agent. Then push_agent_definition to give it subagents and channels. Needs a key over every Agent, or a creator key.",
         inputSchema:
           schema(
             %{
@@ -443,7 +443,8 @@ defmodule NornsWeb.MCP.Tools do
         # Built here, it has no worker of its own: the account's shared
         # workers serve it unless the caller says otherwise.
         defaults: %{"workers" => "shared", "definition_owner" => "norns"},
-        admin: true
+        admin: true,
+        creator: true
       },
       %{
         name: "update_agent",
@@ -451,7 +452,7 @@ defmodule NornsWeb.MCP.Tools do
         description:
           "Rename an Agent, set who serves its runs (workers: own or shared), or where its definition is edited " <>
             "(definition_owner: code, pushed by an app at boot, or norns, edited here; an app's push to a norns one is skipped). " <>
-            "Needs a key over every Agent.",
+            "Needs a key over every Agent, or the creator key that made it.",
         inputSchema:
           schema(
             %{
@@ -466,7 +467,8 @@ defmodule NornsWeb.MCP.Tools do
         annotations: write([]),
         method: :patch,
         route: {AgentController, :update, ["agent"]},
-        admin: true
+        admin: true,
+        creator: true
       },
       %{
         name: "list_connectors",
