@@ -141,10 +141,15 @@ defmodule Norns.OAuthTest do
 
     Norns.OAuthStub.install(expires_in: 30, refresh_fails: true)
 
-    assert {:error, :expired} =
+    assert {:error, :sign_in_expired, link} =
              OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
 
+    assert link =~ "/s/"
     assert %Grant{status: "error"} = Repo.one(Grant)
+
+    # Later calls say the same, without trying the refresh again.
+    assert {:error, :sign_in_expired, _} =
+             OAuth.token_for(ctx.account.id, ctx.agent.id, "google", "slack-acme:U1")
   end
 
   test "an expired or tampered link is refused", ctx do
