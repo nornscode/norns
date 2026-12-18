@@ -13,7 +13,10 @@ defmodule Norns.Subagents.Process do
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
-  alias Norns.Tools.{Catalog, Idempotency, OnDemand, Tool}
+  alias Norns.Tools.{Builtins, Catalog, Idempotency, OnDemand, Tool}
+  alias Norns.Tools.Code, as: CodeMode
+  # Norns.Tools.Code.name(), for matching in a pattern.
+  @code_tool "run_code"
   @task_timeout_ms 300_000  # 5 minutes
   # A burst keeps the debounce window open at most this many windows long.
   @burst_cap 4
@@ -537,6 +540,14 @@ defmodule Norns.Subagents.Process do
         do: Enum.split_with(tool_use_blocks, &(&1["name"] == OnDemand.name())),
         else: {[], tool_use_blocks}
 
+    # run_code exists only for a subagent in code mode (Norns.Tools.Code);
+    # it is authorized by turning code mode on, not by the allowlist, and
+    # each call the program makes is authorized on its own.
+    {code_blocks, tool_use_blocks} =
+      if CodeMode.enabled?(state.subagent_def.tool_policy),
+        do: Enum.split_with(tool_use_blocks, &(&1["name"] == CodeMode.name())),
+        else: {[], tool_use_blocks}
+
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
         Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, packs, block["name"])) != :ok
@@ -620,13 +631,30 @@ defmodule Norns.Subagents.Process do
       )
     keys = idempotency_keys(state, regular_blocks, offered)
 
+    # A program needs a worker that runs code; without one, say so now
+    # rather than queue the call until the step times out.
+    {code_blocks, no_code_worker} =
+      Enum.split_with(code_blocks, fn _ -> Enum.any?(offered, &(&1.name == CodeMode.name() and match?({:remote, _}, &1.source))) end)
+
+    if log_calls? do
+      Enum.each(code_blocks ++ no_code_worker, fn tc ->
+        append(state.run, Events.tool_call(%{"tool_call_id" => tc["id"], "name" => tc["name"], "arguments" => tc["arguments"] || %{}, "step" => state.step}))
+        broadcast(state, :tool_call, %{name: tc["name"], arguments: tc["arguments"]})
+      end)
+    end
+
+    code_unavailable =
+      Enum.map(no_code_worker, fn tc ->
+        make_tool_result(state, tc, tc["name"], "No worker that runs code is connected, so run_code is unavailable. Call the tools directly.", true, %{})
+      end)
+
     # Personal sign-ins (Norns.OAuth): a tool that acts with the person's own
     # account gets their access token, or the run parks on it and asks them
     # to sign in, the way ask_human parks.
     {regular_blocks, credential_results, ask_blocks} =
       resolve_sign_ins(state, regular_blocks, offered, ask_blocks, log_calls?)
 
-    sync_results = sync_results ++ credential_results
+    sync_results = sync_results ++ credential_results ++ code_unavailable
 
     # Log tool_call events for regular (worker-dispatched) blocks
     if log_calls? do
@@ -652,42 +680,15 @@ defmodule Norns.Subagents.Process do
     maybe_invoke_test_hook(state, :after_tool_call_persisted, %{blocks: regular_blocks, step: state.step})
 
     all_async_blocks = regular_blocks
-    has_async = all_async_blocks != [] or launch_pending != []
+    has_async = all_async_blocks != [] or launch_pending != [] or code_blocks != []
 
     if has_async do
       worker_pending =
         Enum.map(all_async_blocks, fn tc ->
-          settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]))
-
-          credentials =
-            Norns.Credentials.stand_ins(
-              state.account_id,
-              subagent_agent(state),
-              state.subagent_def.tool_policy.credentials,
-              %{
-                run_id: state.run.id,
-                task_id: tc["id"],
-                caller: state.run.caller,
-                owners: state.subagent_def.caller_policy.owners,
-                settings: settings
-              }
-            )
-
-          {:ok, task_id} =
-            WorkerRegistry.dispatch_task(state.account_id, tc["name"], tc["arguments"],
-              from_pid: self(),
-              subagent_id: state.subagent_id,
-              run_id: state.run.id,
-              caller: state.run.caller,
-              credentials: credentials,
-              settings: settings,
-              gard: tool_gard(offered, tc, state),
-              agent: subagent_agent(state),
-              idempotency_key: keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
-            )
-
-          {task_id, {:worker, tc}}
-        end)
+          key = keys |> Map.get(tc["id"], %{}) |> Map.get(:idempotency_key)
+          {dispatch_worker_call(state, offered, tc, key), {:worker, tc}}
+        end) ++
+          Enum.map(code_blocks, fn tc -> {dispatch_code(state, offered, tc), {:worker, tc}} end)
 
       all_pending = worker_pending ++ launch_pending
 
@@ -711,6 +712,41 @@ defmodule Norns.Subagents.Process do
     else
       handle_pause_or_continue(state, wait_blocks, ask_blocks, sync_results, log_calls?)
     end
+  end
+
+  # Send one tool call to the worker that serves it, with the settings of
+  # its pack and stand-ins for the credentials it may use.
+  defp dispatch_worker_call(state, offered, tc, idempotency_key) do
+    settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]))
+
+    credentials =
+      Norns.Credentials.stand_ins(
+        state.account_id,
+        subagent_agent(state),
+        state.subagent_def.tool_policy.credentials,
+        %{
+          run_id: state.run.id,
+          task_id: tc["id"],
+          caller: state.run.caller,
+          owners: state.subagent_def.caller_policy.owners,
+          settings: settings
+        }
+      )
+
+    {:ok, task_id} =
+      WorkerRegistry.dispatch_task(state.account_id, tc["name"], tc["arguments"],
+        from_pid: self(),
+        subagent_id: state.subagent_id,
+        run_id: state.run.id,
+        caller: state.run.caller,
+        credentials: credentials,
+        settings: settings,
+        gard: tool_gard(offered, tc, state),
+        agent: subagent_agent(state),
+        idempotency_key: idempotency_key
+      )
+
+    task_id
   end
 
   # Personal sign-ins before dispatch. A tool that declares the credentials
@@ -1573,6 +1609,261 @@ defmodule Norns.Subagents.Process do
   # the model: the message carries a `kind` and envelope `data`, and the LLM
   # worker renders it (Format.render_message/1). Account content on such a
   # result — a child's output, an error a worker raised — stays in `content`.
+  # -- Code mode (Norns.Tools.Code) --------------------------------------
+  #
+  # A program runs on a code worker and stops at each call to a tool. Core
+  # runs those calls like any other, logged with `parent_tool_call_id`, and
+  # sends the program back with the journal of calls so far; the worker
+  # replays it to the next stop. The model sees only run_code's final result.
+
+  # The tools a program may call: what the subagent is offered this run,
+  # less built-ins and run_code itself.
+  defp code_functions(state) do
+    Catalog.for_account(state.account_id,
+      extra: state.subagent_def.tools,
+      policy: state.subagent_def.tool_policy,
+      gard: state.gard_id,
+      agent: subagent_agent(state)
+    )
+    |> then(&Policy.filter_for_caller(state.subagent_def, state.run.caller, &1))
+    |> CodeMode.callable()
+  end
+
+  # Send the program, with the calls it has made that have results, to a
+  # code worker. The journal is read from the log so a resumed run sends
+  # what a live one would.
+  defp dispatch_code(state, offered, tc) do
+    journal =
+      state.run.id
+      |> Runs.code_journal(tc["id"])
+      |> Enum.filter(&Map.has_key?(&1, "result"))
+      |> Enum.map(&Map.take(&1, ["seq", "name", "arguments", "result", "is_error"]))
+
+    input = CodeMode.task_input(tc["arguments"], code_functions(state), journal)
+
+    {:ok, task_id} =
+      WorkerRegistry.dispatch_task(state.account_id, CodeMode.name(), input,
+        from_pid: self(),
+        subagent_id: state.subagent_id,
+        run_id: state.run.id,
+        caller: state.run.caller,
+        gard: tool_gard(offered, tc, state),
+        agent: subagent_agent(state)
+      )
+
+    task_id
+  end
+
+  defp code_paused(state, pending, task_id, tc, calls, remaining_tasks) do
+    journal = Runs.code_journal(state.run.id, tc["id"])
+    answered = MapSet.new(for(e <- journal, Map.has_key?(e, "result"), do: e["seq"]))
+    logged = MapSet.new(journal, & &1["seq"])
+
+    calls =
+      calls
+      |> Enum.filter(&(is_map(&1) and is_integer(&1["seq"]) and &1["seq"] > 0))
+      |> Enum.reject(&MapSet.member?(answered, &1["seq"]))
+      |> Enum.uniq_by(& &1["seq"])
+
+    cond do
+      calls == [] ->
+        # Nothing new to run: the worker paused on calls already answered.
+        handle_info({:task_result, task_id, {:error, "The program paused without a new tool call."}}, state)
+
+      MapSet.size(answered) + length(calls) > CodeMode.max_inner_calls() ->
+        handle_info(
+          {:task_result, task_id, {:error, "The program made more than #{CodeMode.max_inner_calls()} tool calls. Split the work into smaller programs."}},
+          state
+        )
+
+      true ->
+        offered =
+          Catalog.for_account(state.account_id,
+            extra: state.subagent_def.tools,
+            gard: state.gard_id,
+            agent: subagent_agent(state)
+          )
+
+        functions = code_functions(state)
+
+        dispatched =
+          Enum.flat_map(calls, fn call ->
+            block = %{
+              "id" => CodeMode.inner_id(tc["id"], call["seq"]),
+              "name" => call["name"],
+              "arguments" => if(is_map(call["arguments"]), do: call["arguments"], else: %{}),
+              "parent" => tc["id"],
+              "seq" => call["seq"],
+              # The model's run_code call, to send back once this is answered.
+              "code_call" => tc
+            }
+
+            tool = Enum.find(offered, &(&1.name == block["name"]))
+            idempotency = if tool, do: Idempotency.context(state.run, state.step, block, tool), else: %{}
+            key = Map.get(idempotency, :idempotency_key)
+
+            unless MapSet.member?(logged, call["seq"]) do
+              append(state.run, Events.tool_call(%{
+                "tool_call_id" => block["id"],
+                "name" => to_string(block["name"]),
+                "arguments" => block["arguments"],
+                "step" => state.step,
+                "side_effect" => Map.get(idempotency, :side_effect?, false),
+                "idempotency_key" => key,
+                "parent_tool_call_id" => tc["id"],
+                "seq" => call["seq"]
+              }))
+            end
+
+            case inner_refusal(state, offered, functions, block) do
+              nil ->
+                block = Map.put(block, "idempotency_key", key)
+                [{dispatch_worker_call(state, offered, block, key), {:inner, block}}]
+
+              reason ->
+                record_tool_health(state, block["id"], to_string(block["name"]), "error", reason, nil)
+                append_inner_result(state, block, reason, true, %{})
+                []
+            end
+          end)
+
+        tasks = Map.merge(remaining_tasks, Map.new(dispatched))
+
+        # Calls refused before dispatch are already in the journal: if none
+        # went out, the program goes straight back.
+        tasks =
+          if dispatched == [],
+            do: Map.put(tasks, dispatch_code(state, offered, tc), {:worker, tc}),
+            else: tasks
+
+        {:noreply, rearm_tool_timer(%{state | pending_tool_tasks: %{pending | tasks: tasks}})}
+    end
+  end
+
+  defp inner_result(state, pending, block, result, remaining_tasks) do
+    {is_error?, content, extra, duplicate?} =
+      case result do
+        {:ok, content, :duplicate} -> {false, content, %{}, true}
+        {:ok, content} -> {false, content, %{}, false}
+        {:error, reason} -> {true, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
+        {:paused, _} -> {true, "A tool that is not run_code answered paused.", %{}, false}
+        other -> {true, inspect(other), %{}, false}
+      end
+
+    if duplicate?, do: record_duplicate(state, block, block["idempotency_key"])
+
+    record_tool_health(
+      state,
+      block["id"],
+      block["name"],
+      cond do
+        duplicate? -> "duplicate"
+        is_error? -> "error"
+        true -> "ok"
+      end,
+      content,
+      elapsed_ms(Map.get(pending, :dispatched_at))
+    )
+
+    append_inner_result(state, block, content, is_error?, extra)
+
+    parent = block["parent"]
+    siblings_out? = Enum.any?(remaining_tasks, &match?({_, {:inner, %{"parent" => ^parent}}}, &1))
+
+    tasks =
+      if siblings_out? do
+        remaining_tasks
+      else
+        offered = Catalog.for_account(state.account_id, extra: state.subagent_def.tools, gard: state.gard_id, agent: subagent_agent(state))
+        tc = block["code_call"]
+        Map.put(remaining_tasks, dispatch_code(state, offered, tc), {:worker, tc})
+      end
+
+    {:noreply, rearm_tool_timer(%{state | pending_tool_tasks: %{pending | tasks: tasks}})}
+  end
+
+  defp append_inner_result(state, block, content, is_error?, extra) do
+    append(
+      state.run,
+      Events.tool_result(
+        Map.merge(
+          %{
+            "tool_call_id" => block["id"],
+            "name" => to_string(block["name"]),
+            "content" => content,
+            "is_error" => is_error?,
+            "step" => state.step,
+            "parent_tool_call_id" => block["parent"],
+            "seq" => block["seq"]
+          }
+          |> Messages.maybe_put("idempotency_key", block["idempotency_key"]),
+          extra
+        )
+      )
+    )
+  end
+
+  # Why a program may not make this call, or nil. The same checks a call from
+  # the model gets: the tool policy and caller rules, two workers disagreeing
+  # on the tool, a personal sign-in that is missing.
+  defp inner_refusal(state, offered, functions, block) do
+    name = block["name"]
+
+    cond do
+      not is_binary(name) ->
+        "A tool name must be a string."
+
+      Builtins.builtin?(name) or name in [CodeMode.name(), OnDemand.name()] ->
+        "#{name} cannot be called from a program. Call it directly."
+
+      not Enum.any?(functions, &(&1.name == name)) ->
+        "#{name} is not one of the functions this program can call."
+
+      match?({:error, _, _}, Policy.authorize(state.subagent_def, name, policy_ctx(state, tool_packs(state), name))) ->
+        {:error, _policy, reason} = Policy.authorize(state.subagent_def, name, policy_ctx(state, tool_packs(state), name))
+        "#{name} is not allowed (#{reason})."
+
+      elem(split_conflicted(state, [block]), 0) != [] ->
+        "#{name} is served by workers with different definitions, so it is not available."
+
+      true ->
+        inner_sign_in_refusal(state, offered, block)
+    end
+  end
+
+  defp inner_sign_in_refusal(state, offered, block) do
+    named = state.subagent_def.tool_policy.credentials || []
+    declared = offered |> Enum.find(&(&1.name == block["name"])) |> then(&((&1 && Map.get(&1, :credentials)) || []))
+
+    case Enum.filter(declared, &(&1 in named)) do
+      [] ->
+        nil
+
+      wanted_names ->
+        agent_id = subagent_agent(state)
+        person = Norns.OAuth.person_for(state.run.caller, state.subagent_def.caller_policy.owners)
+        providers = oauth_providers(state.account_id, agent_id, named)
+        wanted = wanted_names |> Enum.map(&providers[&1]) |> Enum.reject(&is_nil/1)
+
+        case sign_in_state(wanted, state.account_id, agent_id, person) do
+          :ok ->
+            nil
+
+          {:sign_in, provider} ->
+            label = Norns.OAuth.label(provider)
+            "#{label} isn't connected. Call #{block["name"]} directly (not from a program) so the person is asked to connect it."
+
+          {:error, reason, name} ->
+            Norns.OAuth.explain(reason, name)
+        end
+    end
+  end
+
+  defp rearm_tool_timer(state) do
+    cancel_timer(state.task_timer)
+    %{state | task_timer: Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)}
+  end
+
   defp make_system_result(state, block, name, kind, data, content, is_error?) do
     make_tool_result(state, block, name, content, is_error?, %{"kind" => kind, "data" => data})
   end
@@ -1799,6 +2090,14 @@ defmodule Norns.Subagents.Process do
       {nil, _} ->
         # Unknown task ID — ignore
         {:noreply, state}
+
+      # A code-mode program stopped at calls to tools (Norns.Tools.Code).
+      {{:worker, %{"name" => @code_tool} = tc}, remaining_tasks} when is_tuple(result) and elem(result, 0) == :paused ->
+        code_paused(state, pending, task_id, tc, elem(result, 1), remaining_tasks)
+
+      # The result of a call a program made.
+      {{:inner, block}, remaining_tasks} ->
+        inner_result(state, pending, block, result, remaining_tasks)
 
       {{_kind, tc}, remaining_tasks} ->
         # Build the tool result as a neutral message. A sub-subagent outcome
@@ -2074,10 +2373,16 @@ defmodule Norns.Subagents.Process do
 
     # With tools loaded on demand, the model gets most of its tools by name
     # only, inside find_tools, and the definitions of what it loaded.
+    # In code mode (Norns.Tools.Code) the model also gets run_code, listing
+    # the tools it can call from a program, or only that in their place.
+    policy = state.subagent_def.tool_policy
+
     {all_tools, deferred} =
-      if OnDemand.enabled?(state.subagent_def.tool_policy),
-        do: OnDemand.split(all_tools, state.subagent_def.tool_policy, messages_for_llm),
-        else: {all_tools, []}
+      CodeMode.shape(all_tools, policy, fn tools ->
+        if OnDemand.enabled?(policy),
+          do: OnDemand.split(tools, policy, messages_for_llm),
+          else: {tools, []}
+      end)
 
     tools = Enum.map(all_tools, &Tool.to_api_format/1)
 

@@ -1,6 +1,9 @@
 # Plan: Code Mode
 
-**Status:** Proposed, revised 2026-12-18 (first draft 2026-10-15).
+**Status:** Core and the Python SDK's code worker built 2026-12-18 (first
+draft 2026-10-15). Not yet built: built-ins callable from a program
+(`ask_human`, `ask_agent`, `launch_agent`, `wait`), per-subagent limits, and
+the measurements below.
 **Depends on:** tool packs and the stored catalog, on-demand tool loading
 (`load: "on_demand"`, `find_tools`), shared tool workers, core-minted
 idempotency keys. All shipped.
@@ -128,10 +131,12 @@ up any program.
 - **Side effects are safe.** Inner side-effecting calls carry core keys, so
   the October draft's read-only restriction is gone. `send_email` inside a
   loop is deduped like `send_email` from the model.
-- **Long pauses work.** `ask_human`, `ask_agent`, `launch_agent` and `wait`
-  inside a program park the run through the existing built-in paths. The
-  code worker holds nothing while the run waits a day; the answer lands in
-  the log and the program resumes by replay.
+- **Long pauses work (next step).** `ask_human`, `ask_agent`, `launch_agent`
+  and `wait` inside a program would park the run through the existing
+  built-in paths; the code worker holds nothing while the run waits a day,
+  and the program resumes by replay. The first build refuses built-ins
+  inside a program ("call it directly"), which the model handles by
+  calling them as tools.
 - **Per-call rules hold.** A colleague-caller run whose rules deny
   `gmail_send` gets the same denial inside a program, returned to the
   program as an exception it can catch.
@@ -140,8 +145,8 @@ up any program.
 
 ### Limits
 
-The program is a router, not a store. Defaults, settable per subagent under
-`tools.code`:
+The program is a router, not a store. Defaults, sent to the worker with
+each task (per-subagent settings later):
 
 - 20 inner calls per program (Monty `max_suspensions`).
 - 4 MiB interpreter memory, 5 seconds of interpreter time not counting time

@@ -1,8 +1,29 @@
 # Decision Log
 
-Last updated: 2026-12-13
+Last updated: 2026-12-18
 
 ## Product Decisions
+
+### Code mode: programs call tools through core (built 2026-12-18)
+
+A model that chains tools ("search, then read what matched") spends a full
+turn, and a full context resend, on each call. With `"load": "code"` or
+`"code": true` in a subagent's tool policy, the model gets `run_code`: it
+writes a short Python program that calls its tools as functions, and the
+program's return value is one tool result. Core writes `run_code`'s
+description from the catalog, one typed stub per allowed tool.
+
+The program runs on a worker that serves `run_code`, in Monty (Pydantic's
+sandboxed Python subset), never in core. Each call the program makes pauses
+it; core runs that call like a call from the model (policy, caller rules,
+idempotency key, credentials, dispatch to whoever serves the tool) and logs
+it with `parent_tool_call_id`. Then core sends the program back with the
+journal of calls so far, and the worker replays it to the next call. The
+journal is read from the log, so a crashed run resumes a program the same
+way. We chose replay over storing interpreter snapshots: nothing opaque in
+the log, no snapshot trust or format problem, and a resumed program needs
+no worker that remembers it. Built-ins are not callable from a program yet.
+Plan: `plan-code-mode.md`.
 
 ### Shared workers serve only Agents that opt in (2026-12-16)
 

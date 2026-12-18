@@ -65,6 +65,19 @@ defmodule Norns.Subagents.ToolPolicy do
         }
       }
 
+  `load` set to `"code"` offers a `run_code` tool in place of the worker
+  tools: the model writes a short Python program that calls them as
+  functions (`Norns.Tools.Code`). `"code": true` adds `run_code` beside the
+  tools instead. Built-ins and `always_loaded` are offered as tools either
+  way:
+
+      {
+        "tools": {
+          "load": "code",
+          "always_loaded": ["messaging"]
+        }
+      }
+
   `settings` carries per-pack configuration, keyed by pack. Each call to a
   tool in that pack is sent its pack's settings (the task's `settings`), so
   a shared tool worker can scope itself per subagent: which repos, which
@@ -110,7 +123,7 @@ defmodule Norns.Subagents.ToolPolicy do
 
   alias Norns.Tools.Builtins
 
-  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: [], load: :all, always_loaded: [], settings: %{}
+  defstruct mode: :open, allowed_tools: [], packs: [], builtins: :all, credentials: [], load: :all, always_loaded: [], settings: %{}, code: false
 
   @type mode :: :open | :allowlist
 
@@ -120,7 +133,8 @@ defmodule Norns.Subagents.ToolPolicy do
           packs: [String.t()],
           builtins: :all | [String.t()],
           credentials: [String.t()],
-          load: :all | :on_demand,
+          load: :all | :on_demand | :code,
+          code: boolean(),
           always_loaded: [String.t()],
           settings: %{optional(String.t()) => map()}
         }
@@ -156,7 +170,8 @@ defmodule Norns.Subagents.ToolPolicy do
           credentials: parse_allowed(Map.get(settings, "credentials")),
           load: parse_load(Map.get(settings, "load")),
           always_loaded: parse_allowed(Map.get(settings, "always_loaded")),
-          settings: parse_settings(Map.get(settings, "settings"))
+          settings: parse_settings(Map.get(settings, "settings")),
+          code: Map.get(settings, "code") == true
         }
 
       _ ->
@@ -231,6 +246,7 @@ defmodule Norns.Subagents.ToolPolicy do
   defp parse_mode(_), do: :open
 
   defp parse_load("on_demand"), do: :on_demand
+  defp parse_load("code"), do: :code
   defp parse_load(_), do: :all
 
   # Only object values keyed by a pack name count; anything else is dropped.

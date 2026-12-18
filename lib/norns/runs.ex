@@ -303,6 +303,40 @@ defmodule Norns.Runs do
 
   def find_duplicate_side_effect(_run_id, _idempotency_key), do: nil
 
+  @doc """
+  The inner calls a code-mode program (`Norns.Tools.Code`) has made so far,
+  read from the log: one entry per call, in `seq` order, with `name`,
+  `arguments` and, once it has one, `result` and `is_error`. An entry
+  without `result` is a call still out.
+  """
+  def code_journal(run_id, parent_tool_call_id) when is_binary(parent_tool_call_id) do
+    RunEvent
+    |> where([e], e.run_id == ^run_id)
+    |> where([e], e.event_type in ["tool_call", "tool_result"])
+    |> where([e], fragment("?->>'parent_tool_call_id' = ?", e.payload, ^parent_tool_call_id))
+    |> order_by([e], asc: e.sequence)
+    |> Repo.all()
+    |> Enum.reduce(%{}, fn %{event_type: type, payload: p}, acc ->
+      seq = p["seq"]
+
+      case type do
+        "tool_call" ->
+          Map.put_new(acc, seq, %{"seq" => seq, "tool_call_id" => p["tool_call_id"], "name" => p["name"], "arguments" => p["arguments"] || %{}})
+
+        "tool_result" ->
+          Map.update(
+            acc,
+            seq,
+            %{"seq" => seq, "tool_call_id" => p["tool_call_id"], "name" => p["name"], "arguments" => %{}, "result" => p["content"], "is_error" => p["is_error"] == true},
+            &Map.merge(&1, %{"result" => p["content"], "is_error" => p["is_error"] == true})
+          )
+      end
+    end)
+    |> Map.values()
+    |> Enum.filter(&is_integer(&1["seq"]))
+    |> Enum.sort_by(& &1["seq"])
+  end
+
   def last_checkpoint(run_id) do
     RunEvent
     |> where([e], e.run_id == ^run_id)

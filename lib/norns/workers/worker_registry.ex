@@ -569,6 +569,11 @@ defmodule Norns.Workers.WorkerRegistry do
             %{"status" => "ok", "result" => result} ->
               {:ok, result}
 
+            # A code-mode program stopped at calls to tools
+            # (`Norns.Tools.Code`): core runs them and sends the program back.
+            %{"status" => "paused", "calls" => calls} when is_list(calls) and calls != [] ->
+              {:paused, calls}
+
             %{"status" => "error", "error" => error} ->
               {:error, error}
 

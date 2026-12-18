@@ -262,7 +262,7 @@ defmodule NornsWeb.RunLive do
     <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Event Log</h2>
     <div class="space-y-1">
       <%= for event <- Enum.reverse(@events) do %>
-        <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere]">
+        <div class={["bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere]", inner_call?(event) && "ml-6 sm:ml-10 border-l-2 border-l-yellow-400 dark:border-l-yellow-600"]}>
           <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div class="flex items-baseline gap-x-3 min-w-0">
               <span class="text-xs text-gray-500 dark:text-gray-600 w-6 text-right shrink-0"><%= event.sequence %></span>
@@ -526,6 +526,10 @@ defmodule NornsWeb.RunLive do
   defp run_status_color("failed"), do: "bg-red-400"
   defp run_status_color(_), do: "bg-gray-400 dark:bg-gray-600"
 
+  # A call a code-mode program made, shown indented under its run_code call.
+  defp inner_call?(%{payload: %{"parent_tool_call_id" => _}}), do: true
+  defp inner_call?(_event), do: false
+
   defp event_type_color("llm_request"), do: "text-blue-700 dark:text-blue-500"
   defp event_type_color("llm_response"), do: "text-blue-600 dark:text-blue-400"
   defp event_type_color("tool_call"), do: "text-yellow-600 dark:text-yellow-400"
@@ -549,6 +553,9 @@ defmodule NornsWeb.RunLive do
 
   defp event_summary(%{event_type: "llm_response", payload: %{"finish_reason" => fr}}), do: fr
   defp event_summary(%{event_type: "llm_response", payload: %{"stop_reason" => sr}}), do: sr
+  defp event_summary(%{event_type: type, payload: %{"name" => name, "parent_tool_call_id" => _}}) when type in ["tool_call", "tool_result"],
+    do: "#{name} · called by the program"
+
   defp event_summary(%{event_type: "tool_call", payload: %{"name" => name}}), do: name
 
   defp event_summary(%{
@@ -648,6 +655,8 @@ defmodule NornsWeb.RunLive do
     Enum.reverse(parts) |> Enum.join("\n")
   end
 
+  # A code-mode program (Norns.Tools.Code): show the program, not a map.
+  defp event_detail(%{event_type: "tool_call", payload: %{"name" => "run_code", "arguments" => %{"code" => code}}}) when is_binary(code), do: code
   defp event_detail(%{event_type: "tool_call", payload: %{"arguments" => args}}) when is_map(args), do: inspect(args, pretty: true, limit: 500)
   defp event_detail(%{event_type: "tool_call", payload: %{"input" => input}}) when is_map(input), do: inspect(input, pretty: true, limit: 500)
   defp event_detail(%{event_type: "tool_result", payload: %{"content" => c}}) when is_binary(c), do: c
