@@ -44,7 +44,7 @@ defmodule NornsWeb.LayoutsTest do
     Application.put_env(:norns, :extra_nav, {InfraNav, :sections})
 
     assert Layouts.nav_sections(nil) == [
-             {nil, [{"agents", "/"}, {"runs", "/runs"}, {"tools", "/tools"}]},
+             {nil, [{"agents", "/"}, {"runs", "/runs"}, {"goals", "/goals"}, {"tools", "/tools"}]},
              {"infrastructure", [{"workers", "/workers"}, {"connections", "/connections"}, {"credentials", "/credentials"}, {"deployments", "/deployments"}]},
              {"operator", [{"telemetry", "/telemetry"}]},
              {"account", [{"keys", "/keys"}, {"costs", "/costs"}]}
