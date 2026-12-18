@@ -95,7 +95,9 @@ defmodule Norns.Workers.WorkerRegistry do
   tools dispatch can actually reach.
 
   With `agent:`, only the tools of workers that serve that agent. Without
-  it, every agent's (the account-wide view a tools page wants).
+  it, every agent's, shared workers' included (the account-wide view a tools
+  page or an agent builder wants). `agent: nil` is a run with no agent and
+  sees what such a run can be dispatched to.
 
   An agent is never offered two definitions of one name: when workers
   serving it advertise different ones (`conflicting_tools/2`), that name is
@@ -104,7 +106,7 @@ defmodule Norns.Workers.WorkerRegistry do
   def available_tools(account_id, opts \\ []) do
     GenServer.call(
       __MODULE__,
-      {:available_tools, account_id, Keyword.get(opts, :gard), Keyword.get(opts, :agent)}
+      {:available_tools, account_id, Keyword.get(opts, :gard), Keyword.get(opts, :agent, :any)}
     )
   end
 
@@ -334,7 +336,7 @@ defmodule Norns.Workers.WorkerRegistry do
     # worker dispatch will reach them on. For a no-gard caller the two
     # halves are the same half.
     conflicts =
-      if agent, do: MapSet.new(conflicts(state, account_id, gard, agent)), else: MapSet.new()
+      if agent in [nil, :any], do: MapSet.new(), else: MapSet.new(conflicts(state, account_id, gard, agent))
 
     tools =
       [gard, nil]
@@ -1035,6 +1037,9 @@ defmodule Norns.Workers.WorkerRegistry do
   defp serves_agent?(%{} = worker, agent),
     do: serves_agent?(Map.get(worker, :agents, :all), agent)
 
+  # `:any` is the account-wide listing (`available_tools/2` without an
+  # agent), never a dispatch: every worker's tools are in it.
+  defp serves_agent?(_scope, :any), do: true
   defp serves_agent?({:shared, _ids}, nil), do: false
   defp serves_agent?({:shared, ids}, agent), do: agent in ids
   defp serves_agent?(_scope, nil), do: true

@@ -121,4 +121,17 @@ defmodule NornsWeb.SharedWorkersTest do
     assert Keyword.has_key?(changeset.errors, :workers)
     assert {:ok, %{workers: "own"}} = Agents.create_agent(account.id, %{name: "y"})
   end
+
+  # The account-wide list (a tools page, an agent builder's catalog) shows a
+  # shared worker's tools; a run with no agent still can't reach them.
+  test "the account-wide tool list includes shared workers' tools", %{socket: socket, account: account, demo: demo} do
+    {:ok, _, _} = join_shared(socket, "common")
+
+    assert [%{name: "lookup"}] = WorkerRegistry.available_tools(account.id)
+    assert "lookup" in Enum.map(Norns.Tools.Catalog.for_account(account.id), & &1.name)
+    assert [%{name: "lookup"}] = WorkerRegistry.available_tools(account.id, agent: demo.id)
+    assert [] = WorkerRegistry.available_tools(account.id, agent: nil)
+
+    WorkerRegistry.unregister_worker(account.id, "common")
+  end
 end
