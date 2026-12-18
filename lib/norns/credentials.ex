@@ -341,6 +341,7 @@ defmodule Norns.Credentials do
         {:ok, token} when is_binary(token) -> {:ok, token}
         {:ok, %{"access_token" => token}} -> {:ok, token}
         {:error, :not_connected, link} -> {:error, :not_connected, %{"connect_url" => link}}
+        {:error, :sign_in_expired, link} -> {:error, :sign_in_expired, %{"connect_url" => link}}
         {:error, reason} when is_atom(reason) -> {:error, reason}
         _ -> {:error, :oauth_failed}
       end

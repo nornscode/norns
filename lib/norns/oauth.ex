@@ -144,12 +144,12 @@ defmodule Norns.OAuth do
   their default, the oldest one still working.
 
   `{:error, :no_provider}` when no such app is registered for the Agent,
-  `:not_connected` when the person has not signed in, `:no_such_account`
-  when they have but not as `identity`, `:expired` when a refresh failed
+  `:not_connected` (with a sign-in link) when the person has not signed in, `:no_such_account`
+  when they have but not as `identity`, `:sign_in_expired` (with a sign-in link) when a refresh failed
   (they must sign in again).
   """
   @spec token_for(integer(), integer(), String.t(), String.t(), String.t() | nil) ::
-          {:ok, String.t()} | {:error, atom()} | {:error, :not_connected, String.t()}
+          {:ok, String.t()} | {:error, atom()} | {:error, :not_connected | :sign_in_expired, String.t()}
   def token_for(account_id, agent_id, provider_name, person_id, identity \\ nil) do
     case credential_for(account_id, agent_id, provider_name, person_id, identity) do
       {:ok, %{"access_token" => token}} ->
@@ -160,6 +160,14 @@ defmodule Norns.OAuth do
         provider = provider_for(account_id, agent_id, provider_name)
 
         {:error, :not_connected,
+         sign_in_link(account_id, agent_id, provider, %{"id" => person_id})}
+
+      # A sign-in that stopped working (refresh refused, token revoked):
+      # the same link, so the person can sign in again and the run go on.
+      {:error, :expired} ->
+        provider = provider_for(account_id, agent_id, provider_name)
+
+        {:error, :sign_in_expired,
          sign_in_link(account_id, agent_id, provider, %{"id" => person_id})}
 
       error ->

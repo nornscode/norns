@@ -149,6 +149,7 @@ defmodule NornsWeb.GatewayController do
   defp denial(:no_person, _), do: {403, "this credential is a person's own, and the run acts for no person"}
   defp denial(:no_such_account, _), do: {404, "the person has not connected that account (see /gateway/_accounts)"}
   defp denial(:not_connected, _), do: {401, "the person has not connected this account yet"}
+  defp denial(:sign_in_expired, _), do: {401, "the person's sign-in has expired; they need to sign in again at connect_url"}
   defp denial(:oauth_unavailable, _), do: {501, "OAuth credentials are not available on this Norns"}
   defp denial(:no_repo_scope, _), do: {403, "this GitHub App credential has no repositories in the tool's settings"}
   defp denial(:repo_not_in_scope, _), do: {403, "that repository is not among the tool's settings repos"}

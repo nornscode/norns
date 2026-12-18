@@ -83,6 +83,12 @@ a request for someone who hasn't signed in with `not_connected` and a sign-in
 link (`connect_url`), which the tool can hand back to the model to pass on.
 The run isn't parked, so the person asks again after signing in.
 
+A sign-in that stops working (the refresh is refused, the person revoked
+access, or a provider in testing mode expired it) answers `sign_in_expired`
+with the same kind of link. The grant is marked `error`, so the next tool
+call that declares the credential parks the run on a sign-in link, as for
+someone who never signed in.
+
 ## Not in the prototype
 
 * Identity across connections: Dana on Slack and Dana on Telegram are two

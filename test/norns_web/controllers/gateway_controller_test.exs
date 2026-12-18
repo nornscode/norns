@@ -236,6 +236,17 @@ defmodule NornsWeb.GatewayControllerTest do
              |> put_req_header("authorization", "Bearer #{stranger}")
              |> get("/gateway/www.googleapis.com/calendar/v3/users/me/calendarList")
              |> json_response(401)
+
+    # A sign-in that stopped working comes back with a link to sign in again.
+    %{"google" => lapsed} = stand_in(ctx, ["google"], %{"kind" => "person", "id" => "slack-acme:U8"})
+
+    assert %{"error" => %{"code" => "sign_in_expired", "connect_url" => "https://norns.test/s/again", "message" => message}} =
+             build_conn()
+             |> put_req_header("authorization", "Bearer #{lapsed}")
+             |> get("/gateway/www.googleapis.com/calendar/v3/users/me/calendarList")
+             |> json_response(401)
+
+    assert message =~ "sign in again"
   end
 
   test "_accounts lists the person's signed-in accounts and a link to add one", ctx do
@@ -293,6 +304,7 @@ defmodule NornsWeb.GatewayControllerTest do
     def token_for(_account_id, _agent_id, provider, "slack-acme:U1", nil), do: {:ok, "ya29.slack-acme:U1.#{provider}"}
     def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", "work@acme.test"), do: {:ok, "ya29.work"}
     def token_for(_account_id, _agent_id, _provider, "slack-acme:U1", _other), do: {:error, :no_such_account}
+    def token_for(_account_id, _agent_id, _provider, "slack-acme:U8", _identity), do: {:error, :sign_in_expired, "https://norns.test/s/again"}
     def token_for(_account_id, _agent_id, _provider, _person, _identity), do: {:error, :not_connected, "https://norns.test/s/abc"}
   end
 end
