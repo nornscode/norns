@@ -408,9 +408,9 @@ Carried forward, deliberately unscheduled:
   `lessons-absurd-production.md`. Promoted to a cloud-launch prerequisite —
   see Cloud readiness above.
 - **Two-phase step API.** Prototype only if a concrete workflow needs it.
-  Code mode is that workflow (`plan-code-mode.md`): first a worker-only
-  `run_code` tool in the SDK, then a step where the program pauses at each
-  inner tool call and hands the call to core.
+  Code mode is that workflow (`plan-code-mode.md`): a `run_code` tool whose
+  program pauses at each inner tool call, hands the call to core, and
+  resumes by replaying against the logged results.
 - **Fan-out / descendant budget.** Replaced by per-Agent spend caps
   (hourly and daily, in dollars) with auto-pause; see the decision log.
 
