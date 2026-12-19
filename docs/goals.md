@@ -54,6 +54,24 @@ do that through the API, MCP or the dashboard.
 - A goal still open at its deadline is marked `missed` by the minutely
   scheduler.
 
+## A lead and a team
+
+A goal that splits into many independent pieces runs as a lead and workers.
+The goal's subagent is the lead: it plans, and launches a worker per piece
+with `launch_agent` and `wait: false`. That call answers at once ("Started
+fixer as run 812"), so the lead can start ten workers and end its run. When
+a worker's run completes or fails, its result comes back to the lead's
+conversation as a message (`Norns.Subagents.ChildNotice`, trigger type
+`child`): it starts a new lead run if the lead is idle, joins the run under
+way if it is working, and waits while the lead is parked on a person. A
+child's run works on its parent's goal, so the whole team's spend counts
+against the goal's budget and shows on the goal page.
+
+Give the lead `fresh_runs: false` and a `context_policy` with compaction so
+its conversation is the goal's ongoing thread: workers' results, the weekly
+review and the person's replies all land there, and compaction keeps it
+small.
+
 ## Checks and check-ins
 
 - `checker`: a subagent of the same Agent that judges milestones. With one,

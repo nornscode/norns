@@ -257,6 +257,9 @@ defmodule Norns.Subagents.Process do
         Logger.warning("Agent #{state.subagent_id} refused a scheduled message while waiting on a human")
         {:reply, {:error, :busy}, state}
 
+      notice?(opts) ->
+        {:reply, {:error, :busy}, state}
+
       true ->
         deliver_human_answer(state, content, {:ok, state.run.id})
     end
@@ -276,6 +279,11 @@ defmodule Norns.Subagents.Process do
         steer(state, content, opts, policy)
 
       Keyword.get(opts, :interject, false) and person?(opts) ->
+        {:reply, {:ok, run.id}, take_in(state, content)}
+
+      # A child's result while the lead works: it joins the next LLM call,
+      # or starts the next run if this one ends first.
+      notice?(opts) ->
         {:reply, {:ok, run.id}, take_in(state, content)}
 
       true ->
@@ -362,7 +370,11 @@ defmodule Norns.Subagents.Process do
   end
 
   # Not a sub-agent launch and not a trigger: someone talking.
-  defp person?(opts), do: not launch?(opts) and not scheduled?(opts)
+  defp person?(opts), do: not launch?(opts) and not scheduled?(opts) and not notice?(opts)
+
+  # A finished child's result coming back to the run that launched it
+  # without waiting (`Norns.Subagents.ChildNotice`).
+  defp notice?(opts), do: Keyword.get(opts, :trigger_type) == "child"
 
   # Lineage is only ever set by launch_subagent; depth covers a launch whose
   # parent run id was somehow nil.
@@ -1189,7 +1201,18 @@ defmodule Norns.Subagents.Process do
   # and may well have finished. Relaunching would pay for its work a second time
   # and orphan the run the parent's own event log points at.
   defp reattach_subagent(block, child_run_id, {results, pending, st}) do
-    case Runs.get_run(child_run_id) do
+    case {Runs.get_run(child_run_id), async_launch?(block)} do
+      {%Runs.Run{} = child_run, true} ->
+        name = get_in(block, ["arguments", "agent_name"]) || ""
+        {results ++ [launch_started_result(st, block, name, child_run.id)], pending, st}
+
+      {child_run, _} ->
+        reattach_subagent_run(block, child_run_id, child_run, {results, pending, st})
+    end
+  end
+
+  defp reattach_subagent_run(block, child_run_id, child_run, {results, pending, st}) do
+    case child_run do
       nil ->
         result = make_system_result(st, block, launch_tool(block), "subagent_missing", %{"run_id" => child_run_id}, "", true)
         {results ++ [result], pending, st}
@@ -1227,6 +1250,18 @@ defmodule Norns.Subagents.Process do
 
   defp launch_tool(%{"name" => "ask_agent"}), do: "ask_agent"
   defp launch_tool(_block), do: "launch_agent"
+
+  # `launch_agent` with `wait: false`: the lead goes on (or ends its run) and
+  # hears back from the child as a message in this conversation.
+  defp async_launch?(block), do: get_in(block, ["arguments", "wait"]) in [false, "false"]
+
+  defp launch_started_result(st, block, name, child_run_id) do
+    content =
+      "Started #{name} as run #{child_run_id}. You are not waiting on it: its result will arrive in this " <>
+        "conversation as a new message when it finishes."
+
+    make_system_result(st, block, "launch_agent", "subagent_started", %{"agent_name" => name, "run_id" => child_run_id}, content, false)
+  end
 
   # What a parked parent keeps per child run. `ask` is set for an ask_agent
   # call: who was asked, at which door, and the deadline.
@@ -1333,12 +1368,15 @@ defmodule Norns.Subagents.Process do
         # inherit the parent's gard unless the call names a different one.
         child_gard = get_in(block, ["arguments", "gard_id"]) || st.gard_id
 
+        origin = %{"kind" => "launch", "run_id" => st.run && st.run.id}
+        origin = if async_launch?(block), do: Map.put(origin, "notify", true), else: origin
+
         spawn_opts = [
           conversation_key: conversation_key,
           parent_run_id: st.run && st.run.id,
           depth: child_depth,
           gard_id: child_gard,
-          origin: %{"kind" => "launch", "run_id" => st.run && st.run.id}
+          origin: origin
         ]
 
         spawn_opts = if context, do: Keyword.put(spawn_opts, :context, context), else: spawn_opts
@@ -1361,22 +1399,28 @@ defmodule Norns.Subagents.Process do
 
             broadcast(st, :tool_call, %{name: "launch_agent", arguments: block["arguments"]})
 
-            # Synthetic tool_call block for pending task tracking
-            synthetic_tc = %{
-              "id" => block["id"],
-              "name" => "launch_agent",
-              "arguments" => block["arguments"]
-            }
+            if async_launch?(block) do
+              # Not waited on: the call answers now, and the child's result
+              # arrives later as a message in this conversation (ChildNotice).
+              {results ++ [launch_started_result(st, block, subagent_name, child_run_id)], pending, st}
+            else
+              # Synthetic tool_call block for pending task tracking
+              synthetic_tc = %{
+                "id" => block["id"],
+                "name" => "launch_agent",
+                "arguments" => block["arguments"]
+              }
 
-            st =
-              put_in(st.pending_subagents[child_run_id], %{
-                task_id: task_id,
-                run_id: child_run_id,
-                tool_call_id: block["id"],
-                ask: nil
-              })
+              st =
+                put_in(st.pending_subagents[child_run_id], %{
+                  task_id: task_id,
+                  run_id: child_run_id,
+                  tool_call_id: block["id"],
+                  ask: nil
+                })
 
-            {results, pending ++ [{task_id, {:subagent, synthetic_tc}}], st}
+              {results, pending ++ [{task_id, {:subagent, synthetic_tc}}], st}
+            end
 
           # A per_parent child still working on the last assignment, or parked
           # on a question to the user. Refused rather than queued: the model
@@ -2845,6 +2889,7 @@ defmodule Norns.Subagents.Process do
 
     state = %{state | run: run}
     state = persist_conversation_messages(state)
+    Norns.Subagents.ChildNotice.enqueue(run)
 
     broadcast(state, :completed, %{output: output})
     finish_run(state)
@@ -2872,6 +2917,7 @@ defmodule Norns.Subagents.Process do
 
     state = %{state | run: run}
     state = persist_conversation_messages(state)
+    Norns.Subagents.ChildNotice.enqueue(run)
 
     broadcast(state, :error, %{error: error.message})
     finish_run(state)

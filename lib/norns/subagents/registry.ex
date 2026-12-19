@@ -53,6 +53,17 @@ defmodule Norns.Subagents.Registry do
   end
 
   @doc """
+  Send `content` into the conversation `run` ran in, as a child's notice
+  (`Norns.Subagents.ChildNotice`): it starts a run there if the conversation
+  is idle, or joins the one under way. `{:error, :busy}` while it is parked.
+  """
+  def deliver_notice(run, content, origin) do
+    with {:ok, key} <- conversation_key_for(run) do
+      send_message(run.account_id, run.subagent_id, content, conversation_key: key, trigger_type: "child", origin: origin)
+    end
+  end
+
+  @doc """
   Deliver a human's answer to the subagent parked on a run's `ask_human` call.
 
   The run's conversation persists the key the process registered under, so the
