@@ -426,6 +426,20 @@ defmodule Norns.ConnectionsTest do
       assert %{"kind" => "schedule", "connection_id" => id} = Runs.get_run!(run_id).origin
       assert id == slack.id
 
+      {:ok, _} =
+        Connections.record_message(%{
+          account_id: account.id,
+          connection_id: slack.id,
+          direction: "in",
+          status: "started",
+          address: %{"chat" => "C42", "chat_name" => "#stats"}
+        })
+
+      {:ok, trigger} =
+        Norns.Triggers.update_trigger(trigger, %{"post_to" => %{"connection" => slack.id, "chat" => "#stats"}})
+
+      assert trigger.reply_to["address"] == %{"chat" => "C42"}
+
       {:ok, trigger} = Norns.Triggers.update_trigger(trigger, %{"post_to" => nil})
       assert trigger.reply_to == nil
     end

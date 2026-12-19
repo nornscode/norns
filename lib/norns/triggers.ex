@@ -71,7 +71,8 @@ defmodule Norns.Triggers do
   end
 
   @doc """
-  The `reply_to` address for a trigger's `post_to`: a chat on a connection
+  The `reply_to` address for a trigger's `post_to`: a chat (its id, or a
+  name such as "#eng" that has come in on the connection) on a connection
   the trigger's subagent may use, which is one kept to its Agent or one open
   to every Agent. The runs the trigger starts then post their answer there,
   the way a run started by a message answers in its chat
@@ -95,9 +96,25 @@ defmodule Norns.Triggers do
            "connection_id" => connection.id,
            "connection" => connection.name,
            "source" => connection.connector,
-           "address" => %{"chat" => to_string(chat)}
+           "address" => %{"chat" => chat_id(connection, to_string(chat))}
          }}
     end
+  end
+
+  # A chat named the way people see it ("#eng") is the id of the chat that
+  # name last came in from on this connection; anything else is taken as an
+  # id already.
+  defp chat_id(connection, chat) do
+    Repo.one(
+      from(m in Norns.Connections.Message,
+        where:
+          m.connection_id == ^connection.id and m.direction == "in" and
+            fragment("?->>'chat_name'", m.address) == ^chat,
+        order_by: [desc: m.id],
+        limit: 1,
+        select: fragment("?->>'chat'", m.address)
+      )
+    ) || chat
   end
 
   def post_to(_account_id, _subagent_id, _post_to),
