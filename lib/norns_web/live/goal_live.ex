@@ -44,7 +44,7 @@ defmodule NornsWeb.GoalLive do
       <:crumb>goal #<%= @goal.id %></:crumb>
     </.crumbs>
 
-    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1">
       <h1 class="page-title"><%= @goal.title %></h1>
       <NornsWeb.AgentLive.goal_status status={@goal.status} />
       <span class="ml-auto flex gap-2">
@@ -60,16 +60,40 @@ defmodule NornsWeb.GoalLive do
         <% end %>
       </span>
     </div>
-    <p class="text-xs text-gray-500 mb-4">
-      <.link navigate={"/subagents/#{@goal.subagent_id}"} class="font-mono hover:text-gray-700 dark:hover:text-gray-400"><%= @subagent_name %></.link>
-      · started <.local_time id="goal-started" at={@goal.started_at} format="date" />
-      <%= if @goal.deadline do %>· due <.local_time id="goal-deadline" at={@goal.deadline} format="date" /><%= days_left(@goal) %><% end %>
-      · <%= @run_count %> <%= if @run_count == 1, do: "run", else: "runs" %>
-      <%= if @goal.fresh_runs do %>· scheduled runs start fresh<% end %>
-      <%= if @checker_name do %>· checked by <%= @checker_name %><% end %>
-      <%= if @goal.review_cron do %>· reviews <code><%= @goal.review_cron %></code><%= if @goal.review_timezone, do: " #{@goal.review_timezone}" %><% end %>
-      <%= if @goal.created_by do %>· set by <%= @goal.created_by %><% end %>
-    </p>
+    <dl id="goal-facts" class="flex flex-wrap gap-x-8 gap-y-3 mt-3 mb-5 text-[13px]">
+      <div>
+        <dt class="stat-label">Subagent</dt>
+        <dd><.link navigate={"/subagents/#{@goal.subagent_id}"} class="font-mono text-gray-900 dark:text-white hover:underline"><%= @subagent_name %></.link></dd>
+      </div>
+      <div>
+        <dt class="stat-label">Started</dt>
+        <dd class="text-gray-900 dark:text-white"><.local_time id="goal-started" at={@goal.started_at} format="date" /></dd>
+      </div>
+      <div :if={@goal.deadline}>
+        <dt class="stat-label">Due</dt>
+        <dd class="text-gray-900 dark:text-white">
+          <.local_time id="goal-deadline" at={@goal.deadline} format="date" /><span class="text-gray-500"><%= days_left(@goal) %></span>
+        </dd>
+      </div>
+      <div>
+        <dt class="stat-label">Runs</dt>
+        <dd class="text-gray-900 dark:text-white">
+          <span class="font-mono"><%= @run_count %></span><span :if={@goal.fresh_runs} class="text-gray-500" title="Scheduled runs start from a fresh conversation"> · start fresh</span>
+        </dd>
+      </div>
+      <div :if={@goal.review_cron}>
+        <dt class="stat-label">Reviews</dt>
+        <dd class="text-gray-900 dark:text-white" title={@goal.review_cron}><%= cron_label(@goal.review_cron) %><span :if={@goal.review_timezone} class="text-gray-500"> <%= @goal.review_timezone %></span></dd>
+      </div>
+      <div :if={@checker_name}>
+        <dt class="stat-label">Checked by</dt>
+        <dd class="font-mono text-gray-900 dark:text-white"><%= @checker_name %></dd>
+      </div>
+      <div :if={@goal.created_by} class="min-w-0">
+        <dt class="stat-label">Set by</dt>
+        <dd class="font-mono text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= @goal.created_by %></dd>
+      </div>
+    </dl>
 
     <div id="goal-public" class="flex flex-wrap items-center gap-x-3 gap-y-1 mb-4 text-xs">
       <%= if path = Goals.public_path(@goal) do %>
@@ -234,6 +258,31 @@ defmodule NornsWeb.GoalLive do
   end
 
   defp days_left(_), do: ""
+
+  # A review schedule in words for the common shapes (daily or one weekday at
+  # a fixed time); anything else shows as the cron expression.
+  @weekdays ~w(Sundays Mondays Tuesdays Wednesdays Thursdays Fridays Saturdays)
+
+  defp cron_label(cron) do
+    with [m, h, "*", "*", dow] <- String.split(cron),
+         {m, ""} when m in 0..59 <- Integer.parse(m),
+         {h, ""} when h in 0..23 <- Integer.parse(h),
+         {:ok, days} <- cron_days(dow) do
+      "#{days} #{h}:#{String.pad_leading(to_string(m), 2, "0")}"
+    else
+      _ -> Phoenix.HTML.raw("<code>#{Phoenix.HTML.html_escape(cron) |> Phoenix.HTML.safe_to_string()}</code>")
+    end
+  end
+
+  defp cron_days("*"), do: {:ok, "Daily"}
+  defp cron_days("1-5"), do: {:ok, "Weekdays"}
+
+  defp cron_days(dow) do
+    case Integer.parse(dow) do
+      {d, ""} when d in 0..7 -> {:ok, Enum.at(@weekdays, rem(d, 7))}
+      _ -> :error
+    end
+  end
 
   defp money(%Decimal{} = d), do: d |> Decimal.round(2) |> Decimal.to_string(:normal)
 
