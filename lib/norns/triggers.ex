@@ -101,6 +101,9 @@ defmodule Norns.Triggers do
     end
   end
 
+  def post_to(_account_id, _subagent_id, _post_to),
+    do: {:error, "post_to needs a connection (id or name) and a chat"}
+
   # A chat named the way people see it ("#eng") is the id of the chat that
   # name last came in from on this connection; anything else is taken as an
   # id already.
@@ -116,9 +119,6 @@ defmodule Norns.Triggers do
       )
     ) || chat
   end
-
-  def post_to(_account_id, _subagent_id, _post_to),
-    do: {:error, "post_to needs a connection (id or name) and a chat"}
 
   defp fetch_post_to(attrs) do
     with :error <- Map.fetch(attrs, "post_to"), do: Map.fetch(attrs, :post_to)
