@@ -128,6 +128,104 @@ defmodule NornsWeb.GoalLiveTest do
     assert has_element?(view, "#goal-metric-hold", "2 of 15 days, not at 0 now")
   end
 
+  describe "metric kinds" do
+    setup %{goal: goal, run: run} do
+      reading = fn goal, id, value, at ->
+        {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: id}, Goals.reload(goal), %{"metric_value" => value})
+        Norns.Repo.update_all(where(Norns.Goals.Entry, goal_id: ^goal.id, tool_call_id: ^id), set: [inserted_at: at])
+        Goals.reload(goal)
+      end
+
+      backdate = fn goal, days ->
+        at = DateTime.add(DateTime.utc_now(), -days * 86_400)
+        Norns.Repo.update_all(where(Norns.Goals.Goal, id: ^goal.id), set: [started_at: at])
+        Goals.reload(goal)
+      end
+
+      %{reading: reading, backdate: backdate, goal: goal}
+    end
+
+    test "the kind is named or worked out" do
+      assert Goals.metric_kind(%{"name" => "x"}) == "reach"
+      assert Goals.metric_kind(%{"name" => "x", "direction" => "down"}) == "reduce"
+      assert Goals.metric_kind(%{"name" => "x", "hold_days" => 15}) == "hold"
+      assert Goals.metric_kind(%{"name" => "x", "kind" => "within"}) == "within"
+    end
+
+    test "a bad kind, period or hold without days is refused", %{goal: goal} do
+      assert {:error, _} = Goals.update_goal(goal, %{"metric" => %{"name" => "x", "kind" => "sometimes"}})
+      assert {:error, _} = Goals.update_goal(goal, %{"metric" => %{"name" => "x", "kind" => "rate", "period" => "fortnight"}})
+      assert {:error, _} = Goals.update_goal(goal, %{"metric" => %{"name" => "x", "kind" => "hold"}})
+    end
+
+    test "pace: days behind or ahead of the line from start to target by the deadline", ctx do
+      %{conn: conn, agent: agent, goal: goal, reading: reading, backdate: backdate} = ctx
+      deadline = DateTime.add(DateTime.utc_now(), 10 * 86_400)
+      {:ok, goal} = Goals.update_goal(goal, %{"deadline" => deadline, "metric" => %{"name" => "Late POs", "target" => 10, "direction" => "down", "start" => 50}})
+      goal = backdate.(goal, 10)
+      # Half the time gone: the line is at 30. 40 is where it was on day 5.
+      goal = reading.(goal, "p1", 40, DateTime.utc_now())
+
+      assert %{kind: "reduce", pace: %{state: :behind}} = Goals.metric_status(goal)
+      {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+      assert has_element?(view, "#goal-metric-pace", "5 days behind pace")
+      assert has_element?(view, ~s(#goal-metric polyline[data-role="pace"]))
+
+      # 20 is where the line will be on day 15.
+      goal = reading.(goal, "p2", 20, DateTime.utc_now())
+      {:ok, view, _} = live(conn, "/goals")
+      assert has_element?(view, "#goal-#{goal.id}-pace", "5 days ahead of pace")
+
+      # A count that spans ten times or more is paced on a log scale:
+      # halfway through, 999 down to 0 is due at about 31.
+      {:ok, goal} = Goals.update_goal(goal, %{"metric" => %{"name" => "Late POs", "target" => 0, "direction" => "down", "start" => 999}})
+      goal = reading.(goal, "p3", 31, DateTime.utc_now())
+      assert %{state: :on} = Goals.metric_status(goal).pace
+    end
+
+    test "within: days that stayed inside the limit", ctx do
+      %{conn: conn, agent: agent, goal: goal, reading: reading} = ctx
+      {:ok, goal} = Goals.update_goal(goal, %{"metric" => %{"name" => "Reply hours", "kind" => "within", "target" => 2, "direction" => "down"}})
+      today = Date.utc_today()
+      noon = fn ago -> DateTime.new!(Date.add(today, -ago), ~T[12:00:00], "Etc/UTC") end
+      goal = reading.(goal, "w1", 1, noon.(3))
+      goal = reading.(goal, "w2", 5, noon.(2))
+      goal = reading.(goal, "w3", 1.5, noon.(1))
+      goal = reading.(goal, "w4", 1, DateTime.utc_now())
+
+      assert %{days: 3, ok: 2, today: true} = Goals.within(goal)
+      {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+      assert has_element?(view, "#goal-metric-within", "2 of 3 days within")
+      assert has_element?(view, ~s(#goal-metric-squares span[data-day="missed"]))
+      {:ok, view, _} = live(conn, "/goals")
+      assert has_element?(view, "#goal-#{goal.id}-within", "2 of 3 days within")
+    end
+
+    test "rate: a count per week against the target", ctx do
+      %{conn: conn, agent: agent, goal: goal, reading: reading} = ctx
+      {:ok, goal} = Goals.update_goal(goal, %{"metric" => %{"name" => "Agents still running", "kind" => "rate", "period" => "week", "target" => 5}})
+      goal = reading.(goal, "r1", 6, DateTime.add(DateTime.utc_now(), -8 * 86_400))
+      goal = reading.(goal, "r2", 3, DateTime.utc_now())
+
+      assert [%{met: true}, %{met: false, value: 3.0}] = Goals.periods(goal)
+      {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+      assert has_element?(view, "#goal-metric-rate", "3 of 5 this week · 1 of 1 weeks met")
+      assert has_element?(view, ~s(#goal-metric rect[data-role="period"]))
+      {:ok, view, _} = live(conn, "/goals")
+      assert has_element?(view, "#goal-#{goal.id}-rate", "3 of 5 this week")
+    end
+
+    test "a goal past 90 days draws a point a week", ctx do
+      %{conn: conn, agent: agent, goal: goal, reading: reading, backdate: backdate} = ctx
+      goal = backdate.(goal, 120)
+      goal = Enum.reduce(0..119, goal, fn d, g -> reading.(g, "d#{d}", d, DateTime.add(DateTime.utc_now(), -(119 - d) * 86_400)) end)
+
+      {:ok, _view, html} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+      dots = Regex.scan(~r/<circle[^>]*class="fill-blue-500"/, html) |> length()
+      assert dots in 15..20
+    end
+  end
+
   test "the Agent page lists goals and the goal page shows the work", %{conn: conn, agent: agent, goal: goal, run: run} do
     {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
     assert has_element?(view, ~s(#agent-goals a[href="/agents/#{agent.slug}/goals/#{goal.id}"]), "Reach 1,000 followers")

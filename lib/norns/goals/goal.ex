@@ -127,6 +127,10 @@ defmodule Norns.Goals.Goal do
       not (is_nil(metric["start"] || metric[:start]) or is_number(metric["start"] || metric[:start])) -> [metric: "start must be a number"]
       not (is_nil(metric["hold_days"] || metric[:hold_days]) or (is_integer(metric["hold_days"] || metric[:hold_days]) and (metric["hold_days"] || metric[:hold_days]) > 0)) ->
         [metric: "hold_days must be a whole number of days"]
+      not (is_nil(metric["kind"] || metric[:kind]) or (metric["kind"] || metric[:kind]) in Norns.Goals.metric_kinds()) ->
+        [metric: "kind must be one of #{Enum.join(Norns.Goals.metric_kinds(), ", ")}"]
+      (metric["kind"] || metric[:kind]) == "hold" and is_nil(metric["hold_days"] || metric[:hold_days]) -> [metric: "a hold metric needs hold_days"]
+      not (is_nil(metric["period"] || metric[:period]) or (metric["period"] || metric[:period]) in ["week", "month"]) -> [metric: "period must be week or month"]
       true -> []
     end
   end
