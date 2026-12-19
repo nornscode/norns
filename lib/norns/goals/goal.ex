@@ -125,6 +125,8 @@ defmodule Norns.Goals.Goal do
       direction not in ["up", "down"] -> [metric: "direction must be up or down"]
       not (is_nil(target) or is_number(target)) -> [metric: "target must be a number"]
       not (is_nil(metric["start"] || metric[:start]) or is_number(metric["start"] || metric[:start])) -> [metric: "start must be a number"]
+      not (is_nil(metric["hold_days"] || metric[:hold_days]) or (is_integer(metric["hold_days"] || metric[:hold_days]) and (metric["hold_days"] || metric[:hold_days]) > 0)) ->
+        [metric: "hold_days must be a whole number of days"]
       true -> []
     end
   end

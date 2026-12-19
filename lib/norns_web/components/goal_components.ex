@@ -10,17 +10,64 @@ defmodule NornsWeb.GoalComponents do
 
   alias NornsWeb.AgentLive
 
+  attr :hold, :map, required: true
+  attr :id, :string, required: true
+  attr :class, :string, default: nil
+
+  @doc """
+  One square per day the goal must hold its target: green for each finished
+  day of the current run, an outlined square for today while it is at the
+  target, grey for the days still to go.
+  """
+  def hold_squares(assigns) do
+    ~H"""
+    <div id={@id} class={["flex gap-0.5", @class]} title={"#{@hold.days} of #{@hold.hold_days} days"}>
+      <%= for i <- 1..@hold.hold_days do %>
+        <span class={[
+          "h-2.5 flex-1 max-w-4 rounded-sm",
+          cond do
+            i <= @hold.days -> "bg-green-500"
+            i == @hold.days + 1 and @hold.today -> "border border-green-500"
+            true -> "bg-gray-200 dark:bg-gray-800"
+          end
+        ]} data-day={if i <= @hold.days, do: "held", else: if(i == @hold.days + 1 and @hold.today, do: "today", else: "to-go")}></span>
+      <% end %>
+    </div>
+    """
+  end
+
+  @doc "Whether a hold_days goal has reached its target at least once, so it shows days instead of the countdown."
+  def holding?(%{days: days, today: today}), do: days > 0 or today
+  def holding?(_), do: false
+
+  @doc ~S|"At 0, day 3 of 15", or "2 of 15 days, above 0 now" when today broke the run.|
+  def hold_text(%{days: days, today: today, hold_days: hold_days, best: best}, metric) do
+    target = AgentLive.fmt_value(metric["target"])
+
+    main =
+      cond do
+        days >= hold_days -> "Held #{target} for #{hold_days} days"
+        today -> "At #{target}, day #{days + 1} of #{hold_days}"
+        true -> "#{days} of #{hold_days} days, not at #{target} now"
+      end
+
+    if best > days, do: main <> " · best #{best}", else: main
+  end
+
   attr :series, :list, required: true, doc: "[%{at: DateTime, value: number}], oldest first"
   attr :metric, :map, required: true
   attr :started_at, :any, default: nil
   attr :deadline, :any, default: nil
   attr :id, :string, default: "goal-metric"
   attr :target_days, :list, default: [], doc: "`Norns.Goals.target_days/1`: days that ended at the target, shaded green"
+  attr :hold, :map, default: nil, doc: "`Norns.Goals.hold/1`, for a metric with hold_days"
 
-  # A line of the metric's readings over the goal's time span, with the target
-  # as a dashed line and each day that ended at the target shaded green. Time
-  # runs from the goal's start to its deadline (or the last reading), so the
-  # gap to the right is the time left.
+  # A line of the metric's readings since the goal began, with the target as
+  # a dashed line and each day that ended at the target shaded green. Time
+  # runs from the goal's start to now, so the line fills the width (the
+  # deadline is in the goal's header). When a falling metric spans more than 20x
+  # (a count falling from 1,922 toward 0), the scale is logarithmic, so the
+  # last stretch near the target stays as readable as the first big drop.
   def metric_chart(assigns) do
     assigns = assign(assigns, chart: chart(assigns), current: assigns.series |> List.last() |> then(&(&1 && &1.value)))
 
@@ -32,22 +79,28 @@ defmodule NornsWeb.GoalComponents do
         <%= if @metric["target"] do %>
           <span class="text-xs text-gray-500">target <%= target_text(@metric) %></span>
         <% end %>
-        <%= if is_number(@metric["start"]) do %>
+        <%= if holding?(@hold) do %>
+          <span id={"#{@id}-hold"} class="text-xs text-green-700 dark:text-green-400"><%= hold_text(@hold, @metric) %></span>
+        <% end %>
+        <%= if is_number(@metric["start"]) and not holding?(@hold) do %>
           <span id={"#{@id}-start"} class="text-xs text-gray-500">from <%= AgentLive.fmt_value(@metric["start"]) %><%= progress_text(@metric, @current) %></span>
         <% end %>
-        <%= if @target_days != [] do %>
+        <%= if @target_days != [] and @hold == nil do %>
           <span id={"#{@id}-days"} class="text-xs text-green-600 dark:text-green-400"><%= length(@target_days) %> <%= if length(@target_days) == 1, do: "day", else: "days" %> at target</span>
         <% end %>
         <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
       </div>
+      <.hold_squares :if={holding?(@hold)} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
           <%= for {x, w} <- @chart.bands do %>
             <rect x={x} y="15" width={w} height="125" class="fill-green-500" fill-opacity="0.18" data-role="target-day" />
           <% end %>
           <line x1="40" y1="140" x2="595" y2="140" class="stroke-gray-300 dark:stroke-gray-700" stroke-width="1" />
-          <text x="36" y={@chart.y_top + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.max) %></text>
-          <text x="36" y="144" text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.min) %></text>
+          <%= for {v, gy} <- @chart.ticks do %>
+            <line :if={gy > 16 and gy < 139} x1="40" y1={gy} x2="595" y2={gy} class="stroke-gray-200 dark:stroke-gray-800" stroke-width="1" data-role="grid" />
+            <text x="36" y={gy + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(v) %></text>
+          <% end %>
           <%= if @chart.target_y do %>
             <line x1="40" y1={@chart.target_y} x2="595" y2={@chart.target_y} class="stroke-green-500" stroke-width="1" stroke-dasharray="4 4" />
             <text x="595" y={@chart.target_y - 4} text-anchor="end" class="fill-green-600 dark:fill-green-400 text-[10px]">target</text>
@@ -87,13 +140,25 @@ defmodule NornsWeb.GoalComponents do
     lo = Enum.min([0 | values])
     hi = Enum.max(values ++ List.wrap(target))
     hi = if hi == lo, do: lo + 1, else: hi
+    log? = metric["direction"] == "down" and lo == 0 and hi >= 20 * max(Enum.min(Enum.filter(values, &(&1 > 0)), fn -> hi end), 1)
 
     from = assigns.started_at || hd(series).at
-    to = latest([assigns.deadline, from | Enum.map(series, & &1.at)])
+    to = latest([DateTime.add(from, 86_400), Map.get(assigns, :now) || DateTime.utc_now() | Enum.map(series, & &1.at)])
     span = max(DateTime.diff(to, from), 1)
 
     x = fn at -> 40 + 555 * min(max(DateTime.diff(at, from), 0), span) / span end
-    y = fn v -> 140 - 125 * (v - lo) / (hi - lo) end
+
+    y =
+      if log?,
+        do: fn v -> 140 - 125 * :math.log10(max(v, 0) + 1) / :math.log10(hi + 1) end,
+        else: fn v -> 140 - 125 * (v - lo) / (hi - lo) end
+
+    ticks =
+      if log?,
+        do: Enum.uniq([0 | Enum.take_while(Stream.iterate(10, &(&1 * 10)), &(&1 * 3 < hi))] ++ [hi]),
+        else: [lo, hi]
+
+    ticks = Enum.map(ticks, &{&1, Float.round(y.(&1) / 1, 1)})
 
     dots = Enum.map(series, &{Float.round(x.(&1.at) / 1, 1), Float.round(y.(&1.value) / 1, 1)})
     start_dot = start && {Float.round(x.(from) / 1, 1), Float.round(y.(start) / 1, 1)}
@@ -111,9 +176,8 @@ defmodule NornsWeb.GoalComponents do
       start: start_dot,
       bands: bands,
       target_y: target && Float.round(y.(target) / 1, 1),
-      y_top: 15,
-      min: lo,
-      max: hi,
+      ticks: ticks,
+      log: log?,
       from: from,
       to: to
     }

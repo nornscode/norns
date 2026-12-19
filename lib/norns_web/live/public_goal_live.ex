@@ -93,7 +93,7 @@ defmodule NornsWeb.PublicGoalLive do
     <div class="grid gap-4 sm:grid-cols-3 mb-8">
       <div class="sm:col-span-2">
         <%= if @goal.metric do %>
-          <.metric_chart series={@series} metric={@goal.metric} started_at={@goal.started_at} deadline={@goal.deadline} target_days={@target_days} />
+          <.metric_chart series={@series} metric={@goal.metric} started_at={@goal.started_at} deadline={@goal.deadline} target_days={@target_days} hold={@hold} />
         <% end %>
       </div>
       <div id="goal-spend" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
@@ -147,6 +147,7 @@ defmodule NornsWeb.PublicGoalLive do
         goal: %{goal | milestones: Enum.map(goal.milestones, &%{&1 | approved_by: nil})},
         series: Goals.metric_series(goal),
       target_days: Goals.target_days(goal),
+        hold: Goals.hold(goal),
         spend: Goals.spend(goal).usd,
         run_count: Goals.run_count(goal),
         review: goal |> Goals.entries(kind: "review", limit: 1) |> List.first(),
