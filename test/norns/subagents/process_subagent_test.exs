@@ -17,6 +17,20 @@ defmodule Norns.Subagents.ProcessSubagentTest do
     SubagentProcess.send_message(pid, content)
   end
 
+  defp eventually(fun, tries \\ 50) do
+    case fun.() do
+      nil when tries > 0 ->
+        Process.sleep(100)
+        eventually(fun, tries - 1)
+
+      nil ->
+        flunk("never happened")
+
+      value ->
+        value
+    end
+  end
+
   defp wait_for(event, timeout \\ 5000) do
     receive do
       {^event, payload} -> payload
@@ -256,6 +270,54 @@ defmodule Norns.Subagents.ProcessSubagentTest do
       launched = Enum.find(events, &(&1.event_type == "subagent_launched"))
       assert launched.payload["child_agent_name"] == "child-agent"
       assert launched.payload["tool_call_id"] == "call_launch"
+    end
+
+    test "wait: false starts the child and its result comes back as a message", %{account: account, subagent: subagent} do
+      _child = create_subagent(account, %{name: "fixer"})
+
+      LLM.set_responses([
+        %{
+          content: [
+            %{"type" => "tool_use", "id" => "call_async", "name" => "launch_agent", "input" => %{"agent_name" => "fixer", "message" => "Fix CVE-1", "wait" => false}}
+          ],
+          stop_reason: "tool_use"
+        },
+        %{content: [%{"type" => "text", "text" => "one"}], stop_reason: "end_turn"},
+        %{content: [%{"type" => "text", "text" => "two"}], stop_reason: "end_turn"},
+        %{content: [%{"type" => "text", "text" => "Noted the fix."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, conversation_key: "lead")
+      subscribe_and_send(pid, subagent.id, "Start the team")
+      wait_for(:completed)
+      lead_run = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+
+      started = Enum.find(Runs.list_events(lead_run.id), &(&1.event_type == "tool_result" && &1.payload["name"] == "launch_agent"))
+      assert started.payload["kind"] == "subagent_started"
+      assert started.payload["is_error"] == false
+      child_id = started.payload["data"]["run_id"]
+
+      notice = eventually(fn -> Enum.find(Runs.list_runs(subagent.id), &(&1.trigger_type == "child")) end)
+      assert notice.origin == %{"kind" => "child", "run_id" => child_id}
+      assert notice.conversation_id == lead_run.conversation_id
+      assert notice.input["user_message"] =~ "[fixer finished: run #{child_id} completed]"
+
+      child = Runs.get_run!(child_id)
+      assert child.origin["notify"] == true
+      assert child.parent_run_id == lead_run.id
+    end
+
+    test "a notice waits while the lead is parked on a person", %{account: account, subagent: subagent} do
+      LLM.set_responses([
+        %{content: [%{"type" => "tool_use", "id" => "ask", "name" => "ask_human", "input" => %{"question" => "OK?"}}], stop_reason: "tool_use"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      subscribe_and_send(pid, subagent.id, "ask first")
+      wait_for(:waiting_for_user)
+
+      assert {:error, :busy} = SubagentProcess.send_message(pid, "[fixer finished]", trigger_type: "child", origin: %{"kind" => "child"})
+      assert SubagentProcess.get_state(pid).status == :waiting
     end
 
     test "tool result carries the child's run id so the parent can inspect it",

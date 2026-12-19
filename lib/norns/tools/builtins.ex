@@ -77,6 +77,12 @@ defmodule Norns.Tools.Builtins do
         "properties" => %{
           "agent_name" => %{"type" => "string", "description" => "Name of the agent to launch"},
           "message" => %{"type" => "string", "description" => "Message to send to the child agent"},
+          "wait" => %{
+            "type" => "boolean",
+            "description" =>
+              "Default true: wait for the child's result. false: start it and go on; its result arrives later as a " <>
+                "new message in this conversation. Use false to run a team of children you will hear back from one by one."
+          },
           "context" => %{
             "type" => "object",
             "description" => "Optional context to pass to the child agent",

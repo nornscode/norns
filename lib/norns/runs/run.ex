@@ -71,11 +71,13 @@ defmodule Norns.Runs.Run do
     end
   end
 
-  # A new run works on its subagent's active goal, if it has one.
+  # A new run works on its subagent's active goal, if it has one; a child
+  # launched by a run on a goal works on that goal, so the team's spend
+  # counts against the goal's budget.
   defp put_goal_from_subagent(%{data: %{id: nil}} = changeset) do
     with nil <- get_field(changeset, :goal_id),
          subagent_id when is_integer(subagent_id) <- get_field(changeset, :subagent_id),
-         goal_id when not is_nil(goal_id) <- Norns.Goals.active_goal_id(subagent_id) do
+         goal_id when not is_nil(goal_id) <- Norns.Goals.active_goal_id(subagent_id) || parent_goal_id(changeset) do
       put_change(changeset, :goal_id, goal_id)
     else
       _ -> changeset
@@ -83,4 +85,11 @@ defmodule Norns.Runs.Run do
   end
 
   defp put_goal_from_subagent(changeset), do: changeset
+
+  defp parent_goal_id(changeset) do
+    case get_field(changeset, :parent_run_id) do
+      nil -> nil
+      parent_id -> Norns.Repo.one(from(r in __MODULE__, where: r.id == ^parent_id, select: r.goal_id))
+    end
+  end
 end

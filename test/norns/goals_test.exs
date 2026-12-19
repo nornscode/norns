@@ -105,6 +105,12 @@ defmodule Norns.GoalsTest do
       assert Enum.map(Goals.metric_series(g), & &1.value) == [42.0, 57.0]
     end
 
+    test "a child launched by a goal's run works on that goal", %{account: a, goal: g, run: r} do
+      helper = create_subagent(a, %{name: "helper"})
+      {:ok, child} = Runs.create_run(%{account_id: a.id, subagent_id: helper.id, trigger_type: "message", status: "running", parent_run_id: r.id})
+      assert child.goal_id == g.id
+    end
+
     test "a metric that measures something new drops the old readings", %{goal: g, run: r} do
       {:ok, _} = Goals.tool_update(%{run: r, tool_call_id: "c1"}, g, %{"metric_value" => 3})
 
