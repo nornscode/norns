@@ -234,6 +234,8 @@ button:not(:disabled), [role="button"]:not([aria-disabled="true"]) {
   color: var(--color-gray-900);
 }
 .dark .stat-value { color: #fff; }
+/* A timestamp in a tile may wrap, at its spaces only (date, then time). */
+.stat-value time { white-space: normal; }
 }
 
 
