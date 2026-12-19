@@ -97,7 +97,7 @@ defmodule NornsWeb.RunLive do
     <% end %>
 
     <%!-- Run info --%>
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
+    <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-3 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:break-word] [&_.stat-value]:text-[13px]">
       <div id="run-caller" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
         <div class="stat-label">Acting for</div>
         <% principal = Caller.principal(@run.caller) %>
