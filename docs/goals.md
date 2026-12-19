@@ -15,7 +15,19 @@ Phase 1 of `docs/plan-long-horizon.md`.
   in a row (inbox zero 15 days running): once a day ends at the target, the
   goal shows "day 3 of 15" and a row of day squares instead of the
   countdown. Core counts the days from the readings (last reading of each
-  day in the review time zone), not from anything the subagent says
+  day in the review time zone), not from anything the subagent says.
+  `kind` names the goal's shape, which decides how the dashboard shows it:
+  `reach` (get a number up to the target), `reduce` (bring a count down to
+  it), `hold` (reach it, then keep it `hold_days` days in a row), `within`
+  (stay inside the target as a limit day after day: "12 of 14 days
+  within") or `rate` (the target per `period`, `week` or `month`, each
+  reading being the period's count so far: "3 of 5 this week"). Left out,
+  it is `hold` with `hold_days`, `reduce` when the direction is down, else
+  `reach`. Reach, reduce and hold goals with a deadline get a pace line, a
+  straight line from where they started to the target by the deadline (by
+  the last day a full run can start, for hold), and show "on pace", "N
+  behind pace" or "N ahead of pace". A goal running past 90 days charts one
+  point a week
 - `deadline`, `budget_usd` (enforced from phase 2)
 - milestones: `title`, `check`, `due_at`; `pending`, `done` (with
   `evidence` and the run that completed it) or `dropped`

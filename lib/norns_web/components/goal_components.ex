@@ -63,6 +63,7 @@ defmodule NornsWeb.GoalComponents do
   attr :id, :string, default: "goal-metric"
   attr :target_days, :list, default: [], doc: "`Norns.Goals.target_days/1`: days that ended at the target, shaded green"
   attr :hold, :map, default: nil, doc: "`Norns.Goals.hold/1`, for a metric with hold_days"
+  attr :status, :map, default: nil, doc: "`Norns.Goals.metric_status/1`: kind, pace and the kind's own numbers"
 
   # A line of the metric's readings since the goal began, with the target as
   # a dashed line and each day that ended at the target shaded green. Time
@@ -72,6 +73,8 @@ defmodule NornsWeb.GoalComponents do
   # (a count falling from 1,922 toward 0), the scale is logarithmic, so the
   # last stretch near the target stays as readable as the first big drop.
   def metric_chart(assigns) do
+    status = assigns.status || %{}
+    assigns = assign(assigns, hold: status[:hold] || assigns.hold, kind: status[:kind], pace: status[:pace], within: status[:within], periods: status[:periods])
     assigns = assign(assigns, chart: chart(assigns), current: assigns.series |> List.last() |> then(&(&1 && &1.value)))
 
     ~H"""
@@ -85,15 +88,26 @@ defmodule NornsWeb.GoalComponents do
         <%= if @hold do %>
           <span id={"#{@id}-hold"} class={["text-xs", if(holding?(@hold), do: "text-green-700 dark:text-green-400", else: "text-gray-500")]}><%= hold_text(@hold, @metric, @current) %></span>
         <% end %>
-        <%= if is_number(@metric["start"]) and @hold == nil do %>
+        <%= if @within do %>
+          <span id={"#{@id}-within"} class="text-xs text-gray-500"><%= within_text(@within) %></span>
+        <% end %>
+        <%= if @periods do %>
+          <span id={"#{@id}-rate"} class="text-xs text-gray-500"><%= rate_text(@periods, @metric) %></span>
+        <% end %>
+        <%= if @pace && not holding?(@hold) do %>
+          <span id={"#{@id}-pace"} class={["text-xs", pace_class(@pace)]}><%= pace_text(@pace) %></span>
+        <% end %>
+        <%= if is_number(@metric["start"]) and @hold == nil and @kind in [nil, "reach", "reduce"] do %>
           <span id={"#{@id}-start"} class="text-xs text-gray-500">from <%= AgentLive.fmt_value(@metric["start"]) %><%= progress_text(@metric, @current) %></span>
         <% end %>
-        <%= if @target_days != [] and @hold == nil do %>
+        <%= if @target_days != [] and @hold == nil and @kind in [nil, "reach", "reduce"] do %>
           <span id={"#{@id}-days"} class="text-xs text-green-600 dark:text-green-400"><%= length(@target_days) %> <%= if length(@target_days) == 1, do: "day", else: "days" %> at target</span>
         <% end %>
         <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
       </div>
       <.hold_squares :if={@hold} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
+      <.day_squares :if={@within} days={@within.recent} today={@within.today} id={"#{@id}-squares"} class="mb-2" />
+      <.day_squares :if={@periods} days={@periods |> Enum.drop(-1) |> Enum.map(& &1.met)} today={match?([_ | _], @periods) and List.last(@periods).met} id={"#{@id}-squares"} class="mb-2" />
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
           <%= if @chart.left do %>
@@ -117,11 +131,17 @@ defmodule NornsWeb.GoalComponents do
             <line x1="40" y1={@chart.target_y} x2="595" y2={@chart.target_y} class="stroke-green-500" stroke-width="1" stroke-dasharray="4 4" />
             <text x="595" y={@chart.target_y - 4} text-anchor="end" class="fill-green-600 dark:fill-green-400 text-[10px]">target</text>
           <% end %>
-          <polyline points={@chart.points} fill="none" class="stroke-blue-500" stroke-width="2" vector-effect="non-scaling-stroke" />
+          <%= if @chart.pace do %>
+            <polyline points={@chart.pace} fill="none" class="stroke-gray-400 dark:stroke-gray-500" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" data-role="pace" />
+          <% end %>
+          <%= for {x, y, w, met} <- @chart.bars do %>
+            <rect x={x} y={y} width={w} height={max(140 - y, 0)} class={if met, do: "fill-green-500", else: "fill-blue-500"} fill-opacity="0.7" data-role="period" />
+          <% end %>
+          <polyline :if={@chart.bars == []} points={@chart.points} fill="none" class="stroke-blue-500" stroke-width="2" vector-effect="non-scaling-stroke" />
           <%= if @chart.start do %>
             <circle cx={elem(@chart.start, 0)} cy={elem(@chart.start, 1)} r="3" class="fill-white dark:fill-gray-900 stroke-blue-500" stroke-width="1.5" data-role="start" />
           <% end %>
-          <%= for {x, y} <- @chart.dots do %>
+          <%= for {x, y} <- (if @chart.bars == [], do: @chart.dots, else: []) do %>
             <circle cx={x} cy={y} r="2.5" class="fill-blue-500" />
           <% end %>
         </svg>
@@ -147,6 +167,7 @@ defmodule NornsWeb.GoalComponents do
   # `start`: where the metric stood when the goal began (the metric's
   # "start"), drawn as the line's first point at the goal's start.
   defp chart(%{series: series, metric: metric} = assigns, start) do
+    series = rollup(series, assigns.started_at)
     values = Enum.map(series, & &1.value) ++ List.wrap(start)
     target = metric["target"]
     lo = Enum.min([0 | values])
@@ -179,7 +200,7 @@ defmodule NornsWeb.GoalComponents do
     start_dot = start && {Float.round(x.(from) / 1, 1), Float.round(y.(start) / 1, 1)}
 
     bands =
-      for %{from: day_from, to: day_to} <- assigns.target_days,
+      for %{from: day_from, to: day_to} <- (if assigns[:kind] == "rate", do: [], else: assigns.target_days),
           x1 = x.(day_from),
           x2 = x.(day_to),
           x2 > x1,
@@ -200,7 +221,21 @@ defmodule NornsWeb.GoalComponents do
         _ -> nil
       end
 
+    pace =
+      case assigns[:pace] do
+        %{line: line} -> Enum.map_join(line, " ", fn {at, v} -> "#{Float.round(x.(at) / 1, 1)},#{Float.round(y.(v) / 1, 1)}" end)
+        _ -> nil
+      end
+
+    bars =
+      for %{from: p_from, to: p_to, value: value, met: met} <- assigns[:periods] || [],
+          x1 = x.(p_from),
+          x2 = x.(p_to),
+          do: {Float.round(x1 + 1, 1), Float.round(y.(value) / 1, 1), Float.round(max(x2 - x1 - 2, 1.5) / 1, 1), met}
+
     %{
+      pace: pace,
+      bars: bars,
       left: left,
       last_start: last_start,
       points: Enum.map_join(List.wrap(start_dot) ++ dots, " ", fn {a, b} -> "#{a},#{b}" end),
@@ -233,6 +268,70 @@ defmodule NornsWeb.GoalComponents do
       nil -> ""
       share -> " · #{round(max(min(share, 1), 0) * 100)}% of the way"
     end
+  end
+
+  # A goal longer than 90 days draws one point a week (the week's last
+  # reading), so years of readings stay a readable line.
+  defp rollup([first | _] = series, started_at) do
+    from = started_at || first.at
+    span = DateTime.diff(List.last(series).at, from)
+
+    if span > 90 * 86_400 do
+      series
+      |> Enum.chunk_by(&div(DateTime.diff(&1.at, from), 7 * 86_400))
+      |> Enum.map(&List.last/1)
+    else
+      series
+    end
+  end
+
+  defp rollup(series, _started_at), do: series
+
+  @doc ~S|"on pace", "3 days behind pace" or "16 days ahead of pace".|
+  def pace_text(%{state: :on}), do: "on pace"
+  def pace_text(%{state: state, days: days}), do: "#{days_text(days)} #{if state == :behind, do: "behind", else: "ahead of"} pace"
+
+  defp days_text(days) do
+    n = round(days)
+    if n == 1, do: "1 day", else: "#{n} days"
+  end
+
+  @doc false
+  def pace_class(%{state: :behind}), do: "text-amber-600 dark:text-amber-400"
+  def pace_class(%{state: :ahead}), do: "text-green-700 dark:text-green-400"
+  def pace_class(_), do: "text-gray-500"
+
+  @doc ~S|"12 of 14 days within", for a within metric.|
+  def within_text(%{days: 0, today: today}), do: if(today, do: "within today", else: "not within today")
+  def within_text(%{days: days, ok: ok}), do: "#{ok} of #{days} #{if days == 1, do: "day", else: "days"} within"
+
+  @doc ~S|"12 of 50 this week · 3 of 5 weeks met", for a rate metric.|
+  def rate_text([], _metric), do: "no readings this period yet"
+
+  def rate_text(periods, metric) do
+    unit = if metric["period"] == "month", do: "month", else: "week"
+    %{value: value} = List.last(periods)
+    past = Enum.drop(periods, -1)
+    now = "#{AgentLive.fmt_value(value)} of #{AgentLive.fmt_value(metric["target"])} this #{unit}"
+
+    if past == [],
+      do: now,
+      else: now <> " · #{Enum.count(past, & &1.met)} of #{length(past)} #{unit}s met"
+  end
+
+  attr :days, :list, required: true, doc: "booleans, oldest first: true = met"
+  attr :today, :boolean, default: false
+  attr :id, :string, required: true
+  attr :class, :string, default: nil
+
+  @doc "A square per finished day (or period): green when it met the target, then an outlined square for the current one."
+  def day_squares(assigns) do
+    ~H"""
+    <div id={@id} class={["flex flex-wrap gap-0.5", @class]}>
+      <span :for={met <- @days} class={["h-2.5 w-2.5 rounded-sm", if(met, do: "bg-green-500", else: "bg-gray-300 dark:bg-gray-700")]} data-day={if met, do: "met", else: "missed"}></span>
+      <span class={["h-2.5 w-2.5 rounded-sm border", if(@today, do: "border-green-500", else: "border-gray-400 dark:border-gray-600")]} data-day="current"></span>
+    </div>
+    """
   end
 
   defp latest(times) do

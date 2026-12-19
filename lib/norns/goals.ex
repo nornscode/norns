@@ -202,6 +202,169 @@ defmodule Norns.Goals do
 
   def hold(%Goal{}), do: nil
 
+  @kinds ~w(reach reduce hold within rate)
+
+  @doc """
+  The shape of a goal's metric, which decides how it is shown: `reach` (get
+  a number up to a target), `reduce` (bring a count down to one), `hold`
+  (reach the target, then keep it `hold_days` days in a row), `within`
+  (stay inside a limit day after day) or `rate` (a count per `period`, week
+  or month). The metric's `kind` when it names one, else `hold` when it has
+  `hold_days`, `reduce` when its direction is down, `reach` otherwise.
+  """
+  def metric_kind(%{"kind" => kind}) when kind in @kinds, do: kind
+  def metric_kind(%{"hold_days" => days}) when is_integer(days), do: "hold"
+  def metric_kind(%{"direction" => "down"}), do: "reduce"
+  def metric_kind(%{}), do: "reach"
+  def metric_kind(_), do: nil
+
+  @doc false
+  def metric_kinds, do: @kinds
+
+  @doc """
+  Where a goal's metric stands, for the dashboard: `%{kind:, first:, pace:,
+  hold:, within:, periods:}`, nil without a metric. `first` is the metric's
+  `start`, else its first reading. `pace` (reach, reduce and hold goals with
+  a target and a deadline) compares the latest reading with a straight line
+  from `first` at the goal's start to the target at the deadline (for a hold
+  goal, at the last day a full run can start): `%{state: :ahead | :on |
+  :behind, days:, line: [{at, value}]}`, `days` being how far ahead or
+  behind the line the latest reading is, in days. A falling metric that
+  spans ten times or more (1,922 down to 0) is paced on a log scale, the
+  way it is charted. `hold`, `within` and
+  `periods` are filled for their kinds (`hold/1`, `within/1`, `periods/1`).
+  """
+  def metric_status(goal, now \\ DateTime.utc_now())
+
+  def metric_status(%Goal{metric: metric} = goal, now) when is_map(metric) do
+    kind = metric_kind(metric)
+    first = if is_number(metric["start"]), do: metric["start"], else: first_reading(goal)
+
+    %{
+      kind: kind,
+      first: first,
+      pace: pace(goal, kind, first, now),
+      hold: if(kind == "hold", do: hold(goal)),
+      within: if(kind == "within", do: within(goal)),
+      periods: if(kind == "rate", do: periods(goal))
+    }
+  end
+
+  def metric_status(%Goal{}, _now), do: nil
+
+  defp first_reading(%Goal{id: goal_id} = goal) do
+    reset = metric_reset_id(goal) || 0
+
+    Repo.one(
+      from e in Entry,
+        where: e.goal_id == ^goal_id and e.kind == "metric" and e.id > ^reset,
+        order_by: [asc: e.id],
+        limit: 1,
+        select: e.data
+    )
+    |> then(&(&1 && &1["value"]))
+  end
+
+  defp pace(%Goal{deadline: deadline, started_at: started_at, metric: metric, metric_value: current}, kind, first, now)
+       when kind in ~w(reach reduce hold) and not is_nil(deadline) and not is_nil(started_at) and is_number(first) and is_number(current) do
+    target = metric["target"]
+    hold_days = metric["hold_days"]
+
+    finish =
+      if kind == "hold" and is_integer(hold_days), do: DateTime.add(deadline, -hold_days * 86_400), else: deadline
+
+    if is_number(target) and target != first and DateTime.compare(finish, started_at) == :gt do
+      total = DateTime.diff(finish, started_at)
+      log? = target < first and target >= 0 and first >= 10 * max(target, 1)
+      scale = if log?, do: &:math.log10(&1 + 1), else: & &1
+      unscale = if log?, do: &(:math.pow(10, &1) - 1), else: & &1
+      {a, b} = {scale.(first), scale.(target)}
+
+      # How far along the line the latest reading is, so when the line is
+      # due there; the reading is that many days ahead of (or behind) it.
+      reached = min(max((scale.(max(current, 0)) - a) / (b - a), 0), 1)
+      due = DateTime.add(started_at, round(total * reached))
+      days = DateTime.diff(due, now) / 86_400
+
+      %{
+        state: cond(do: (days > 1 -> :ahead; days < -1 -> :behind; true -> :on)),
+        days: abs(days),
+        line: for(i <- 0..24, do: {DateTime.add(started_at, round(total * i / 24)), unscale.(a + (b - a) * i / 24)})
+      }
+    end
+  end
+
+  defp pace(_goal, _kind, _first, _now), do: nil
+
+  @doc """
+  For a `within` metric, how its days have gone: `%{days:, ok:, today:,
+  recent:}`. `days` counts the finished days since the first reading (in the
+  review time zone, a day with no reading keeping the day before's), `ok`
+  those that ended inside the limit, `today` whether the latest reading is
+  inside it, `recent` the last 30 finished days oldest first (true = inside).
+  """
+  def within(%Goal{metric: %{"target" => target} = metric} = goal) when is_number(target) do
+    {days, today} = daily_last(goal)
+    by_date = Map.new(days, &{&1.date, &1.value})
+
+    {results, value} =
+      case days do
+        [] ->
+          {[], nil}
+
+        [first | _] ->
+          Date.range(first.date, Date.add(today, -1), 1)
+          |> Enum.map_reduce(nil, fn date, prev ->
+            value = Map.get(by_date, date, prev)
+            {at_target?(metric, value), value}
+          end)
+      end
+
+    %{
+      days: length(results),
+      ok: Enum.count(results, & &1),
+      today: at_target?(metric, Map.get(by_date, today, value)),
+      recent: Enum.take(results, -30)
+    }
+  end
+
+  def within(%Goal{}), do: nil
+
+  @doc """
+  For a `rate` metric, the last reading of each `period` (week from Monday,
+  or month, in the review time zone): `[%{from:, to:, value:, met:}]`,
+  oldest first, the current period last. Each reading is the count for its
+  period so far.
+  """
+  def periods(%Goal{metric: %{"target" => target} = metric} = goal) when is_number(target) do
+    unit = if metric["period"] == "month", do: "month", else: "week"
+    step = if unit == "month", do: "1 month", else: "7 days"
+    tz = goal.review_timezone || "Etc/UTC"
+
+    %{rows: rows} =
+      Ecto.Adapters.SQL.query!(
+        Repo,
+        """
+        SELECT timezone($2, p), timezone($2, p + ($5::text)::interval), v
+        FROM (
+          SELECT DISTINCT ON (p) p, v FROM (
+            SELECT e.id, (e.data->>'value')::float AS v,
+                   date_trunc($4, timezone($2, e.inserted_at AT TIME ZONE 'UTC')) AS p
+            FROM goal_entries e
+            WHERE e.goal_id = $1 AND e.kind = 'metric' AND e.id > $3
+          ) r
+          ORDER BY p, id DESC
+        ) last
+        ORDER BY p
+        """,
+        [goal.id, tz, metric_reset_id(goal) || 0, unit, step]
+      )
+
+    Enum.map(rows, fn [from, to, value] -> %{from: from, to: to, value: value, met: at_target?(metric, value)} end)
+  end
+
+  def periods(%Goal{}), do: []
+
   defp at_target?(_metric, nil), do: false
   defp at_target?(%{"direction" => "down", "target" => target}, value), do: value <= target
   defp at_target?(%{"target" => target}, value), do: value >= target

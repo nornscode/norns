@@ -56,7 +56,7 @@ defmodule NornsWeb.GoalsLive do
       finished: finished,
       subagent_names: names,
       spend: Map.new(goals, &{&1.id, Goals.spend(&1).usd}),
-      holds: Map.new(goals, &{&1.id, Goals.hold(&1)})
+      statuses: Map.new(goals, &{&1.id, Goals.metric_status(&1)})
     )
   end
 
@@ -80,13 +80,13 @@ defmodule NornsWeb.GoalsLive do
       <% end %>
 
       <div :if={@open != []} id="goals-open" class="grid gap-3 md:grid-cols-2 mb-8">
-        <.goal_card :for={goal <- @open} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} hold={@holds[goal.id]} />
+        <.goal_card :for={goal <- @open} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} status={@statuses[goal.id]} />
       </div>
 
       <div :if={@finished != []} id="goals-finished">
         <h2 class="section-title">Finished</h2>
         <div class="grid gap-3 md:grid-cols-2">
-          <.goal_card :for={goal <- @finished} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} hold={@holds[goal.id]} />
+          <.goal_card :for={goal <- @finished} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} status={@statuses[goal.id]} />
         </div>
       </div>
     <% end %>
@@ -97,10 +97,12 @@ defmodule NornsWeb.GoalsLive do
   attr :agent, :map, required: true
   attr :subagent, :string, default: nil
   attr :spend, :any, required: true
-  attr :hold, :map, default: nil
+  attr :status, :map, default: nil
 
   defp goal_card(assigns) do
     goal = assigns.goal
+    status = assigns.status || %{}
+    assigns = assign(assigns, hold: status[:hold], within: status[:within], periods: status[:periods], pace: status[:pace])
 
     assigns =
       assign(assigns,
@@ -134,7 +136,21 @@ defmodule NornsWeb.GoalsLive do
               <span class="font-semibold"><%= NornsWeb.GoalComponents.hold_text(@hold, @goal.metric, @goal.metric_value) %></span>
             </div>
             <NornsWeb.GoalComponents.hold_squares hold={@hold} id={"goal-#{@goal.id}-squares"} class="mt-1.5" />
-            <% else %>
+            <% end %>
+            <%= if @within do %>
+            <div id={"goal-#{@goal.id}-within"} class="text-gray-900 dark:text-white">
+              <span class="stat-value !text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
+              <span class="text-gray-500"> · <%= NornsWeb.GoalComponents.within_text(@within) %></span>
+            </div>
+            <NornsWeb.GoalComponents.day_squares days={@within.recent} today={@within.today} id={"goal-#{@goal.id}-squares"} class="mt-1.5" />
+            <% end %>
+            <%= if @periods do %>
+            <div id={"goal-#{@goal.id}-rate"} class="text-gray-900 dark:text-white">
+              <span class="font-semibold"><%= NornsWeb.GoalComponents.rate_text(@periods, @goal.metric) %></span>
+            </div>
+            <NornsWeb.GoalComponents.day_squares days={@periods |> Enum.drop(-1) |> Enum.map(& &1.met)} today={match?([_ | _], @periods) and List.last(@periods).met} id={"goal-#{@goal.id}-squares"} class="mt-1.5" />
+            <% end %>
+            <%= if is_nil(@hold) and is_nil(@within) and is_nil(@periods) do %>
             <div class="text-gray-900 dark:text-white">
               <span class="stat-value !text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
               <%= cond do %>
@@ -145,6 +161,7 @@ defmodule NornsWeb.GoalsLive do
             </div>
             <.bar :if={@metric_pct} pct={@metric_pct} color="bg-green-500" />
             <% end %>
+            <div :if={@pace && not NornsWeb.GoalComponents.holding?(@hold)} id={"goal-#{@goal.id}-pace"} class={["mt-1", NornsWeb.GoalComponents.pace_class(@pace)]}><%= NornsWeb.GoalComponents.pace_text(@pace) %></div>
           <% else %>
             <div class="text-gray-500">No metric</div>
           <% end %>
