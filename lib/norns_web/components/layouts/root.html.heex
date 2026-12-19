@@ -48,9 +48,11 @@
       });
       liveSocket.connect();
 
-      // Sidebar: highlight the link for the current page ("/" also owns /subagents/*).
+      // Sidebar: highlight the link for the current page ("/" also owns /agents/*
+      // and /subagents/*, except a goal page, /agents/<agent>/goals/<id>, which is "/goals").
       function markActiveNav() {
         let path = window.location.pathname;
+        if (/^\/agents\/[^/]+\/goals(\/|$)/.test(path)) path = "/goals";
         let best = null;
         document.querySelectorAll("[data-nav-link]").forEach(link => {
           link.removeAttribute("aria-current");
