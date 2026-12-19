@@ -444,6 +444,31 @@ defmodule Norns.ConnectionsTest do
       assert trigger.reply_to == nil
     end
 
+    test "an event trigger posts too", %{account: account, slack: slack} do
+      agent = agent(account, "alerts")
+      push!(account, agent, [])
+      [sub] = Norns.Subagents.list_subagents(account.id, [agent.id])
+      hold(slack)
+
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "Deploy done."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, _} =
+        Norns.Triggers.create_trigger(%{
+          "account_id" => account.id,
+          "subagent_id" => sub.id,
+          "name" => "deploys",
+          "kind" => "event",
+          "event" => "deploy.finished",
+          "message" => "Say the deploy finished.",
+          "post_to" => %{"connection" => slack.id, "chat" => "C7"}
+        })
+
+      Norns.Triggers.fire_event(account.id, "deploy.finished", %{})
+      assert_receive {:connection_deliver, %{kind: "reply", text: "Deploy done.", address: %{"chat" => "C7"}}}, 5000
+    end
+
     test "only on a connection the subagent's Agent may use", %{account: account, slack: slack} do
       mine = agent(account, "mine")
       other = agent(account, "other")
