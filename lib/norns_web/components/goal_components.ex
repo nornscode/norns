@@ -20,7 +20,7 @@ defmodule NornsWeb.GoalComponents do
   # A line of the metric's readings since the goal began, with the target as
   # a dashed line and each day that ended at the target shaded green. Time
   # runs from the goal's start to now, so the line fills the width (the
-  # deadline is in the goal's header). When the values span more than 20x
+  # deadline is in the goal's header). When a falling metric spans more than 20x
   # (a count falling from 1,922 toward 0), the scale is logarithmic, so the
   # last stretch near the target stays as readable as the first big drop.
   def metric_chart(assigns) do
@@ -91,7 +91,7 @@ defmodule NornsWeb.GoalComponents do
     lo = Enum.min([0 | values])
     hi = Enum.max(values ++ List.wrap(target))
     hi = if hi == lo, do: lo + 1, else: hi
-    log? = lo == 0 and hi >= 20 * max(Enum.min(Enum.filter(values, &(&1 > 0)), fn -> hi end), 1)
+    log? = metric["direction"] == "down" and lo == 0 and hi >= 20 * max(Enum.min(Enum.filter(values, &(&1 > 0)), fn -> hi end), 1)
 
     from = assigns.started_at || hd(series).at
     to = latest([DateTime.add(from, 86_400), Map.get(assigns, :now) || DateTime.utc_now() | Enum.map(series, & &1.at)])
