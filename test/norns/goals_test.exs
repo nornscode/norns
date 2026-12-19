@@ -68,6 +68,14 @@ defmodule Norns.GoalsTest do
       assert Goals.changeset_message(cs) =~ "target"
     end
 
+    test "takes a metric sent as JSON text", %{account: a, subagent: s} do
+      {:ok, goal} = Goals.create_goal(a.id, s, goal_attrs())
+      text = ~s({"name":"Inbox size","unit":"conversations","target":0,"direction":"down"})
+      assert {:ok, goal} = Goals.update_goal(goal, %{"metric" => text})
+      assert goal.metric["name"] == "Inbox size"
+      assert goal.metric["direction"] == "down"
+    end
+
     test "new runs of the subagent carry the active goal", %{account: a, subagent: s} do
       before = make_run(a, s)
       {:ok, goal} = Goals.create_goal(a.id, s, goal_attrs())

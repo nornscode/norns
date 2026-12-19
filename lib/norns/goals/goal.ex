@@ -63,7 +63,7 @@ defmodule Norns.Goals.Goal do
 
   def create_changeset(goal, attrs) do
     goal
-    |> cast(attrs, [:account_id, :agent_id, :subagent_id, :created_by | @fields])
+    |> cast(decode_metric(attrs), [:account_id, :agent_id, :subagent_id, :created_by | @fields])
     |> validate_required([:account_id, :agent_id, :subagent_id])
     |> validate()
     |> put_change(:started_at, DateTime.utc_now())
@@ -71,10 +71,28 @@ defmodule Norns.Goals.Goal do
 
   def update_changeset(goal, attrs) do
     goal
-    |> cast(attrs, @fields)
+    |> cast(decode_metric(attrs), @fields)
     |> validate()
     |> put_finished()
   end
+
+  # Some MCP clients send an object argument as its JSON text.
+  defp decode_metric(attrs) when is_map(attrs) do
+    Enum.reduce(["metric", :metric], attrs, fn key, acc ->
+      case acc do
+        %{^key => text} when is_binary(text) ->
+          case Jason.decode(text) do
+            {:ok, map} when is_map(map) -> Map.put(acc, key, map)
+            _ -> acc
+          end
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp decode_metric(attrs), do: attrs
 
   defp validate(changeset) do
     changeset
