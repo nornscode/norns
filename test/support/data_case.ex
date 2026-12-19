@@ -14,15 +14,7 @@ defmodule Norns.DataCase do
   end
 
   setup tags do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Norns.Repo, shared: not tags[:async])
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
-
-    # Allow DynamicSupervisor-spawned processes to use the sandbox
-    unless tags[:async] do
-      Ecto.Adapters.SQL.Sandbox.mode(Norns.Repo, {:shared, self()})
-    end
-
-    :ok
+    Norns.TestSandbox.setup(tags)
   end
 
   @doc "Create a default account for tests."

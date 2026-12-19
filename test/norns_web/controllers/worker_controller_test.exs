@@ -47,10 +47,10 @@ defmodule NornsWeb.WorkerControllerTest do
     end
 
     test "includes the gard for a gard-bound worker", %{conn: conn, account: account} do
-      register_worker(account, "coding-worker", gard: "gard_abc")
+      register_worker(account, "coding-worker", gard: 4242)
 
       assert %{"data" => [worker]} = json_response(get(conn, "/api/v2/workers"), 200)
-      assert worker["gard"] == "gard_abc"
+      assert worker["gard"] == 4242
     end
 
     test "does not list another tenant's workers", %{conn: conn} do

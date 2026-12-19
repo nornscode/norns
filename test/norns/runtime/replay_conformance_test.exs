@@ -149,7 +149,7 @@ defmodule Norns.Runtime.ReplayConformanceTest do
 
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
 
-    {:ok, resumed_pid} =
+    {:ok, _resumed_pid} =
       SubagentProcess.start_link(
         subagent_id: subagent.id,
         account_id: account.id,

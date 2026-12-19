@@ -13,13 +13,6 @@ defmodule NornsWeb.ChannelCase do
   end
 
   setup tags do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Norns.Repo, shared: not tags[:async])
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
-
-    unless tags[:async] do
-      Ecto.Adapters.SQL.Sandbox.mode(Norns.Repo, {:shared, self()})
-    end
-
-    :ok
+    Norns.TestSandbox.setup(tags)
   end
 end

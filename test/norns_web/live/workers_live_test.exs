@@ -47,7 +47,7 @@ defmodule NornsWeb.WorkersLiveTest do
       capabilities: [:llm, :tools]
     )
 
-    register_worker(account, "coding-worker", gard: "gard_abc")
+    register_worker(account, "coding-worker", gard: 4242)
 
     {:ok, _view, html} = live(conn, "/workers")
 
@@ -56,7 +56,7 @@ defmodule NornsWeb.WorkersLiveTest do
     assert html =~ "no pack"
     assert html =~ "llm"
     assert html =~ "coding-worker"
-    assert html =~ "gard gard_abc"
+    assert html =~ "gard 4242"
     assert html =~ "no tools"
   end
 

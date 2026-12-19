@@ -50,7 +50,7 @@ defmodule NornsWeb.WorkerChannelTest do
     end
 
     test "worker joins with capabilities and receives llm tasks", %{socket: socket, account: account} do
-      {:ok, _, socket} =
+      {:ok, _, _socket} =
         subscribe_and_join(socket, WorkerChannel, "worker:lobby", %{
           "worker_id" => "llm-worker",
           "tools" => [],

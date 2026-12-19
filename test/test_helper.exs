@@ -1,4 +1,5 @@
-ExUnit.start()
+# Logs from passing tests are dropped; a failing test prints its own.
+ExUnit.start(capture_log: true)
 Ecto.Adapters.SQL.Sandbox.mode(Norns.Repo, :manual)
 
 # Serverless-worker wakes go to a Req.Test plug; give it a default that
