@@ -62,9 +62,9 @@ defmodule NornsWeb.GoalLiveTest do
     assert render(view) =~ "from 2000, target 0"
     refute has_element?(view, "#goal-metric line[data-role=grid]")
 
-    # A drop of more than 20x switches the chart to a log scale with
+    # A drop of more than 10x (2000 to 150) switches the chart to a log scale with
     # gridlines at the powers of ten.
-    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "c4"}, goal, %{"metric_value" => 50})
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "c4"}, goal, %{"metric_value" => 150})
     {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
     assert has_element?(view, ~s(#goal-metric line[data-role="grid"]))
     assert has_element?(view, "#goal-metric text", "100")
