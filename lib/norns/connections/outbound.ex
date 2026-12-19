@@ -4,7 +4,8 @@ defmodule Norns.Connections.Outbound do
 
   The subagent process calls `notify/4` on each broadcast, beside run
   webhooks. For a run whose origin is a channel, or a subagent's own
-  follow-up of one (`Norns.Schedules`, which copies the address over):
+  follow-up of one (`Norns.Schedules`, which copies the address over), or a
+  run of a trigger with `post_to` (`Norns.Triggers.post_to/3`):
 
     * `:waiting_for_user` — the `ask_human` question goes to the address the
       run came from; the person's next message there answers it.
@@ -40,7 +41,7 @@ defmodule Norns.Connections.Outbound do
         event,
         payload
       )
-      when kind in ["channel", "schedule"] do
+      when kind in ["channel", "schedule", "event"] do
     case Repo.get_by(Connection, id: connection_id, account_id: account_id) do
       %Connection{} = connection -> handle(connection, origin, run, event, payload)
       nil -> :ok
