@@ -55,6 +55,43 @@ defmodule NornsWeb.Layouts do
     Enum.reject(sections, fn {_heading, links} -> links == [] end)
   end
   @doc """
+  The signed-in account, at the foot of the sidebar. With `others` (the
+  `:account_menu` assign an embedding app's `NornsWeb.DashboardHooks` hook
+  fills, as `[{name, switch_path}]`) it opens a list of the person's other
+  accounts; each is a POST to its switch path.
+  """
+  attr :account, :map, required: true
+  attr :others, :list, default: []
+
+  def account_menu(%{others: []} = assigns) do
+    ~H"""
+    <div class="truncate" title={"account: #{@account.name} (#{@account.slug})"}>
+      <span class="font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600">account</span>
+      <span class="ml-1 text-gray-700 dark:text-gray-300"><%= @account.name %></span>
+    </div>
+    """
+  end
+
+  def account_menu(assigns) do
+    ~H"""
+    <details id="account-menu" class="group relative">
+      <summary class="flex items-center gap-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:text-gray-700 dark:hover:text-gray-300" title={"account: #{@account.name} (#{@account.slug})"}>
+        <span class="font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600">account</span>
+        <span class="ml-1 truncate text-gray-700 dark:text-gray-300"><%= @account.name %></span>
+        <svg class="w-3 h-3 shrink-0 ml-auto transition-transform group-open:rotate-180" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5L6 4.5l3 3" /></svg>
+      </summary>
+      <div class="absolute bottom-full left-0 right-0 mb-2 py-1 rounded border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg">
+        <div class="px-3 pt-1 pb-1.5 font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600">switch to</div>
+        <form :for={{name, path} <- @others} method="post" action={path}>
+          <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+          <button type="submit" class="block w-full text-left px-3 py-1.5 truncate text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"><%= name %></button>
+        </form>
+      </div>
+    </details>
+    """
+  end
+
+  @doc """
   The light/dark switch: a moon while light (switch to dark), a sun while
   dark (switch to light). Same icons as nornscode.com.
   """

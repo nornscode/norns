@@ -35,10 +35,9 @@
     </nav>
 
     <div class="px-5 py-4 border-t border-gray-200 dark:border-gray-800 text-xs text-gray-500 space-y-2">
-      <div :if={assigns[:current_account] && @current_account} class="truncate" title={"account: #{@current_account.name} (#{@current_account.slug})"}>
-        <span class="font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600">account</span>
-        <span class="ml-1 text-gray-700 dark:text-gray-300"><%= @current_account.name %></span>
-      </div>
+      <%= if assigns[:current_account] && @current_account do %>
+        <.account_menu account={@current_account} others={assigns[:account_menu] || []} />
+      <% end %>
       <div class="flex items-center gap-4">
         <.theme_toggle class="hover:text-gray-700 dark:hover:text-gray-300" />
         <form :if={assigns[:current_account] && @current_account} method="post" action="/sign-out">
