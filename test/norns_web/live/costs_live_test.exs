@@ -27,11 +27,16 @@ defmodule NornsWeb.CostsLiveTest do
     assert html =~ "Not authenticated"
   end
 
-  test "lists agents with their spend", %{conn: conn, subagent: subagent} do
+  test "lists Agents with their spend and drills into their subagents", %{conn: conn, subagent: subagent} do
     {:ok, view, _html} = live(conn, "/costs")
+    assert has_element?(view, "#agent-cost-#{subagent.agent_id}", "$2.00")
+    refute has_element?(view, "#subagent-cost-#{subagent.id}")
+    assert has_element?(view, "#costs-trend")
+
+    view |> element("#agent-cost-#{subagent.agent_id} a") |> render_click()
+    assert_patch(view, "/costs?days=30&agent_id=#{subagent.agent_id}")
     assert has_element?(view, "#subagent-cost-#{subagent.id}", "spender")
     assert has_element?(view, "#subagent-cost-#{subagent.id}", "$2.00")
-    assert has_element?(view, "#costs-trend")
   end
 
   test "drills into one agent", %{conn: conn, subagent: subagent, run: run} do
@@ -39,5 +44,6 @@ defmodule NornsWeb.CostsLiveTest do
     assert html =~ "claude-haiku-4-5"
     assert has_element?(view, "#run-cost-#{run.id}", "$2.00")
     assert has_element?(view, "#agent-trend")
+    assert has_element?(view, "nav.crumbs a[href='/costs?days=7&agent_id=#{subagent.agent_id}']")
   end
 end

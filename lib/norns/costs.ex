@@ -26,8 +26,9 @@ defmodule Norns.Costs do
   @max_depth 32
 
   @doc """
-  The account's cost overview: the total, a daily trend, and one row per subagent
-  that made or rolled up any call in the window.
+  The account's cost overview: the total, a daily trend, one row per Agent
+  (`agents`), and one row per subagent that made or rolled up any call in the
+  window (`subagents`).
 
   Options: `:days` (default 30), `:agent_id` (only runs in that agent).
   """
@@ -63,8 +64,28 @@ defmodule Norns.Costs do
       total: price(rows),
       tokens: tokens(rows),
       days: daily(rows, dates),
+      agents: by_agent(account_id, rows),
       subagents: subagents
     }
+  end
+
+  # One row per Agent: the calls made in its runs (each call counted once, so
+  # the rows add up to the total) and how many of its subagents made calls.
+  defp by_agent(account_id, rows) do
+    names = Map.new(Norns.Agents.list_all_agents(account_id), &{&1.id, &1.name})
+
+    rows
+    |> Enum.group_by(& &1.agent_id)
+    |> Enum.map(fn {agent_id, rs} ->
+      %{
+        agent_id: agent_id,
+        name: if(agent_id, do: Map.get(names, agent_id, "agent #{agent_id}"), else: "(no agent)"),
+        cost: price(rs),
+        subagents: rs |> Enum.map(& &1.subagent_id) |> Enum.uniq() |> length(),
+        tokens: tokens(rs)
+      }
+    end)
+    |> Enum.sort_by(&Decimal.to_float(&1.cost.usd), :desc)
   end
 
   @doc """
@@ -89,6 +110,7 @@ defmodule Norns.Costs do
 
     %{
       subagent_id: subagent_id,
+      agent_id: Repo.one(from s in Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id, select: s.agent_id),
       name: Map.get(names, subagent_id),
       own: price(own),
       rollup: price(tagged),
@@ -128,9 +150,10 @@ defmodule Norns.Costs do
     |> where([e, r], e.account_id == ^account_id and r.account_id == ^account_id)
     |> where([e], e.event_type in @llm_events and e.inserted_at >= ^since)
     |> then(fn q -> if agent_id, do: where(q, [_e, r], r.agent_id == ^agent_id), else: q end)
-    |> group_by([e, r], [r.id, r.subagent_id, r.parent_run_id, fragment("?->>'model'", e.payload), fragment("?::date", e.inserted_at)])
+    |> group_by([e, r], [r.id, r.agent_id, r.subagent_id, r.parent_run_id, fragment("?->>'model'", e.payload), fragment("?::date", e.inserted_at)])
     |> select([e, r], %{
       run_id: r.id,
+      agent_id: r.agent_id,
       subagent_id: r.subagent_id,
       parent_run_id: r.parent_run_id,
       model: fragment("?->>'model'", e.payload),
