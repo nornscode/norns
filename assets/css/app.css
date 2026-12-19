@@ -160,14 +160,7 @@ button:not(:disabled), [role="button"]:not([aria-disabled="true"]) {
 }
 .markdown th { font-weight: 700; }
 
-/* Sidebar (app layout): below md it slides in over the page; toggleNav()
-   flips body.nav-open. */
-@media (max-width: 767px) {
-  #sidebar { transform: translateX(-100%); transition: transform 150ms ease-out; }
-  body.nav-open #sidebar { transform: none; }
-  #sidebar-backdrop { display: none; }
-  body.nav-open #sidebar-backdrop { display: block; }
-}
+
 
 @layer components {
 /* Wordmark: mono, with a block cursor after it. */
@@ -241,3 +234,18 @@ button:not(:disabled), [role="button"]:not([aria-disabled="true"]) {
 
 /* Actions and badges inside data tables read as UI, not data. */
 table button, table th .sr-only { font-family: var(--font-sans); }
+
+/* Sidebar (app layout): below md it is a full-screen menu under the top
+   bar; toggleNav() flips body.nav-open. The top section has no heading, so
+   it spans both columns and the headed sections pair up below it. */
+@media (max-width: 767px) {
+  #sidebar { opacity: 0; visibility: hidden; transform: translateY(-6px); transition: opacity 120ms ease-out, transform 120ms ease-out, visibility 0s 120ms; }
+  body.nav-open #sidebar { opacity: 1; visibility: visible; transform: none; transition: opacity 120ms ease-out, transform 120ms ease-out; }
+  body.nav-open { overflow: hidden; }
+  #sidebar-nav > div:first-child { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; column-gap: 0.75rem; }
+  .nav-link { padding: 0.55rem 0.625rem; font-size: 15px; }
+  .nav-link[aria-current="page"]::before { left: 0; top: 0.6rem; bottom: 0.6rem; }
+  .nav-icon-close { display: none; }
+  body.nav-open .nav-icon-open { display: none; }
+  body.nav-open .nav-icon-close { display: block; }
+}
