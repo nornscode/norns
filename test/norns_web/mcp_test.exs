@@ -172,6 +172,20 @@ defmodule NornsWeb.MCPTest do
       assert %{"isError" => false, "structuredContent" => %{"data" => %{"name" => "spare"}}} = call_tool(conn, "restore_subagent", %{subagent_id: spare.id})
     end
 
+    test "update_goal changes the metric", %{conn: conn, subagent: subagent} do
+      agent = Agents.get_agent(subagent.account_id, subagent.agent_id)
+
+      %{"isError" => false, "structuredContent" => %{"data" => %{"id" => goal_id}}} =
+        call_tool(conn, "create_goal", %{agent: agent.slug, subagent: subagent.name, title: "Inbox zero", target: "Empty inbox", metric: %{name: "streak", target: 15}})
+
+      %{"tools" => tools} = rpc(conn, "tools/list")["result"]
+      assert %{"inputSchema" => %{"properties" => %{"metric" => %{"type" => "object"}}}} = Enum.find(tools, &(&1["name"] == "update_goal"))
+
+      metric = %{name: "Inbox size", unit: "conversations", target: 0, direction: "down"}
+      assert %{"isError" => false} = call_tool(conn, "update_goal", %{agent: agent.slug, goal_id: goal_id, metric: metric})
+      assert %{"name" => "Inbox size", "direction" => "down"} = Norns.Goals.get_goal(subagent.account_id, goal_id).metric
+    end
+
     test "pause_agent and resume_agent", %{conn: conn, account: account} do
       agent = Agents.default_agent!(account.id)
       assert %{"isError" => false} = call_tool(conn, "pause_agent", %{agent: agent.slug})

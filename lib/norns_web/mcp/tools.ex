@@ -29,6 +29,17 @@ defmodule NornsWeb.MCP.Tools do
     WorkerController
   }
 
+  @goal_metric %{
+    type: "object",
+    description: "Optional number to move: {name, unit, target, direction: up|down}.",
+    properties: %{
+      name: %{type: "string"},
+      unit: %{type: "string"},
+      target: %{type: "number"},
+      direction: %{type: "string", enum: ["up", "down"]}
+    }
+  }
+
   @agent %{type: "string", description: "The Agent's slug (e.g. \"pls\") or id."}
   @run_id %{type: "integer", description: "The run's id."}
   @subagent_id %{type: "integer", description: "The subagent's id."}
@@ -675,16 +686,7 @@ defmodule NornsWeb.MCP.Tools do
               title: %{type: "string"},
               target: %{type: "string", description: "What done looks like, in a sentence or two."},
               done_when: %{type: "array", items: %{type: "string"}, description: "Checks that must all hold for the goal to be done."},
-              metric: %{
-                type: "object",
-                description: "Optional number to move: {name, unit, target, direction: up|down}.",
-                properties: %{
-                  name: %{type: "string"},
-                  unit: %{type: "string"},
-                  target: %{type: "number"},
-                  direction: %{type: "string", enum: ["up", "down"]}
-                }
-              },
+              metric: @goal_metric,
               deadline: %{type: "string", description: "ISO 8601."},
               budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal; over it, the goal pauses."},
               fresh_runs: %{type: "boolean", description: "Default true: each scheduled or event run starts a new conversation, carrying only the goal and its note."},
@@ -722,6 +724,7 @@ defmodule NornsWeb.MCP.Tools do
               title: %{type: "string"},
               target: %{type: "string"},
               done_when: %{type: "array", items: %{type: "string"}},
+              metric: Map.put(@goal_metric, :description, @goal_metric.description <> " A new name, unit or direction starts a fresh series; a new target keeps the readings."),
               deadline: %{type: "string"},
               budget_usd: %{type: "number"},
               fresh_runs: %{type: "boolean"},
