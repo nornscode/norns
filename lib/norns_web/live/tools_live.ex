@@ -358,14 +358,19 @@ defmodule NornsWeb.ToolsLive do
               </tr>
             </thead>
             <tbody class="text-gray-900 dark:text-white">
-              <tr :for={c <- @recent} class="border-b border-gray-100 dark:border-gray-900">
-                <td class="py-1 pr-4 text-gray-500"><%= ago(c.inserted_at) %></td>
-                <td class="py-1 pr-4"><%= c.subagent_name || "–" %></td>
-                <td class="py-1 pr-4"><.link :if={c.run_id} navigate={"/runs/#{c.run_id}"} class="hover:underline">#<%= c.run_id %></.link></td>
-                <td class={"py-1 pr-4 #{if c.status == "ok", do: "text-green-700 dark:text-green-500", else: "text-red-700 dark:text-red-500"}"}><%= c.status %></td>
-                <td class="py-1 pr-4 text-right"><%= c.duration_ms || "–" %></td>
-                <td class="py-1 text-right"><%= bytes(c.result_bytes) %></td>
-              </tr>
+              <%= for c <- @recent do %>
+                <tr id={"call-#{c.id}"} class={if c[:error], do: "", else: "border-b border-gray-100 dark:border-gray-900"}>
+                  <td class="py-1 pr-4 text-gray-500"><%= ago(c.inserted_at) %></td>
+                  <td class="py-1 pr-4"><%= c.subagent_name || "–" %></td>
+                  <td class="py-1 pr-4"><.link :if={c.run_id} href={call_path(c)} class="text-blue-600 dark:text-blue-400 hover:underline">#<%= c.run_id %></.link></td>
+                  <td class={"py-1 pr-4 #{if c.status == "ok", do: "text-green-700 dark:text-green-500", else: "text-red-700 dark:text-red-500"}"}><%= c.status %></td>
+                  <td class="py-1 pr-4 text-right"><%= c.duration_ms || "–" %></td>
+                  <td class="py-1 text-right"><%= bytes(c.result_bytes) %></td>
+                </tr>
+                <tr :if={c[:error]} id={"call-#{c.id}-error"} class="border-b border-gray-100 dark:border-gray-900">
+                  <td colspan="6" class="pb-1.5 pl-4 whitespace-pre-wrap [overflow-wrap:anywhere]"><.link href={call_path(c)} title="Open this call in its run" class="text-red-700 dark:text-red-400 hover:underline"><%= c.error %></.link></td>
+                </tr>
+              <% end %>
             </tbody>
           </table>
         </div>
@@ -389,6 +394,11 @@ defmodule NornsWeb.ToolsLive do
 
   defp agents_label(nil, _names), do: "every agent"
   defp agents_label(ids, names), do: Enum.map_join(ids, ", ", &Map.get(names, &1, "agent #{&1}"))
+
+  # A failed call links straight to its result in the run's event log. A plain
+  # href (full load) so the browser scrolls to the anchor and marks it :target.
+  defp call_path(%{event_sequence: seq, run_id: run_id}) when is_integer(seq), do: "/runs/#{run_id}#event-#{seq}"
+  defp call_path(%{run_id: run_id}), do: "/runs/#{run_id}"
 
   defp tool_path(name), do: "/tools/#{URI.encode(name, &URI.char_unreserved?/1)}"
 

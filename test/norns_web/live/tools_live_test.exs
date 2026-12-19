@@ -59,6 +59,37 @@ defmodule NornsWeb.ToolsLiveTest do
     assert has_element?(view, "a[href='/tools/packs/coding']")
   end
 
+  test "a failed call shows its error and links to its result in the run", %{conn: conn, account: account} do
+    :ok = WorkerTools.record(account.id, "bubbo", [tool_def("provision_environment")])
+    subagent = create_subagent(account, %{name: "coder"})
+
+    {:ok, run} =
+      Norns.Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{}, status: "completed"})
+
+    error = "Too many live environments: 5 of 3."
+
+    {:ok, event} =
+      Norns.Runs.append_event(run, %{
+        event_type: "tool_result",
+        source: "worker",
+        payload: %{"tool_call_id" => "tc-1", "name" => "provision_environment", "content" => error, "is_error" => true, "step" => 1}
+      })
+
+    base = %{account_id: account.id, subagent_id: subagent.id, run_id: run.id, name: "provision_environment"}
+    {:ok, failed} = Norns.Tools.Health.record(Map.merge(base, %{tool_call_id: "tc-1", status: "error", content: error}))
+    {:ok, ok} = Norns.Tools.Health.record(Map.merge(base, %{tool_call_id: "tc-2", status: "ok", content: "done"}))
+
+    {:ok, view, _html} = live(conn, "/tools/provision_environment")
+
+    assert has_element?(view, "#call-#{failed.id}-error a[href='/runs/#{run.id}#event-#{event.sequence}']", error)
+    assert has_element?(view, "#call-#{failed.id} a[href='/runs/#{run.id}#event-#{event.sequence}']")
+    assert has_element?(view, "#call-#{ok.id} a[href='/runs/#{run.id}']")
+    refute has_element?(view, "#call-#{ok.id}-error")
+
+    {:ok, run_view, _html} = live(conn, "/runs/#{run.id}")
+    assert has_element?(run_view, "#event-#{event.sequence}", error)
+  end
+
   test "a tool no worker serves says so", %{conn: conn} do
     {:ok, _view, html} = live(conn, "/tools/nope")
     assert html =~ "No worker serves a tool called"
