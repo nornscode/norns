@@ -113,6 +113,13 @@ defmodule NornsWeb.GoalLiveTest do
     {:ok, view, _} = live(conn, "/goals")
     assert has_element?(view, "#goal-#{goal.id}-hold", "At 0, day 3 of 15")
 
+    # With a deadline, the chart runs to it: the time left is shaded and
+    # counted, and a line marks the last day a 15-day run can start.
+    {:ok, goal} = Goals.update_goal(Goals.reload(goal), %{"deadline" => DateTime.add(DateTime.utc_now(), 30 * 86_400 - 60)})
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, ~s(#goal-metric text[data-role="days-left"]), "30 days left")
+    assert has_element?(view, ~s(#goal-metric line[data-role="last-start"]))
+
     reading.("h7", 5, DateTime.utc_now())
     {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
     assert has_element?(view, "#goal-metric-hold", "2 of 15 days, not at 0 now")

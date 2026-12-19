@@ -64,8 +64,9 @@ defmodule NornsWeb.GoalComponents do
 
   # A line of the metric's readings since the goal began, with the target as
   # a dashed line and each day that ended at the target shaded green. Time
-  # runs from the goal's start to now, so the line fills the width (the
-  # deadline is in the goal's header). When a falling metric has dropped more than 10x
+  # runs from the goal's start to its deadline; the time still left is shaded
+  # and labelled, and for a hold_days metric a dotted line marks the last day
+  # a full run can still start. When a falling metric has dropped more than 10x
   # (a count falling from 1,922 toward 0), the scale is logarithmic, so the
   # last stretch near the target stays as readable as the first big drop.
   def metric_chart(assigns) do
@@ -93,6 +94,15 @@ defmodule NornsWeb.GoalComponents do
       <.hold_squares :if={holding?(@hold)} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
+          <%= if @chart.left do %>
+            <rect x={@chart.left.x} y="15" width={595 - @chart.left.x} height="125" class="fill-gray-400 dark:fill-gray-600" fill-opacity="0.08" data-role="time-left" />
+            <line x1={@chart.left.x} y1="15" x2={@chart.left.x} y2="140" class="stroke-gray-400 dark:stroke-gray-600" stroke-width="1" />
+            <text x={if @chart.left.x > 470, do: @chart.left.x - 4, else: @chart.left.x + 4} y="26" text-anchor={if @chart.left.x > 470, do: "end", else: "start"} class="fill-gray-500 text-[10px]" data-role="days-left"><%= @chart.left.days %> <%= if @chart.left.days == 1, do: "day", else: "days" %> left</text>
+          <% end %>
+          <%= if @chart.last_start do %>
+            <line x1={@chart.last_start.x} y1="15" x2={@chart.last_start.x} y2="140" class="stroke-amber-500" stroke-width="1" stroke-dasharray="2 3" data-role="last-start" />
+            <text x={@chart.last_start.x - 4} y="38" text-anchor="end" class="fill-amber-600 dark:fill-amber-400 text-[10px]">last day to start a <%= @chart.last_start.days %>-day run</text>
+          <% end %>
           <%= for {x, w} <- @chart.bands do %>
             <rect x={x} y="15" width={w} height="125" class="fill-green-500" fill-opacity="0.18" data-role="target-day" />
           <% end %>
@@ -115,7 +125,7 @@ defmodule NornsWeb.GoalComponents do
         </svg>
         <div class="flex justify-between text-[11px] text-gray-500 pl-10">
           <span><.local_time id={"#{@id}-from"} at={@chart.from} format="date" /></span>
-          <span><.local_time id={"#{@id}-to"} at={@chart.to} format="date" /></span>
+          <span><%= if @chart.left, do: "due " %><.local_time id={"#{@id}-to"} at={@chart.to} format="date" /></span>
         </div>
       <% else %>
         <p class="text-xs text-gray-500">No readings yet. The subagent records them with goal_update.</p>
@@ -144,7 +154,9 @@ defmodule NornsWeb.GoalComponents do
     log? = metric["direction"] == "down" and lo == 0 and hi >= 10 * max(smallest, 1)
 
     from = assigns.started_at || hd(series).at
-    to = latest([DateTime.add(from, 86_400), Map.get(assigns, :now) || DateTime.utc_now() | Enum.map(series, & &1.at)])
+    now = Map.get(assigns, :now) || DateTime.utc_now()
+    deadline = assigns.deadline
+    to = latest([deadline, DateTime.add(from, 86_400), now | Enum.map(series, & &1.at)])
     span = max(DateTime.diff(to, from), 1)
 
     x = fn at -> 40 + 555 * min(max(DateTime.diff(at, from), 0), span) / span end
@@ -171,7 +183,24 @@ defmodule NornsWeb.GoalComponents do
           x2 > x1,
           do: {Float.round(x1 / 1, 1), Float.round(max(x2 - x1, 1.5) / 1, 1)}
 
+    left =
+      if deadline && DateTime.compare(deadline, now) == :gt,
+        do: %{x: Float.round(x.(now) / 1, 1), days: ceil(DateTime.diff(deadline, now) / 86_400)}
+
+    hold_days = metric["hold_days"]
+
+    last_start =
+      with true <- is_integer(hold_days) and deadline != nil,
+           at = DateTime.add(deadline, -hold_days * 86_400),
+           :gt <- DateTime.compare(at, from) do
+        %{x: Float.round(x.(at) / 1, 1), days: hold_days}
+      else
+        _ -> nil
+      end
+
     %{
+      left: left,
+      last_start: last_start,
       points: Enum.map_join(List.wrap(start_dot) ++ dots, " ", fn {a, b} -> "#{a},#{b}" end),
       dots: dots,
       start: start_dot,
