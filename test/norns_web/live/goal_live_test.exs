@@ -27,6 +27,17 @@ defmodule NornsWeb.GoalLiveTest do
     %{conn: conn, agent: agent, goal: goal, run: run}
   end
 
+  test "days that end at the target are shaded green", %{conn: conn, agent: agent, goal: goal, run: run} do
+    {:ok, goal} = Goals.update_goal(goal, %{"metric" => %{"name" => "Inbox size", "unit" => "conversations", "target" => 0, "direction" => "down"}})
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "c2"}, goal, %{"metric_value" => 0})
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, ~s(#goal-metric rect[data-role="target-day"]))
+    assert has_element?(view, "#goal-metric-days", "1 day at target")
+    assert has_element?(view, "#goal-metric", "Inbox size (conversations)")
+    assert has_element?(view, "#goal-metric", "1 reading")
+  end
+
   test "the Agent page lists goals and the goal page shows the work", %{conn: conn, agent: agent, goal: goal, run: run} do
     {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
     assert has_element?(view, ~s(#agent-goals a[href="/agents/#{agent.slug}/goals/#{goal.id}"]), "Reach 1,000 followers")
@@ -37,6 +48,7 @@ defmodule NornsWeb.GoalLiveTest do
     assert html =~ "Follower count is at least 1,000"
     assert has_element?(view, "#goal-milestones", "First 100")
     assert has_element?(view, "#goal-metric polyline")
+    refute has_element?(view, ~s(#goal-metric rect[data-role="target-day"]))
     assert has_element?(view, ~s(#goal-log a[href="/runs/#{run.id}"]))
     assert has_element?(view, "#goal-spend", "of $150.00 budget")
 
