@@ -19,26 +19,31 @@ defmodule NornsWeb.Router do
   scope "/", NornsWeb do
     pipe_through :browser
 
-    live "/", AgentsLive
-    live "/agents/:agent", AgentLive
-    live "/goals", GoalsLive
-    live "/agents/:agent/goals/:id", GoalLive
-    live "/subagents", SubagentsLive
-    live "/subagents/:id", SubagentLive
-    live "/subagents/:subagent/runs/:id", RunLive
-    live "/runs", RunsLive
-    live "/runs/:id", RunLive
-    live "/tools", ToolsLive, :index
-    live "/tools/packs/:pack", ToolsLive, :pack
-    live "/tools/:name", ToolsLive, :tool
-    live "/workers", WorkersLive
-    live "/gards", GardsLive
-    live "/connections", ConnectionsLive, :index
-    live "/connections/:id", ConnectionsLive, :show
-    live "/credentials", CredentialsLive
-    live "/keys", KeysLive
-    live "/costs", CostsLive
-    live "/costs/:subagent_id", CostsLive
+    # NornsWeb.DashboardHooks lets an embedding app add on_mount hooks
+    # (config :norns, :dashboard_on_mount).
+    live_session :dashboard, on_mount: NornsWeb.DashboardHooks do
+      live "/", AgentsLive
+      live "/agents/:agent", AgentLive
+      live "/goals", GoalsLive
+      live "/agents/:agent/goals/:id", GoalLive
+      live "/subagents", SubagentsLive
+      live "/subagents/:id", SubagentLive
+      live "/subagents/:subagent/runs/:id", RunLive
+      live "/runs", RunsLive
+      live "/runs/:id", RunLive
+      live "/tools", ToolsLive, :index
+      live "/tools/packs/:pack", ToolsLive, :pack
+      live "/tools/:name", ToolsLive, :tool
+      live "/workers", WorkersLive
+      live "/gards", GardsLive
+      live "/connections", ConnectionsLive, :index
+      live "/connections/:id", ConnectionsLive, :show
+      live "/credentials", CredentialsLive
+      live "/keys", KeysLive
+      live "/costs", CostsLive
+      live "/costs/:subagent_id", CostsLive
+    end
+
     post "/sign-out", SignOutController, :create
   end
 
