@@ -124,6 +124,7 @@ defmodule Norns.Goals.Goal do
       not (is_binary(name) and name != "") -> [metric: "needs a name"]
       direction not in ["up", "down"] -> [metric: "direction must be up or down"]
       not (is_nil(target) or is_number(target)) -> [metric: "target must be a number"]
+      not (is_nil(metric["start"] || metric[:start]) or is_number(metric["start"] || metric[:start])) -> [metric: "start must be a number"]
       true -> []
     end
   end

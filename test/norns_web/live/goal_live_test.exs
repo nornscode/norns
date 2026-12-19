@@ -38,6 +38,29 @@ defmodule NornsWeb.GoalLiveTest do
     assert has_element?(view, "#goal-metric", "1 reading")
   end
 
+  test "a metric with a start counts down from it", %{conn: conn, agent: agent, goal: goal, run: run} do
+    metric = %{"name" => "Inbox size", "target" => 0, "direction" => "down"}
+    {:ok, goal} = Goals.update_goal(goal, %{"metric" => metric})
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    refute has_element?(view, "#goal-metric polyline")
+
+    {:ok, goal} = Goals.update_goal(goal, %{"metric" => Map.put(metric, "start", 2000)})
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, ~s(#goal-metric circle[data-role="start"]))
+    assert has_element?(view, "#goal-metric-start", "from 2000")
+
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "c3"}, goal, %{"metric_value" => 500})
+    goal = Goals.reload(goal)
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-metric-start", "75% of the way")
+
+    {:ok, view, _} = live(conn, "/goals")
+    assert render(view) =~ "width: 75%"
+
+    assert {:error, _} = Goals.update_goal(goal, %{"metric" => Map.put(metric, "start", "lots")})
+  end
+
   test "the Agent page lists goals and the goal page shows the work", %{conn: conn, agent: agent, goal: goal, run: run} do
     {:ok, view, _} = live(conn, "/agents/#{agent.slug}")
     assert has_element?(view, ~s(#agent-goals a[href="/agents/#{agent.slug}/goals/#{goal.id}"]), "Reach 1,000 followers")
