@@ -129,9 +129,9 @@ defmodule NornsWeb.GoalsLive do
         <div>
           <%= if @goal.metric do %>
             <div class="stat-label truncate"><%= @goal.metric["name"] %></div>
-            <%= if NornsWeb.GoalComponents.holding?(@hold) do %>
+            <%= if @hold do %>
             <div id={"goal-#{@goal.id}-hold"} class="text-gray-900 dark:text-white">
-              <span class="font-semibold"><%= NornsWeb.GoalComponents.hold_text(@hold, @goal.metric) %></span>
+              <span class="font-semibold"><%= NornsWeb.GoalComponents.hold_text(@hold, @goal.metric, @goal.metric_value) %></span>
             </div>
             <NornsWeb.GoalComponents.hold_squares hold={@hold} id={"goal-#{@goal.id}-squares"} class="mt-1.5" />
             <% else %>
