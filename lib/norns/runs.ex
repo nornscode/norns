@@ -170,7 +170,8 @@ defmodule Norns.Runs do
       step: payload["step"],
       model: payload["model"],
       usage: usage,
-      shared_worker: payload["shared_worker"] == true
+      shared_worker: payload["shared_worker"] == true,
+      own_key: payload["own_key"] == true
     })
   end
 

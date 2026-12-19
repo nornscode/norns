@@ -52,6 +52,25 @@ defmodule NornsWeb.AgentControlControllerTest do
     assert data["workers"] == "shared"
   end
 
+  test "name an Agent's own model key", %{conn: conn, account: account, agent: agent} do
+    {:ok, _} =
+      Norns.Credentials.create_credential(
+        %{"account_id" => account.id, "name" => "anthropic-key", "hosts" => ["api.anthropic.com"]},
+        "sk-ant-real"
+      )
+
+    data = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"model_keys" => %{"anthropic" => "anthropic-key"}}), 200)["data"]
+    assert data["model_keys"] == %{"anthropic" => "anthropic-key"}
+
+    assert %{"error" => %{"model_keys" => [msg]}} =
+             json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"model_keys" => %{"openai" => "anthropic-key"}}), 422)
+
+    assert msg =~ "api.openai.com"
+
+    data = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"model_keys" => %{"anthropic" => nil}}), 200)["data"]
+    assert data["model_keys"] == %{}
+  end
+
   test "renaming still works beside caps", %{conn: conn, account: account} do
     {:ok, agent} = Agents.create_agent(account.id, %{name: "Ops"})
     data = json_response(patch(conn, "/api/v2/agents/#{agent.slug}", %{"name" => "Ops 2", "spend_caps" => %{"daily_usd" => "5"}}), 200)["data"]

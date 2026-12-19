@@ -175,6 +175,16 @@ defmodule Norns.Credentials do
   end
 
   @doc """
+  A stand-in for an Agent's own model key (`Norns.Agents.ModelKeys`), for
+  one LLM task of `run_id`. Marked `"m"` (the provider), so its use is not
+  logged on the run at every step, as a tool's is.
+  """
+  def model_key_stand_in(%Credential{} = credential, account_id, agent_id, run_id, provider) do
+    claims = %{"c" => credential.id, "a" => account_id, "g" => agent_id, "r" => run_id, "t" => nil, "p" => nil, "m" => provider}
+    @prefix <> Phoenix.Token.encrypt(NornsWeb.Endpoint, @salt, claims)
+  end
+
+  @doc """
   Stand-ins for work an Agent's worker does outside any run: an owner's Send
   on a card, a mail watch, a webhook from the provider. `names` are
   credentials the Agent's live subagents name, and `person` is a `person:`
@@ -388,6 +398,10 @@ defmodule Norns.Credentials do
 
   @doc "Record a refused call where the run is known."
   def record_denied(claims, attrs), do: record_event(claims, attrs)
+
+  # A model call on the Agent's own key: the run already logs every model
+  # call (llm_response, with `own_key`); one more event per step says nothing.
+  defp record_event(%{"m" => provider}, attrs) when is_binary(provider) and not is_map_key(attrs, "denied"), do: :ok
 
   defp record_event(%{"r" => run_id, "a" => account_id} = claims, attrs) when is_integer(run_id) do
     case Repo.get(Norns.Runs.Run, run_id) do
