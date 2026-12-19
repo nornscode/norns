@@ -287,7 +287,7 @@ defmodule Norns.Goals do
       days = DateTime.diff(due, now) / 86_400
 
       %{
-        state: cond(do: (days > 1 -> :ahead; days < -1 -> :behind; true -> :on)),
+        state: pace_state(days),
         days: abs(days),
         line: for(i <- 0..24, do: {DateTime.add(started_at, round(total * i / 24)), unscale.(a + (b - a) * i / 24)})
       }
@@ -295,6 +295,10 @@ defmodule Norns.Goals do
   end
 
   defp pace(_goal, _kind, _first, _now), do: nil
+
+  defp pace_state(days) when days > 1, do: :ahead
+  defp pace_state(days) when days < -1, do: :behind
+  defp pace_state(_days), do: :on
 
   @doc """
   For a `within` metric, how its days have gone: `%{days:, ok:, today:,
