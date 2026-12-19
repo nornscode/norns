@@ -50,12 +50,13 @@ defmodule NornsWeb.AgentLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mb-6">
-      <.link navigate="/" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; agents</.link>
-    </div>
+    <.crumbs>
+      <:crumb navigate="/">agents</:crumb>
+      <:crumb><%= @agent.slug %></:crumb>
+    </.crumbs>
 
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @agent.name %></h1>
+      <h1 class="page-title"><%= @agent.name %></h1>
       <code class="text-xs text-gray-500"><%= @agent.slug %></code>
       <button id="rename-agent" phx-click="toggle_rename" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">rename</button>
       <%= if @paused do %>
@@ -145,12 +146,12 @@ defmodule NornsWeb.AgentLive do
 
     <%= if @archived != [] do %>
       <div id="archived-subagents" class="mt-8">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Archived subagents</h2>
+        <h2 class="section-title">Archived subagents</h2>
         <div class="space-y-1">
           <%= for sub <- @archived do %>
             <.link navigate={"/subagents/#{sub.id}"}
               class="flex flex-wrap items-center gap-x-3 gap-y-0.5 border border-dashed border-gray-300 dark:border-gray-700 rounded px-3 py-2 opacity-70 hover:opacity-100">
-              <span class="text-sm text-gray-700 dark:text-gray-300"><%= sub.name %></span>
+              <span class="font-mono text-sm text-gray-700 dark:text-gray-300"><%= sub.name %></span>
               <span class="ml-auto text-xs text-gray-500">archived <.local_time id={"archived-sub-#{sub.id}"} at={sub.archived_at} /></span>
             </.link>
           <% end %>
@@ -159,7 +160,7 @@ defmodule NornsWeb.AgentLive do
     <% end %>
 
     <div id="agent-live" class="mt-8">
-      <h2 class="flex items-center gap-2 text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title flex items-center gap-2">
         Running now
         <span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse-dot" title="live"></span>
       </h2>
@@ -171,8 +172,8 @@ defmodule NornsWeb.AgentLive do
             <.link navigate={"/subagents/#{run.subagent_id}/runs/#{run.id}"} data-run={run.id}
               class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
               <span class={["w-2 h-2 rounded-full animate-pulse-dot shrink-0", if(run.status == "waiting", do: "bg-yellow-400", else: "bg-blue-400")]}></span>
-              <span class="text-sm text-gray-900 dark:text-white whitespace-nowrap"><%= run.subagent && run.subagent.name %></span>
-              <span class="text-xs text-gray-500 whitespace-nowrap">Run #<%= run.id %> · <%= run.status %></span>
+              <span class="font-mono text-sm text-gray-900 dark:text-white whitespace-nowrap"><%= run.subagent && run.subagent.name %></span>
+              <span class="font-mono text-xs text-gray-500 whitespace-nowrap">Run #<%= run.id %> · <%= run.status %></span>
               <%= if cause = Story.cause_id(run) do %>
                 <span class="text-xs text-gray-500">from run #<%= cause %></span>
               <% end %>
@@ -362,14 +363,14 @@ defmodule NornsWeb.AgentLive do
 
     ~H"""
     <div id="agent-goals" class="mt-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Goals</h2>
+      <h2 class="section-title">Goals</h2>
       <div class="space-y-1">
         <%= for goal <- @goals do %>
           <.link navigate={"/agents/#{@agent.slug}/goals/#{goal.id}"} id={"goal-#{goal.id}"}
             class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
             <.goal_status status={goal.status} />
             <span class="text-sm text-gray-900 dark:text-white"><%= goal.title %></span>
-            <span class="text-xs text-gray-500"><%= @subagent_names[goal.subagent_id] %></span>
+            <span class="font-mono text-xs text-gray-500"><%= @subagent_names[goal.subagent_id] %></span>
             <span class="ml-auto flex flex-wrap gap-x-3 text-xs text-gray-500">
               <%= if goal.metric do %>
                 <span><%= goal.metric["name"] %>: <%= fmt_value(goal.metric_value) %><%= if goal.metric["target"], do: " / #{fmt_value(goal.metric["target"])}" %></span>
@@ -420,16 +421,16 @@ defmodule NornsWeb.AgentLive do
   defp spend_section(assigns) do
     ~H"""
     <div id="agent-spend" class="mt-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         Spend
         <button id="edit-caps" phx-click="toggle_caps" class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">set caps</button>
         <.link navigate={"/costs?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">costs &rarr;</.link>
       </h2>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-w-xl">
         <div :for={u <- @usage} id={"spend-#{u.window}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
-          <div class="text-xs text-gray-500"><%= if u.window == :hourly, do: "This hour (UTC)", else: "Today (UTC)" %></div>
+          <div class="stat-label"><%= if u.window == :hourly, do: "This hour (UTC)", else: "Today (UTC)" %></div>
           <div class="flex items-baseline gap-1.5 mt-0.5">
-            <span class="text-lg tabular-nums text-gray-900 dark:text-white">$<%= money(u.spent) %></span>
+            <span class="stat-value !text-lg font-semibold">$<%= money(u.spent) %></span>
             <span class="text-xs text-gray-500"><%= if u.cap, do: "of $#{money(u.cap)} cap", else: "no cap" %></span>
           </div>
           <div :if={u.cap} class="mt-1.5 h-1.5 bg-gray-200 dark:bg-gray-800 rounded overflow-hidden">
@@ -470,7 +471,7 @@ defmodule NornsWeb.AgentLive do
 
     ~H"""
     <div id="agent-workers" class="mt-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         Workers
         <button id="edit-workers" phx-click="toggle_workers" class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">change</button>
       </h2>
@@ -494,7 +495,7 @@ defmodule NornsWeb.AgentLive do
         <span :for={w <- @workers} data-worker={w.worker_id}
           class="inline-flex items-center gap-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-2.5 py-1 text-xs">
           <span class="w-1.5 h-1.5 rounded-full bg-green-500"></span>
-          <span class="text-gray-900 dark:text-white"><%= w.worker_id %></span>
+          <span class="font-mono text-gray-900 dark:text-white"><%= w.worker_id %></span>
           <span class="text-gray-500"><%= Enum.map_join(w.capabilities, ", ", &to_string/1) %></span>
           <span :if={w.shared} class="bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 px-1.5 rounded">shared</span>
         </span>
@@ -547,7 +548,7 @@ defmodule NornsWeb.AgentLive do
   defp asks_section(assigns) do
     ~H"""
     <div id="agent-asks" class="mt-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Asks from other agents</h2>
+      <h2 class="section-title">Asks from other agents</h2>
       <p class="text-xs text-gray-500 mb-2">
         <%= if @doors == [] do %>
           No doors. Declare <code>doors</code> in the definition to let other agents ask this one.
@@ -559,7 +560,7 @@ defmodule NornsWeb.AgentLive do
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
         <div id="grants-in" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
-          <div class="text-xs text-gray-500 mb-1">May ask this agent</div>
+          <div class="stat-label mb-1">May ask this agent</div>
           <p :if={@incoming == []} class="text-xs text-gray-500">Nobody yet.</p>
           <div :for={g <- @incoming} id={"grant-#{g.id}"} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
             <.link navigate={"/agents/#{g.from_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.from_agent.name %></.link>
@@ -581,7 +582,7 @@ defmodule NornsWeb.AgentLive do
         </div>
 
         <div id="grants-out" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
-          <div class="text-xs text-gray-500 mb-1">This agent may ask</div>
+          <div class="stat-label mb-1">This agent may ask</div>
           <p :if={@outgoing == []} class="text-xs text-gray-500">No other agent has granted it access.</p>
           <div :for={g <- @outgoing} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
             <.link navigate={"/agents/#{g.to_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.to_agent.name %></.link>
@@ -604,7 +605,7 @@ defmodule NornsWeb.AgentLive do
   defp tools_section(assigns) do
     ~H"""
     <div id="agent-tools" class="mt-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         Tools <.link navigate={"/tools?agent_id=#{@agent.id}"} class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">where they come from &rarr;</.link>
       </h2>
       <p :if={@tools.open != []} id="open-subagents" class="text-xs text-gray-500 mb-2">

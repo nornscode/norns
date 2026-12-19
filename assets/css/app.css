@@ -4,12 +4,80 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-mono: ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, "Fira Code", monospace;
 }
 
+@layer base {
+/* Type: prose, headings, navigation and buttons are sans; anything a
+   programmer would copy (names, ids, numbers, code, JSON, timestamps) is
+   mono. Tables are data, so they default to mono with tabular figures. */
 body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss01";
+}
+
+code, kbd, samp, pre, .font-mono {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+}
+
+table, .tabular { font-variant-numeric: tabular-nums; }
+table { font-family: var(--font-mono); font-size: 12px; }
+table th {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+  time { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+}
+
+@layer components {
+/* Page title: sans; add font-mono when the title is an identifier. */
+.page-title {
+  font-size: 1.375rem;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--color-gray-900);
+}
+.dark .page-title { color: #fff; }
+.page-title.font-mono { font-size: 1.25rem; letter-spacing: -0.01em; }
+
+/* Section heading: a small mono label, the way a log or a config file
+   names its sections. Links and buttons inside keep their own case. */
+.section-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-gray-500);
+  margin-bottom: 0.5rem;
+}
+.section-title :where(a, button, span) { letter-spacing: 0.04em; }
+.section-title :where(a, button) { text-transform: none; letter-spacing: normal; font-family: var(--font-sans); font-size: 12px; }
+
+/* Breadcrumbs (NornsWeb.UI.crumbs/1): a path, like a shell prompt's. */
+.crumbs {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-gray-500);
+}
+.crumbs a:hover { color: var(--color-gray-900); }
+.dark .crumbs a:hover { color: #fff; }
+.crumbs .sep { color: var(--color-gray-300); }
+.dark .crumbs .sep { color: var(--color-gray-700); }
+.crumbs [aria-current] { color: var(--color-gray-700); }
+.dark .crumbs [aria-current] { color: var(--color-gray-300); }
 }
 
 /* Tailwind v4 dropped the pointer cursor on buttons; without it the small
@@ -100,3 +168,74 @@ button:not(:disabled), [role="button"]:not([aria-disabled="true"]) {
   #sidebar-backdrop { display: none; }
   body.nav-open #sidebar-backdrop { display: block; }
 }
+
+@layer components {
+/* Wordmark: mono, with a block cursor after it. */
+.brand {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--color-gray-900);
+  display: inline-flex;
+  align-items: center;
+}
+.dark .brand { color: #fff; }
+.brand-caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  margin-left: 2px;
+  background: var(--color-emerald-500);
+  transform: translateY(1px);
+}
+}
+
+
+/* Sidebar links: sans; the current page gets an accent bar on its left. */
+.nav-link {
+  position: relative;
+  display: block;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.25rem;
+  font-size: 13.5px;
+  color: var(--color-gray-600);
+}
+.nav-link:hover { background: color-mix(in srgb, var(--color-gray-200) 70%, transparent); color: var(--color-gray-900); }
+.nav-link[aria-current="page"] { background: var(--color-gray-200); color: var(--color-gray-900); font-weight: 500; }
+.nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -0.75rem;
+  top: 0.3rem;
+  bottom: 0.3rem;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-emerald-500);
+}
+.dark .nav-link { color: var(--color-gray-400); }
+.dark .nav-link:hover { background: color-mix(in srgb, var(--color-gray-800) 70%, transparent); color: #fff; }
+.dark .nav-link[aria-current="page"] { background: var(--color-gray-800); color: #fff; }
+
+@layer components {
+/* Stat tiles: a small mono label over a mono value. */
+.stat-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-gray-500);
+  margin-bottom: 0.15rem;
+}
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-gray-900);
+}
+.dark .stat-value { color: #fff; }
+}
+
+
+/* Actions and badges inside data tables read as UI, not data. */
+table button, table th .sr-only { font-family: var(--font-sans); }

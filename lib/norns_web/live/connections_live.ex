@@ -258,10 +258,13 @@ defmodule NornsWeb.ConnectionsLive do
 
   def render(%{connection: %{}} = assigns) do
     ~H"""
-    <div class="mb-1 text-xs text-gray-500"><.link navigate="/connections" class="hover:underline">connections</.link> /</div>
+    <.crumbs>
+      <:crumb navigate="/connections">connections</:crumb>
+      <:crumb><%= @connection.name %></:crumb>
+    </.crumbs>
     <div class="flex flex-wrap items-center gap-3 mb-1">
       <.logo name={@connection.connector} class="w-6 h-6" />
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @connection.name %></h1>
+      <h1 class="page-title"><%= @connection.name %></h1>
       <span class="text-xs text-gray-500"><%= @entry["title"] %></span>
       <span class={["text-xs", status_class(@connection, @gateway)]}>● <%= status_label(@connection, @gateway) %></span>
     </div>
@@ -280,7 +283,7 @@ defmodule NornsWeb.ConnectionsLive do
     <% end %>
 
     <%= if @setup != [] do %>
-      <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Setup</h2>
+      <h2 class="section-title">Setup</h2>
       <ol class="list-decimal ml-5 mb-6 space-y-1.5 text-sm text-gray-700 dark:text-gray-300">
         <%= for step <- @setup do %>
           <li>
@@ -297,7 +300,7 @@ defmodule NornsWeb.ConnectionsLive do
       </ol>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Routes to</h2>
+    <h2 class="section-title">Routes to</h2>
     <%= if @bindings == [] do %>
       <p class="text-xs text-gray-500 mb-3">
         Nothing hears this connection yet. Add a route below, or a channel in an Agent's definition:
@@ -373,7 +376,7 @@ defmodule NornsWeb.ConnectionsLive do
       </form>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Recent messages</h2>
+    <h2 class="section-title">Recent messages</h2>
     <%= if @messages == [] do %>
       <p class="text-xs text-gray-500 mb-6">Nothing yet.</p>
     <% else %>
@@ -393,7 +396,7 @@ defmodule NornsWeb.ConnectionsLive do
       </div>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Settings</h2>
+    <h2 class="section-title">Settings</h2>
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 space-y-3 text-sm">
       <p class="text-xs text-gray-500">
         Secrets set: <%= if @connection.secret_names == [], do: "none", else: Enum.join(@connection.secret_names, ", ") %>.
@@ -432,11 +435,11 @@ defmodule NornsWeb.ConnectionsLive do
   def render(assigns) do
     ~H"""
     <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white">Connections</h1>
+      <h1 class="page-title">Connections</h1>
     </div>
     <p class="text-xs text-gray-500 mb-6">Where your agents hear people and reply.</p>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Connected</h2>
+    <h2 class="section-title">Connected</h2>
     <%= if @connections == [] do %>
       <p class="text-xs text-gray-500 mb-8">None yet.</p>
     <% else %>
@@ -457,7 +460,7 @@ defmodule NornsWeb.ConnectionsLive do
                   <div class="flex items-center gap-2.5">
                     <.logo name={c.connector} class="w-5 h-5" />
                     <div>
-                      <.link navigate={"/connections/#{c.id}"} class="text-blue-700 dark:text-blue-500 hover:underline"><%= c.name %></.link>
+                      <.link navigate={"/connections/#{c.id}"} class="font-mono text-blue-700 dark:text-blue-500 hover:underline"><%= c.name %></.link>
                       <div class="text-xs text-gray-500"><%= title(@directory, c.connector) %><%= if c.identity do %> · <%= c.identity %><% end %></div>
                     </div>
                   </div>
@@ -476,7 +479,7 @@ defmodule NornsWeb.ConnectionsLive do
       </div>
     <% end %>
 
-    <h2 class="text-xs uppercase tracking-wide text-gray-500 mb-2">Add a connection</h2>
+    <h2 class="section-title">Add a connection</h2>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
       <%= for entry <- @directory do %>
         <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 flex flex-col">

@@ -68,7 +68,7 @@ defmodule NornsWeb.GoalsLive do
       </div>
     <% else %>
       <div class="mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">Goals</h1>
+        <h1 class="page-title">Goals</h1>
         <p class="text-xs text-gray-500 mt-1">What each Agent's subagents are working toward over many runs.</p>
       </div>
 
@@ -83,7 +83,7 @@ defmodule NornsWeb.GoalsLive do
       </div>
 
       <div :if={@finished != []} id="goals-finished">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Finished</h2>
+        <h2 class="section-title">Finished</h2>
         <div class="grid gap-3 md:grid-cols-2">
           <.goal_card :for={goal <- @finished} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} />
         </div>
@@ -126,9 +126,9 @@ defmodule NornsWeb.GoalsLive do
       <div class="grid grid-cols-2 gap-3 text-xs">
         <div>
           <%= if @goal.metric do %>
-            <div class="text-gray-500 truncate"><%= @goal.metric["name"] %></div>
+            <div class="stat-label truncate"><%= @goal.metric["name"] %></div>
             <div class="text-gray-900 dark:text-white">
-              <span class="text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
+              <span class="stat-value !text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
               <%= if @goal.metric["target"] do %><span class="text-gray-500"> / <%= AgentLive.fmt_value(@goal.metric["target"]) %></span><% end %>
             </div>
             <.bar :if={@metric_pct} pct={@metric_pct} color="bg-green-500" />
@@ -137,9 +137,9 @@ defmodule NornsWeb.GoalsLive do
           <% end %>
         </div>
         <div>
-          <div class="text-gray-500">Spend</div>
+          <div class="stat-label">Spend</div>
           <div class="text-gray-900 dark:text-white">
-            <span class="text-base font-semibold">$<%= money(@spend) %></span>
+            <span class="stat-value !text-base font-semibold">$<%= money(@spend) %></span>
             <%= if @goal.budget_usd do %><span class="text-gray-500"> / $<%= money(@goal.budget_usd) %></span><% end %>
           </div>
           <.bar :if={@budget_pct} pct={@budget_pct} color={if @budget_pct >= 80, do: "bg-red-500", else: "bg-blue-500"} />

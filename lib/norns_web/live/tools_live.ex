@@ -130,19 +130,17 @@ defmodule NornsWeb.ToolsLive do
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
       </div>
     <% else %>
+      <.crumbs :if={@live_action in [:pack, :tool]}>
+        <:crumb navigate={with_agent("/tools", @agent_id)}>tools</:crumb>
+        <:crumb :if={@live_action == :tool && @tool} navigate={with_agent(pack_path(@tool.pack, nil), @agent_id)}><%= @tool.pack || "no pack" %></:crumb>
+        <:crumb><%= if @live_action == :pack, do: @pack || "no pack", else: @tool_name %></:crumb>
+      </.crumbs>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">
-          <%= cond do %>
-            <% @live_action == :pack -> %>
-            <.link navigate={with_agent("/tools", @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Tools</.link>
-            <span class="text-gray-400">/</span> <%= @pack || "no pack" %>
-            <% @live_action == :tool -> %>
-            <.link navigate={with_agent("/tools", @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Tools</.link>
-            <span class="text-gray-400">/</span>
-            <.link :if={@tool} navigate={with_agent(pack_path(@tool.pack, nil), @agent_id)} class="text-gray-500 hover:text-gray-900 dark:hover:text-white"><%= @tool.pack || "no pack" %></.link>
-            <span :if={@tool} class="text-gray-400">/</span> <%= @tool_name %>
-            <% true -> %>
-            Tools
+        <h1 class={["page-title", @live_action != :index && "font-mono"]}>
+          <%= case @live_action do %>
+            <% :pack -> %><%= @pack || "no pack" %>
+            <% :tool -> %><%= @tool_name %>
+            <% _ -> %>Tools
           <% end %>
         </h1>
         <form :if={length(@agents) > 1} id="tools-filter" phx-change="filter" class="text-sm">
@@ -161,12 +159,12 @@ defmodule NornsWeb.ToolsLive do
       <% true -> %>
         <.pack_list packs={@packs} agent_id={@agent_id} />
 
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Built-in</h2>
+        <h2 class="section-title">Built-in</h2>
         <div class="text-xs text-gray-500 mb-8 space-y-0.5">
-          <div :for={tool <- @built_in} class="truncate" title={tool.description}><span class="text-gray-900 dark:text-white"><%= tool.name %></span> · <%= tool.description %></div>
+          <div :for={tool <- @built_in} class="truncate" title={tool.description}><span class="font-mono text-gray-900 dark:text-white"><%= tool.name %></span> · <%= tool.description %></div>
         </div>
 
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
+      <h2 class="section-title">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
         <%= if @health == [] do %>
           <p class="text-xs text-gray-500 dark:text-gray-600 mb-8">No tool calls yet.</p>
         <% else %>
@@ -270,7 +268,7 @@ defmodule NornsWeb.ToolsLive do
               <td class="py-1.5 pr-4">
                 <.link navigate={with_agent(tool_path(tool.name), @agent_id)} class="font-medium hover:underline"><%= tool.name %></.link>
                 <span :if={tool.conflict?} class="ml-1 px-1 rounded bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-400" title="Workers serving this name advertise different definitions">definitions differ</span>
-                <span id={"desc-#{tool.name}"} class="block text-gray-500 truncate" title={tool.description}><%= tool.description %></span>
+                <span id={"desc-#{tool.name}"} class="block font-sans text-gray-500 truncate" title={tool.description}><%= tool.description %></span>
               </td>
               <td class="py-1.5 pr-4 truncate">
                 <div :for={w <- tool.workers} class="truncate" title={worker_title(w)}>
@@ -291,7 +289,7 @@ defmodule NornsWeb.ToolsLive do
 
   defp tool_page(%{tool: nil} = assigns) do
     ~H"""
-    <p class="text-xs text-gray-500 dark:text-gray-600">No worker serves a tool called <span class="text-gray-900 dark:text-white"><%= @name %></span><%= if @agent_id, do: " for this agent" %>.</p>
+    <p class="text-xs text-gray-500 dark:text-gray-600">No worker serves a tool called <span class="font-mono text-gray-900 dark:text-white"><%= @name %></span><%= if @agent_id, do: " for this agent" %>.</p>
     """
   end
 
@@ -304,7 +302,7 @@ defmodule NornsWeb.ToolsLive do
         Workers that can serve the same agent advertise different definitions of this tool. Calls go by name, so a call can land on either one.
       </div>
 
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
+      <h2 class="section-title">Health <span class="font-normal text-gray-500">(last 7 days)</span></h2>
       <%= if @tool.health do %>
         <dl id="tool-health" class="grid grid-cols-3 sm:grid-cols-6 gap-x-6 gap-y-2 text-xs mb-8">
           <.stat label="Calls" value={@tool.health.calls} />
@@ -318,30 +316,30 @@ defmodule NornsWeb.ToolsLive do
         <p class="text-xs text-gray-500 dark:text-gray-600 mb-8">No calls in the last 7 days.</p>
       <% end %>
 
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         <%= if length(@tool.definitions) == 1, do: "Served by", else: "#{length(@tool.definitions)} definitions" %>
       </h2>
       <div class="space-y-4 mb-8">
         <div :for={{d, i} <- Enum.with_index(@tool.definitions)} id={"definition-#{i}"} class="border border-gray-200 dark:border-gray-800 rounded p-3">
           <div class="text-xs space-y-0.5 mb-2">
             <div :for={w <- d.workers} title={worker_title(w)}>
-              <span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{status_dot(w.status)}"}></span><span class="text-gray-900 dark:text-white"><%= w.worker_id %></span>
+              <span class={"inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle #{status_dot(w.status)}"}></span><span class="font-mono text-gray-900 dark:text-white"><%= w.worker_id %></span>
               <span class="text-gray-500"> · <%= agents_label(w.agent_ids, @agent_names) %><%= if w.gard_id, do: " · gard #{w.gard_id}" %><%= if w.status != :live, do: " · #{status_label(w)}" %></span>
             </div>
           </div>
           <p :if={length(@tool.definitions) > 1} class="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-line mb-2"><%= d.description %></p>
           <div class="text-xs text-gray-500 mb-1">
-            pack <span class="text-gray-900 dark:text-white"><%= d.pack || "none" %></span>
+            pack <span class="font-mono text-gray-900 dark:text-white"><%= d.pack || "none" %></span>
             · <%= if d.side_effect, do: "side effect", else: "no side effect" %>
           </div>
           <pre class="text-xs bg-gray-50 dark:bg-gray-900 rounded p-2 overflow-x-auto text-gray-800 dark:text-gray-300"><%= Jason.encode!(d.input_schema, pretty: true) %></pre>
         </div>
       </div>
 
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Offered to</h2>
-      <p id="offered-to" class="text-xs text-gray-700 dark:text-gray-300 mb-8"><%= if @tool.offered_to == [], do: "No live subagent's tool policy allows it.", else: Enum.join(@tool.offered_to, ", ") %></p>
+      <h2 class="section-title">Offered to</h2>
+      <p id="offered-to" class="font-mono text-xs text-gray-700 dark:text-gray-300 mb-8"><%= if @tool.offered_to == [], do: "No live subagent's tool policy allows it.", else: Enum.join(@tool.offered_to, ", ") %></p>
 
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Recent calls</h2>
+      <h2 class="section-title">Recent calls</h2>
       <%= if @recent == [] do %>
         <p class="text-xs text-gray-500 dark:text-gray-600">No calls yet.</p>
       <% else %>
@@ -381,8 +379,8 @@ defmodule NornsWeb.ToolsLive do
   defp stat(assigns) do
     ~H"""
     <div>
-      <dt class="text-gray-500"><%= @label %></dt>
-      <dd class={"text-sm #{@class}"}><%= @value %></dd>
+      <dt class="stat-label"><%= @label %></dt>
+      <dd class={"stat-value #{@class}"}><%= @value %></dd>
     </div>
     """
   end
