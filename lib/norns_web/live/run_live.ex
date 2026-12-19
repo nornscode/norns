@@ -262,7 +262,7 @@ defmodule NornsWeb.RunLive do
     <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Event Log</h2>
     <div class="space-y-1">
       <%= for event <- Enum.reverse(@events) do %>
-        <div class={["bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere]", inner_call?(event) && "ml-6 sm:ml-10 border-l-2 border-l-yellow-400 dark:border-l-yellow-600"]}>
+        <div id={"event-#{event.sequence}"} class={["bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere] scroll-mt-4 target:ring-2 target:ring-red-400 dark:target:ring-red-600", inner_call?(event) && "ml-6 sm:ml-10 border-l-2 border-l-yellow-400 dark:border-l-yellow-600"]}>
           <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div class="flex items-baseline gap-x-3 min-w-0">
               <span class="text-xs text-gray-500 dark:text-gray-600 w-6 text-right shrink-0"><%= event.sequence %></span>

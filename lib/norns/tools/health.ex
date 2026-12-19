@@ -15,6 +15,9 @@ defmodule Norns.Tools.Health do
   # worker owns tokenization; this is only for spotting the heavy tools.
   @bytes_per_token 4
 
+  # How much of a failed call's result the recent-calls list shows.
+  @error_chars 500
+
   @doc """
   Records one tool result. `attrs` carries the run's ids, the tool `name`,
   `status`, `content` (measured here, not stored), and optionally
@@ -96,7 +99,10 @@ defmodule Norns.Tools.Health do
   @doc """
   The latest calls of tool `name` in `account_id`, newest first: each with
   `run_id`, `subagent_name`, `status`, `duration_ms`, `result_bytes` and
-  `inserted_at`. Options: `:agents` (default `:all`), `:limit` (default 20).
+  `inserted_at`. A call that did not succeed also carries `error` (what the
+  tool returned, cut to #{@error_chars} characters) and `event_sequence` (its
+  `tool_result` event in the run's log), read back from the run's events.
+  Options: `:agents` (default `:all`), `:limit` (default 20).
   """
   def recent(account_id, name, opts \\ []) do
     CallStat
@@ -108,6 +114,7 @@ defmodule Norns.Tools.Health do
     |> select([s, a], %{
       id: s.id,
       run_id: s.run_id,
+      tool_call_id: s.tool_call_id,
       subagent_name: a.name,
       status: s.status,
       duration_ms: s.duration_ms,
@@ -115,6 +122,49 @@ defmodule Norns.Tools.Health do
       inserted_at: s.inserted_at
     })
     |> Repo.all()
+    |> with_errors(account_id)
+  end
+
+  # The stats row keeps only numbers; the error text lives in the run's
+  # `tool_result` event, so look it up for the calls that failed.
+  defp with_errors(calls, account_id) do
+    failed = Enum.filter(calls, &(&1.status != "ok" and &1.run_id && &1.tool_call_id))
+
+    results =
+      if failed == [] do
+        %{}
+      else
+        Norns.Runs.RunEvent
+        |> where([e], e.account_id == ^account_id and e.event_type == "tool_result")
+        |> where([e], e.run_id in ^Enum.uniq(Enum.map(failed, & &1.run_id)))
+        |> where([e], fragment("?->>'tool_call_id'", e.payload) in ^Enum.map(failed, & &1.tool_call_id))
+        |> select([e], {e.run_id, fragment("?->>'tool_call_id'", e.payload), e.sequence, fragment("?->'content'", e.payload)})
+        |> Repo.all()
+        |> Map.new(fn {run_id, call_id, seq, content} -> {{run_id, call_id}, {seq, content}} end)
+      end
+
+    Enum.map(calls, fn call ->
+      {seq, content} = Map.get(results, {call.run_id, call.tool_call_id}, {nil, nil})
+
+      call
+      |> Map.put(:event_sequence, seq)
+      |> Map.put(:error, error_text(content))
+    end)
+  end
+
+  defp error_text(nil), do: nil
+  defp error_text(content) when is_binary(content), do: cut(content)
+
+  defp error_text(content) do
+    case Jason.encode(content) do
+      {:ok, json} -> cut(json)
+      _ -> content |> inspect() |> cut()
+    end
+  end
+
+  defp cut(text) do
+    text = String.trim(text)
+    if String.length(text) > @error_chars, do: String.slice(text, 0, @error_chars) <> "…", else: text
   end
 
   defp maybe_name(query, nil), do: query
