@@ -69,7 +69,7 @@ defmodule NornsWeb.KeysLive do
         <p class="text-sm">Append <code class="text-gray-600 dark:text-gray-400">?token=your-api-key</code> to the URL</p>
       </div>
     <% else %>
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white mb-1">API keys</h1>
+      <h1 class="page-title mb-1">API keys</h1>
       <p class="text-xs text-gray-500 mb-4">
         A key over all agents has the account's full power. A key over some agents reaches only their subagents,
         runs, conversations, triggers, hooks and run webhooks, and cannot manage keys, agents, gards or workers.
@@ -97,7 +97,7 @@ defmodule NornsWeb.KeysLive do
         <% end %>
         <%= for key <- @keys do %>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2">
-            <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= key.name %></span>
+            <span class="font-mono text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= key.name %></span>
             <span class="text-xs text-gray-500"><%= describe(key, @agents) %></span>
             <span class="text-xs text-gray-400"><%= Calendar.strftime(key.inserted_at, "%Y-%m-%d") %></span>
             <button phx-click="revoke_key" phx-value-name={key.name}

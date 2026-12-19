@@ -10,14 +10,14 @@
     <button type="button" onclick="toggleNav()" aria-label="open menu" aria-controls="sidebar" class="-ml-1 p-1 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
       <svg class="w-5 h-5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
     </button>
-    <.link navigate="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</.link>
+    <.link navigate="/" class="brand">norns<span class="brand-caret" aria-hidden="true"></span></.link>
   </header>
 
   <div id="sidebar-backdrop" onclick="toggleNav(false)" class="md:hidden fixed inset-0 z-40 bg-black/40"></div>
 
   <aside id="sidebar" class="fixed md:sticky top-0 left-0 z-50 h-screen w-56 shrink-0 flex flex-col border-r border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
     <div class="flex items-center justify-between px-5 pt-5 pb-4">
-      <.link navigate="/" class="text-lg font-bold text-gray-900 dark:text-white tracking-tight">norns</.link>
+      <.link navigate="/" class="brand">norns<span class="brand-caret" aria-hidden="true"></span></.link>
       <button type="button" onclick="toggleNav(false)" aria-label="close menu" class="md:hidden p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white">
         <svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
       </button>
@@ -27,17 +27,17 @@
       <%!-- Core's sections plus the embedding app's (NornsWeb.Layouts.nav_sections/1).
            The untitled section is top level; "account" is always last. --%>
       <%= for {heading, links} <- nav_sections(assigns[:current_account]) do %>
-        <div class="mb-5">
-          <div :if={heading} class="px-2 mb-1 text-[11px] uppercase tracking-wider text-gray-400 dark:text-gray-600"><%= heading %></div>
-          <.link :for={{label, path} <- links} navigate={path} data-nav-link class="block px-2 py-1.5 rounded text-gray-600 dark:text-gray-400 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-gray-800/70 dark:hover:text-white aria-[current=page]:bg-gray-200 aria-[current=page]:text-gray-900 aria-[current=page]:font-semibold dark:aria-[current=page]:bg-gray-800 dark:aria-[current=page]:text-white"><%= label %></.link>
+        <div class="mb-5 space-y-px">
+          <div :if={heading} class="px-2 mb-1.5 font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600"><%= heading %></div>
+          <.link :for={{label, path} <- links} navigate={path} data-nav-link class="nav-link"><%= label %></.link>
         </div>
       <% end %>
     </nav>
 
     <div class="px-5 py-4 border-t border-gray-200 dark:border-gray-800 text-xs text-gray-500 space-y-2">
       <div :if={assigns[:current_account] && @current_account} class="truncate" title={"account: #{@current_account.name} (#{@current_account.slug})"}>
-        <span class="text-gray-400 dark:text-gray-600">account</span>
-        <span class="text-gray-700 dark:text-gray-300"><%= @current_account.name %></span>
+        <span class="font-mono text-[10.5px] uppercase tracking-[0.08em] text-gray-400 dark:text-gray-600">account</span>
+        <span class="ml-1 text-gray-700 dark:text-gray-300"><%= @current_account.name %></span>
       </div>
       <div class="flex items-center gap-4">
         <.theme_toggle class="hover:text-gray-700 dark:hover:text-gray-300" />

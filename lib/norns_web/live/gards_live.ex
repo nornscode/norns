@@ -55,7 +55,7 @@ defmodule NornsWeb.GardsLive do
       </div>
     <% else %>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">Gards</h1>
+        <h1 class="page-title">Gards</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
 
@@ -70,9 +70,9 @@ defmodule NornsWeb.GardsLive do
             <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class={status_class(gard.status)}>●</span>
-                <span class="text-sm text-gray-900 dark:text-white"><%= gard.name || "gard_#{gard.id}" %></span>
-                <span class="text-xs text-gray-500">#<%= gard.id %></span>
-                <span class="text-xs text-gray-500"><%= gard.status %></span>
+                <span class="font-mono text-sm text-gray-900 dark:text-white"><%= gard.name || "gard_#{gard.id}" %></span>
+                <span class="font-mono text-xs text-gray-500">#<%= gard.id %></span>
+                <span class="font-mono text-xs text-gray-500"><%= gard.status %></span>
                 <%= if gard.template do %>
                   <span class="text-xs text-gray-500">template: <%= gard.template %></span>
                 <% end %>

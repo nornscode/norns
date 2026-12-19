@@ -52,6 +52,7 @@ defmodule NornsWeb do
       import Phoenix.LiveView.Helpers, warn: false
       import NornsWeb.Time
       import NornsWeb.Markdown, only: [markdown: 1]
+      import NornsWeb.UI, only: [crumbs: 1]
       unquote(verified_routes())
     end
   end

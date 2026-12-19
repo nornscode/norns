@@ -84,7 +84,7 @@ defmodule NornsWeb.SubagentGraph do
               node.subagent.id == @focus && "ring-2 ring-blue-400/60"
             ]}>
             <span class="flex items-center gap-1.5 text-sm text-gray-900 dark:text-white">
-              <span class="truncate"><%= node.subagent.name %></span>
+              <span class="font-mono truncate"><%= node.subagent.name %></span>
               <%= if act do %>
                 <span class="ml-auto shrink-0 flex items-center gap-1 text-[11px] font-normal text-gray-600 dark:text-gray-300">
                   <span class={["w-1.5 h-1.5 rounded-full animate-pulse-dot", if(act.running > 0, do: "bg-blue-500", else: "bg-yellow-400")]}></span>

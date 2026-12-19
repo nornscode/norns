@@ -96,7 +96,7 @@ defmodule NornsWeb.CredentialsLive do
       </div>
     <% else %>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">Credentials</h1>
+        <h1 class="page-title">Credentials</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
       <p class="text-xs text-gray-500 mb-1">API keys and sign-ins your tools use.</p>
@@ -110,7 +110,7 @@ defmodule NornsWeb.CredentialsLive do
           <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
               <.logo name={c.oauth_provider || c.name} />
-              <span class="text-sm text-gray-900 dark:text-white font-medium"><%= c.name %></span>
+              <span class="font-mono text-sm text-gray-900 dark:text-white font-medium"><%= c.name %></span>
               <span class="text-xs text-gray-500 border border-gray-300 dark:border-gray-700 rounded px-1.5"><%= kind_label(c) %></span>
               <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">
                 <%= if c.agent_id, do: @agent_names[c.agent_id] || "agent #{c.agent_id}", else: "every agent" %>
@@ -137,7 +137,7 @@ defmodule NornsWeb.CredentialsLive do
         <% end %>
       </div>
 
-      <h2 class="text-sm font-semibold text-gray-900 dark:text-white mb-1">Personal sign-ins</h2>
+      <h2 class="section-title !mb-1">Personal sign-ins</h2>
       <p class="text-xs text-gray-500 mb-1">Each person signs in with their own account.</p>
       <p class="text-xs text-gray-500 mb-3">Agents use only that person's sign-in.</p>
       <details class="mb-3 text-xs text-gray-500">
@@ -197,7 +197,7 @@ defmodule NornsWeb.CredentialsLive do
                       <div :if={g.person_name} class="text-xs font-mono text-gray-500"><%= g.person_id %></div>
                     </td>
                     <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400">
-                      <span class="inline-flex items-center gap-2"><.logo name={g.provider.preset || g.provider.name} class="w-3.5 h-3.5" /><%= if g.identity do %><span class="text-gray-900 dark:text-white"><%= g.identity %></span><% else %><%= g.provider.name %><% end %></span>
+                      <span class="inline-flex items-center gap-2"><.logo name={g.provider.preset || g.provider.name} class="font-mono w-3.5 h-3.5" /><%= if g.identity do %><span class="text-gray-900 dark:text-white"><%= g.identity %></span><% else %><%= g.provider.name %><% end %></span>
                     </td>
                     <td class="py-2 pr-4 text-xs text-gray-600 dark:text-gray-400"><%= g.agent.name %></td>
                     <td class={["py-2 pr-4 text-xs whitespace-nowrap", if(g.status == "active", do: "text-green-600", else: "text-yellow-700 dark:text-yellow-500")]} title={g.status_detail}>
@@ -217,7 +217,7 @@ defmodule NornsWeb.CredentialsLive do
         <% end %>
       <% end %>
 
-      <h2 class="text-sm font-semibold text-gray-900 dark:text-white mb-2">Recent calls</h2>
+      <h2 class="section-title">Recent calls</h2>
       <%= if @uses == [] do %>
         <p class="text-xs text-gray-500 mb-8">No calls yet.</p>
       <% else %>
@@ -248,7 +248,7 @@ defmodule NornsWeb.CredentialsLive do
       <% end %>
 
       <form phx-submit="create" phx-change="kind" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 space-y-3 max-w-2xl">
-        <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Add a credential</h2>
+        <h2 class="section-title !mb-0">Add a credential</h2>
         <div class="flex flex-wrap gap-3">
           <div>
             <label class="text-xs text-gray-500 block mb-1">Name</label>

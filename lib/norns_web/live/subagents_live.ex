@@ -74,7 +74,7 @@ defmodule NornsWeb.SubagentsLive do
       </div>
     <% else %>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">Subagents</h1>
+        <h1 class="page-title">Subagents</h1>
         <div class="flex items-center gap-3">
           <span class="text-xs text-gray-500 dark:text-gray-600"><%= length(@subagents) %> subagents</span>
           <button phx-click="toggle_create"
@@ -175,12 +175,12 @@ defmodule NornsWeb.SubagentsLive do
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                 <span class={["w-2 h-2 rounded-full shrink-0", status_color(state)]}>
                 </span>
-                <.link navigate={"/subagents/#{subagent.id}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 [overflow-wrap:anywhere]">
+                <.link navigate={"/subagents/#{subagent.id}"} class="font-mono text-[13px] font-medium text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 [overflow-wrap:anywhere]">
                   <%= subagent.name %>
                 </.link>
-                <span class="text-xs text-gray-500 dark:text-gray-600"><%= subagent.model %></span>
+                <span class="font-mono text-xs text-gray-500 dark:text-gray-600"><%= subagent.model %></span>
                 <%= if length(@agents) > 1 do %>
-                  <.link navigate={"/agents/#{agent_slug(@agents, subagent.agent_id)}"} class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5 hover:border-purple-400"><%= agent_slug(@agents, subagent.agent_id) %></.link>
+                  <.link navigate={"/agents/#{agent_slug(@agents, subagent.agent_id)}"} class="font-mono text-[11px] text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5 hover:border-purple-400"><%= agent_slug(@agents, subagent.agent_id) %></.link>
                 <% end %>
                 <%= if @roles[subagent.id] == "subagent" do %>
                   <.role_badge role="subagent" />

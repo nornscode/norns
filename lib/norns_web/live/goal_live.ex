@@ -38,12 +38,14 @@ defmodule NornsWeb.GoalLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mb-6 text-xs text-gray-500">
-      <.link navigate={"/agents/#{@agent.slug}"} class="hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= @agent.name %></.link>
-    </div>
+    <.crumbs>
+      <:crumb navigate="/goals">goals</:crumb>
+      <:crumb navigate={"/agents/#{@agent.slug}"}><%= @agent.slug %></:crumb>
+      <:crumb>goal #<%= @goal.id %></:crumb>
+    </.crumbs>
 
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white"><%= @goal.title %></h1>
+      <h1 class="page-title"><%= @goal.title %></h1>
       <NornsWeb.AgentLive.goal_status status={@goal.status} />
       <span class="ml-auto flex gap-2">
         <%= case @goal.status do %>
@@ -59,7 +61,7 @@ defmodule NornsWeb.GoalLive do
       </span>
     </div>
     <p class="text-xs text-gray-500 mb-4">
-      <.link navigate={"/subagents/#{@goal.subagent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= @subagent_name %></.link>
+      <.link navigate={"/subagents/#{@goal.subagent_id}"} class="font-mono hover:text-gray-700 dark:hover:text-gray-400"><%= @subagent_name %></.link>
       · started <.local_time id="goal-started" at={@goal.started_at} format="date" />
       <%= if @goal.deadline do %>· due <.local_time id="goal-deadline" at={@goal.deadline} format="date" /><%= days_left(@goal) %><% end %>
       · <%= @run_count %> <%= if @run_count == 1, do: "run", else: "runs" %>
@@ -85,7 +87,7 @@ defmodule NornsWeb.GoalLive do
     <p class="text-sm text-gray-800 dark:text-gray-200 mb-2 whitespace-pre-wrap"><%= @goal.target %></p>
     <%= if @goal.done_when != [] do %>
       <div class="mb-6">
-        <div class="text-xs text-gray-500 mb-1">Done when</div>
+        <div class="stat-label mb-1">Done when</div>
         <ul class="list-disc pl-5 text-sm text-gray-700 dark:text-gray-300 space-y-0.5">
           <%= for check <- @goal.done_when do %><li><%= check %></li><% end %>
         </ul>
@@ -101,7 +103,7 @@ defmodule NornsWeb.GoalLive do
         <% end %>
       </div>
       <div id="goal-spend" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500 mb-1">Spend</div>
+        <div class="stat-label mb-1">Spend</div>
         <div class="text-2xl font-semibold text-gray-900 dark:text-white">$<%= money(@spend.usd) %></div>
         <%= if @goal.budget_usd do %>
           <div class="text-xs text-gray-500 mb-2">of $<%= money(@goal.budget_usd) %> budget</div>
@@ -118,7 +120,7 @@ defmodule NornsWeb.GoalLive do
     </div>
 
     <div id="goal-note" class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         Status note <%= if @goal.note_version > 0 do %><span class="font-normal text-xs text-gray-500">v<%= @goal.note_version %></span><% end %>
       </h2>
       <%= if @goal.status_note do %>
@@ -130,7 +132,7 @@ defmodule NornsWeb.GoalLive do
 
     <%= if @review do %>
       <div id="goal-review" class="mb-8">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        <h2 class="section-title">
           Latest review <span class="font-normal text-xs text-gray-500"><.local_time id="goal-review-at" at={@review.inserted_at} format="date" /></span>
         </h2>
         <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @review.data["text"] %></div>
@@ -138,7 +140,7 @@ defmodule NornsWeb.GoalLive do
     <% end %>
 
     <div class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+      <h2 class="section-title">
         Milestones
         <span class="font-normal text-xs text-gray-500"><%= Enum.count(@goal.milestones, &(&1.status == "done")) %> of <%= Enum.count(@goal.milestones, &(&1.status != "dropped")) %> done</span>
       </h2>
@@ -146,16 +148,16 @@ defmodule NornsWeb.GoalLive do
     </div>
 
     <div class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Log</h2>
+      <h2 class="section-title">Log</h2>
       <.log entries={@entries} run_link={&"/runs/#{&1}"} />
     </div>
 
     <div id="goal-runs">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Recent runs</h2>
+      <h2 class="section-title">Recent runs</h2>
       <div class="space-y-1">
         <%= for run <- @runs do %>
           <.link navigate={"/runs/#{run.id}"} class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 hover:border-gray-300 dark:hover:border-gray-700">
-            <span class="text-sm text-gray-900 dark:text-white">Run #<%= run.id %></span>
+            <span class="font-mono text-sm text-gray-900 dark:text-white">Run #<%= run.id %></span>
             <span class="text-xs text-gray-500"><%= run.status %> · <%= run.trigger_type %></span>
             <span class="ml-auto text-xs text-gray-500"><.local_time id={"goal-run-#{run.id}-at"} at={run.inserted_at} /></span>
           </.link>

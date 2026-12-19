@@ -96,7 +96,7 @@ defmodule NornsWeb.AgentsLive do
         </form>
       </div>
     <% else %>
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white mb-1">Agents</h1>
+      <h1 class="page-title mb-1">Agents</h1>
       <p class="text-xs text-gray-500 mb-4">
         An agent is one app: its subagents see, launch and inspect only subagents and runs of the same agent.
         Workers and gards serve the whole account.
@@ -125,7 +125,7 @@ defmodule NornsWeb.AgentsLive do
             <tr :for={agent <- @agents} id={"agent-#{agent.id}"} class="border-t border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900/50">
               <td class="px-4 py-2 align-top">
                 <div class="whitespace-nowrap">
-                  <.link navigate={"/agents/#{agent.slug}"} class="text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
+                  <.link navigate={"/agents/#{agent.slug}"} class="font-sans text-sm font-medium text-gray-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400"><%= agent.name %></.link>
                   <code class="ml-2 text-xs text-gray-500"><%= agent.slug %></code>
                   <span :if={Norns.Agents.Control.paused?(agent)} id={"paused-#{agent.id}"} class="ml-2 text-xs bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300 px-1.5 py-0.5 rounded">paused</span>
                 </div>

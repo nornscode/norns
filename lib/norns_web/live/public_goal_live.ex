@@ -52,7 +52,7 @@ defmodule NornsWeb.PublicGoalLive do
     <div class="mb-6 text-xs text-gray-500">
       <.link patch={"/g/#{@token}"} class="hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= @goal.title %></.link>
     </div>
-    <h1 class="text-xl font-bold text-gray-900 dark:text-white mb-1">Run #<%= @run.id %></h1>
+    <h1 class="page-title mb-1">Run #<%= @run.id %></h1>
     <p class="text-xs text-gray-500 mb-6">
       <%= @run.status %> · started <.local_time id="run-at" at={@run.inserted_at} />
     </p>
@@ -73,7 +73,7 @@ defmodule NornsWeb.PublicGoalLive do
   def render(assigns) do
     ~H"""
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
-      <h1 class="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white"><%= @goal.title %></h1>
+      <h1 class="page-title sm:text-2xl"><%= @goal.title %></h1>
       <NornsWeb.AgentLive.goal_status status={@goal.status} />
       <span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse-dot" :if={@goal.status == "active"} title="live"></span>
     </div>
@@ -97,7 +97,7 @@ defmodule NornsWeb.PublicGoalLive do
         <% end %>
       </div>
       <div id="goal-spend" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500 mb-1">Model spend</div>
+        <div class="stat-label mb-1">Model spend</div>
         <div class="text-2xl font-semibold text-gray-900 dark:text-white">$<%= money(@spend) %></div>
         <%= if @goal.budget_usd do %>
           <div class="text-xs text-gray-500">of a $<%= money(@goal.budget_usd) %> budget</div>
@@ -106,13 +106,13 @@ defmodule NornsWeb.PublicGoalLive do
     </div>
 
     <div id="goal-note" class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Where it stands</h2>
+      <h2 class="section-title">Where it stands</h2>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @goal.status_note || "No note yet." %></div>
     </div>
 
     <%= if @review do %>
       <div id="goal-review" class="mb-8">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">
+        <h2 class="section-title">
           Latest review <span class="font-normal text-xs text-gray-500"><.local_time id="goal-review-at" at={@review.inserted_at} format="date" /></span>
         </h2>
         <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @review.data["text"] %></div>
@@ -120,12 +120,12 @@ defmodule NornsWeb.PublicGoalLive do
     <% end %>
 
     <div class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Milestones</h2>
+      <h2 class="section-title">Milestones</h2>
       <.milestones milestones={@goal.milestones} run_link={&"/g/#{@token}/runs/#{&1}"} />
     </div>
 
     <div class="mb-8">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Log</h2>
+      <h2 class="section-title">Log</h2>
       <.log entries={@entries} run_link={&"/g/#{@token}/runs/#{&1}"} />
     </div>
     """

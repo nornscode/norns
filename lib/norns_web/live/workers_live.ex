@@ -87,7 +87,7 @@ defmodule NornsWeb.WorkersLive do
       </div>
     <% else %>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">Workers</h1>
+        <h1 class="page-title">Workers</h1>
         <button phx-click="refresh" class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">refresh</button>
       </div>
 
@@ -102,10 +102,10 @@ defmodule NornsWeb.WorkersLive do
             <div id={"worker-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class={if worker.draining, do: "text-yellow-600", else: "text-green-600"}>●</span>
-                <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
+                <span class="font-mono text-[13px] font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
                 <span class="text-xs text-gray-500"><%= if worker.draining, do: "draining", else: "ready" %></span>
                 <%= for cap <- worker.capabilities do %>
-                  <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
+                  <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
                 <% end %>
                 <%= if worker.serverless do %>
                   <span class="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400">serverless</span>
@@ -129,7 +129,7 @@ defmodule NornsWeb.WorkersLive do
       <% end %>
 
       <%= if @asleep != [] do %>
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mt-8 mb-2">Asleep</h2>
+        <h2 class="section-title mt-8">Asleep</h2>
         <p class="text-xs text-gray-500 dark:text-gray-600 mb-3">
           Declared serverless workers with no connection right now. Their tools are still offered to agents;
           a call to one sends a wake.
@@ -139,10 +139,10 @@ defmodule NornsWeb.WorkersLive do
             <div id={"asleep-#{worker.worker_id}"} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-3">
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span class="text-gray-400 dark:text-gray-600">●</span>
-                <span class="text-sm text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
+                <span class="font-mono text-[13px] font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= worker.worker_id %></span>
                 <span class="text-xs text-gray-500">asleep</span>
                 <%= for cap <- worker.capabilities do %>
-                  <span class="text-xs px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
+                  <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400"><%= cap %></span>
                 <% end %>
                 <span class="text-xs px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400">serverless</span>
                 <NornsWeb.AgentBadges.agent_badges agents={worker.agents} names={@agent_names} />
@@ -189,7 +189,7 @@ defmodule NornsWeb.WorkersLive do
             phx-value-pack={pack_key(p.pack)}
             aria-expanded={to_string(open?(@open, @worker, p))}
             class={[
-              "px-1.5 py-0.5 rounded border no-underline",
+              "font-mono px-1.5 py-0.5 rounded border no-underline",
               if(open?(@open, @worker, p),
                 do: "border-gray-400 dark:border-gray-500 bg-gray-200 dark:bg-gray-800 text-gray-900 dark:text-white",
                 else: "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 hover:border-gray-400 dark:hover:border-gray-600"
@@ -200,7 +200,7 @@ defmodule NornsWeb.WorkersLive do
             <span class="text-gray-500 ml-0.5"><%= length(p.tools) %></span>
           </button>
         </div>
-        <div :for={p <- @worker.packs} :if={open?(@open, @worker, p)} class="mt-2 [overflow-wrap:anywhere]">
+        <div :for={p <- @worker.packs} :if={open?(@open, @worker, p)} class="mt-2 font-mono [overflow-wrap:anywhere]">
           <.link navigate={pack_path(p.pack)} class="text-gray-900 dark:text-white hover:underline"><%= p.pack || "no pack" %></.link>:
           <%= for {tool, i} <- Enum.with_index(p.tools) do %><span :if={i > 0}>, </span><.link navigate={tool_path(tool)} class="hover:underline"><%= tool %></.link><% end %>
         </div>

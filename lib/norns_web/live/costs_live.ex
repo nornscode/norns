@@ -75,14 +75,13 @@ defmodule NornsWeb.CostsLive do
         <p>Not authenticated. Sign in to view costs.</p>
       </div>
     <% else %>
+      <.crumbs :if={@subagent_id}>
+        <:crumb patch={costs_path(nil, filters(@days, @agent_id))}>costs</:crumb>
+        <:crumb><%= @report.name || "subagent #{@subagent_id}" %></:crumb>
+      </.crumbs>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class="text-xl font-bold text-gray-900 dark:text-white">
-          <%= if @subagent_id do %>
-            <.link patch={costs_path(nil, filters(@days, @agent_id))} class="text-gray-500 hover:text-gray-900 dark:hover:text-white">Costs</.link>
-            <span class="text-gray-400">/</span> <%= @report.name || "subagent #{@subagent_id}" %>
-          <% else %>
-            Costs
-          <% end %>
+        <h1 class={["page-title", @subagent_id && "font-mono"]}>
+          <%= if @subagent_id, do: @report.name || "subagent #{@subagent_id}", else: "Costs" %>
         </h1>
         <form id="costs-filter" phx-change="filter" class="flex items-center gap-2 text-sm">
           <select name="days" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
@@ -117,10 +116,10 @@ defmodule NornsWeb.CostsLive do
       <.tile label="Cache hit rate" value={pct(@report.tokens.cache_read, @report.tokens.input)} />
     </div>
 
-    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Daily spend</h2>
+    <h2 class="section-title">Daily spend</h2>
     <.bars id="costs-trend" days={Enum.map(@report.days, fn {d, c} -> {d, [{c, "spend"}]} end)} />
 
-    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mt-8 mb-2">By subagent</h2>
+    <h2 class="section-title mt-8">By subagent</h2>
     <%= if @report.subagents == [] do %>
       <p class="text-xs text-gray-500">No LLM calls in this window.</p>
     <% else %>
@@ -164,7 +163,7 @@ defmodule NornsWeb.CostsLive do
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-2">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Daily spend</h2>
+      <h2 class="section-title !mb-0">Daily spend</h2>
       <div class="flex gap-4 text-xs text-gray-500">
         <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-blue-600"></span>own</span>
         <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500"></span>sub-agents</span>
@@ -172,7 +171,7 @@ defmodule NornsWeb.CostsLive do
     </div>
     <.bars id="agent-trend" days={Enum.map(@report.days, fn {d, own, sub} -> {d, [{own, "own"}, {sub, "sub-agents"}]} end)} />
 
-    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mt-8 mb-2">By model (own calls)</h2>
+    <h2 class="section-title mt-8">By model (own calls)</h2>
     <%= if @report.models == [] do %>
       <p class="text-xs text-gray-500">No LLM calls of its own in this window.</p>
     <% else %>
@@ -210,7 +209,7 @@ defmodule NornsWeb.CostsLive do
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mt-8">
       <div>
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Sub-agents it launched</h2>
+        <h2 class="section-title">Sub-agents it launched</h2>
         <%= if @report.subagents == [] do %>
           <p class="text-xs text-gray-500">None in this window.</p>
         <% else %>
@@ -224,7 +223,7 @@ defmodule NornsWeb.CostsLive do
         <% end %>
       </div>
       <div>
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Most expensive runs (with sub-agents)</h2>
+        <h2 class="section-title">Most expensive runs (with sub-agents)</h2>
         <%= if @report.top_runs == [] do %>
           <p class="text-xs text-gray-500">None in this window.</p>
         <% else %>
@@ -247,8 +246,8 @@ defmodule NornsWeb.CostsLive do
   defp tile(assigns) do
     ~H"""
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-      <div class="text-xs text-gray-500"><%= @label %></div>
-      <div class="text-lg font-bold tabular-nums"><%= @value %></div>
+      <div class="stat-label"><%= @label %></div>
+      <div class="stat-value !text-lg font-semibold"><%= @value %></div>
     </div>
     """
   end

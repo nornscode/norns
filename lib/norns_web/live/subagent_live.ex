@@ -52,14 +52,16 @@ defmodule NornsWeb.SubagentLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="mb-6">
-      <.link navigate={"/agents/#{@agent_slug}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">&larr; <%= @agent_slug %></.link>
-    </div>
+    <.crumbs>
+      <:crumb navigate="/">agents</:crumb>
+      <:crumb navigate={"/agents/#{@agent_slug}"}><%= @agent_slug %></:crumb>
+      <:crumb><%= @subagent.name %></:crumb>
+    </.crumbs>
 
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", status_color(@state)]}></span>
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white [overflow-wrap:anywhere]"><%= @subagent.name %></h1>
-      <span class="text-xs text-gray-500"><%= @subagent.model %></span>
+      <h1 class="page-title font-mono [overflow-wrap:anywhere]"><%= @subagent.name %></h1>
+      <span class="font-mono text-xs text-gray-500"><%= @subagent.model %></span>
       <.role_badge role={@role} />
       <%= if @subagent.role do %>
         <span class="text-xs text-gray-400" title="set on the subagent, not worked out from the graph">pinned</span>
@@ -108,7 +110,7 @@ defmodule NornsWeb.SubagentLive do
       <% long_prompt = long_prompt?(@subagent.system_prompt) %>
       <% clamped = long_prompt and not @prompt_expanded %>
       <div class="flex items-center justify-between mb-1">
-        <span class="text-xs text-gray-500">System Prompt</span>
+        <span class="stat-label">System prompt</span>
         <button :if={long_prompt} phx-click="toggle_prompt" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
           <%= if @prompt_expanded, do: "collapse", else: "show all" %>
         </button>
@@ -119,17 +121,17 @@ defmodule NornsWeb.SubagentLive do
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm mb-6 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-1 font-mono text-[13px] mb-6 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-4 py-2">
       <div>
-        <span class="text-xs text-gray-500">Status:</span>
+        <span class="text-gray-500">status</span>
         <span class="ml-1"><%= if @state, do: @state.status, else: "stopped" %></span>
       </div>
       <div>
-        <span class="text-xs text-gray-500">Step:</span>
+        <span class="text-gray-500">step</span>
         <span class="ml-1"><%= if @state, do: @state.step, else: "-" %></span>
       </div>
       <div>
-        <span class="text-xs text-gray-500">Max Steps:</span>
+        <span class="text-gray-500">max_steps</span>
         <span class="ml-1"><%= @subagent.max_steps %></span>
       </div>
     </div>
@@ -137,7 +139,7 @@ defmodule NornsWeb.SubagentLive do
     <%!-- Config --%>
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-6">
       <div class="flex items-center justify-between mb-3">
-        <span class="text-xs text-gray-500 font-medium">Configuration</span>
+        <span class="stat-label">Configuration</span>
         <button phx-click="toggle_config_edit" class="text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">
           <%= if @editing_config, do: "cancel", else: "edit" %>
         </button>
@@ -193,25 +195,25 @@ defmodule NornsWeb.SubagentLive do
           </button>
         </form>
       <% else %>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1 text-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1 font-mono text-[13px]">
           <div>
-            <span class="text-gray-500">Model:</span>
+            <span class="text-gray-500">model</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @subagent.model %></span>
           </div>
           <div>
-            <span class="text-gray-500">On Failure:</span>
+            <span class="text-gray-500">on_failure</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @config["on_failure"] || "stop" %></span>
           </div>
           <div>
-            <span class="text-gray-500">Checkpoint:</span>
+            <span class="text-gray-500">checkpoint</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @config["checkpoint_policy"] || "on_tool_call" %></span>
           </div>
           <div>
-            <span class="text-gray-500">Context Window:</span>
+            <span class="text-gray-500">context_window</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @config["context_window"] || 20 %></span>
           </div>
           <div>
-            <span class="text-gray-500">Max Steps:</span>
+            <span class="text-gray-500">max_steps</span>
             <span class="text-gray-700 dark:text-gray-300 ml-1"><%= @subagent.max_steps %></span>
           </div>
         </div>
@@ -232,7 +234,7 @@ defmodule NornsWeb.SubagentLive do
     <%!-- Live events --%>
     <%= if @events != [] do %>
       <div class="mb-6">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Live Events</h2>
+        <h2 class="section-title">Live Events</h2>
         <div class="space-y-1 max-h-60 overflow-y-auto">
           <%= for event <- Enum.reverse(@events) do %>
             <div class="text-xs text-gray-600 dark:text-gray-400 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-1.5">
@@ -247,12 +249,12 @@ defmodule NornsWeb.SubagentLive do
     <%!-- Schedules: triggers people set up, and follow-ups the subagent set itself --%>
     <%= if @schedules != [] do %>
       <div id="schedules" class="mb-6">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Schedules</h2>
+        <h2 class="section-title">Schedules</h2>
         <div class="space-y-1">
           <%= for {t, next} <- @schedules do %>
             <div id={"schedule-#{t.id}"} class={["text-sm bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2", !t.enabled && "opacity-60"]}>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span class="font-medium text-gray-800 dark:text-gray-200 [overflow-wrap:anywhere]"><%= t.name %></span>
+                <span class="font-mono font-medium text-gray-800 dark:text-gray-200 [overflow-wrap:anywhere]"><%= t.name %></span>
                 <%= if t.self_scheduled do %>
                   <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">set by agent</span>
                 <% else %>
@@ -294,7 +296,7 @@ defmodule NornsWeb.SubagentLive do
 
     <%!-- Runs --%>
     <div class="flex items-center justify-between mb-2">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Runs</h2>
+      <h2 class="section-title !mb-0">Runs</h2>
       <.link navigate={"/runs?subagent_id=#{@subagent.id}"} class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-400">filter in runs &rarr;</.link>
     </div>
     <%= if @runs == [] do %>
@@ -308,12 +310,12 @@ defmodule NornsWeb.SubagentLive do
           <div class="space-y-1">
             <%= for run <- runs do %>
               <.link navigate={"/subagents/#{run.subagent_id}/runs/#{run.id}"} class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 hover:border-gray-300 dark:hover:border-gray-700">
-                <div class="flex items-center gap-3 min-w-0">
+                <div class="flex items-center gap-3 min-w-0 font-mono">
                   <span class={["w-1.5 h-1.5 rounded-full shrink-0", run_status_color(run.status)]}></span>
-                  <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0">Run #<%= run.id %></span>
-                  <span class="text-xs text-gray-500 dark:text-gray-600 shrink-0"><%= run.status %></span>
+                  <span class="text-xs text-gray-600 dark:text-gray-400 shrink-0 w-12">#<%= run.id %></span>
+                  <span class="text-xs text-gray-500 dark:text-gray-600 shrink-0 w-20"><%= run.status %></span>
                   <%= if preview = run_input_preview(run) do %>
-                    <span class="text-xs text-gray-500 truncate"><%= preview %></span>
+                    <span class="font-sans text-[13px] text-gray-500 truncate"><%= preview %></span>
                   <% end %>
                 </div>
                 <.local_time id={"run-#{run.id}-at"} at={run.inserted_at} class="text-xs text-gray-500 dark:text-gray-600 shrink-0 pl-[18px] sm:pl-0 sm:ml-3" />

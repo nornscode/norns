@@ -60,26 +60,18 @@ defmodule NornsWeb.RunLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <nav id="run-breadcrumbs" class="mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
-      <%= if @from_subagent? do %>
-        <.link navigate="/" class="hover:text-gray-700 dark:hover:text-gray-400">agents</.link>
-        <span class="text-gray-400 dark:text-gray-700">/</span>
-        <.link id="run-back" navigate={"/subagents/#{@run.subagent_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= subagent_label(@subagent) %></.link>
-      <% else %>
-        <.link id="run-back" navigate={@runs_path} class="hover:text-gray-700 dark:hover:text-gray-400">runs</.link>
-      <% end %>
-      <%= if @run.parent_run_id do %>
-        <span class="text-gray-400 dark:text-gray-700">/</span>
-        <.link navigate={"/runs/#{@run.parent_run_id}"} class="hover:text-gray-700 dark:hover:text-gray-400"><%= if (@run.origin || %{})["kind"] == "ask", do: "asked by", else: "launched by" %> run #<%= @run.parent_run_id %></.link>
-      <% end %>
-      <span class="text-gray-400 dark:text-gray-700">/</span>
-      <span class="text-gray-700 dark:text-gray-300">Run #<%= @run.id %></span>
-    </nav>
+    <.crumbs id="run-breadcrumbs">
+      <:crumb :if={@from_subagent?} navigate="/">agents</:crumb>
+      <:crumb :if={@from_subagent?} id="run-back" navigate={"/subagents/#{@run.subagent_id}"}><%= subagent_label(@subagent) %></:crumb>
+      <:crumb :if={!@from_subagent?} id="run-back" navigate={@runs_path}>runs</:crumb>
+      <:crumb :if={@run.parent_run_id} navigate={"/runs/#{@run.parent_run_id}"}><%= if (@run.origin || %{})["kind"] == "ask", do: "asked by", else: "launched by" %> #<%= @run.parent_run_id %></:crumb>
+      <:crumb>#<%= @run.id %></:crumb>
+    </.crumbs>
 
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 mb-6">
       <span class={["w-2.5 h-2.5 rounded-full", run_status_color(@run.status)]}></span>
-      <h1 class="text-xl font-bold text-gray-900 dark:text-white">Run #<%= @run.id %></h1>
-      <span class="text-xs text-gray-500"><%= @run.status %></span>
+      <h1 class="page-title">Run <span class="font-mono">#<%= @run.id %></span></h1>
+      <span class="font-mono text-xs text-gray-500"><%= @run.status %></span>
       <%= if @run.superseded_by_run_id do %>
         <.link id="run-superseded-by" navigate={run_path(@socket, %{@run | id: @run.superseded_by_run_id})} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">by run #<%= @run.superseded_by_run_id %></.link>
       <% end %>
@@ -87,7 +79,7 @@ defmodule NornsWeb.RunLive do
         <.link id="run-supersedes" navigate={run_path(@socket, %{@run | id: supersedes})} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">took over from run #<%= supersedes %></.link>
       <% end %>
       <%= unless @from_subagent? do %>
-        <.link id="run-subagent" navigate={"/subagents/#{@run.subagent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">subagent <%= subagent_label(@subagent) %></.link>
+        <.link id="run-subagent" navigate={"/subagents/#{@run.subagent_id}"} class="text-xs text-blue-600 dark:text-blue-400 hover:underline">subagent <span class="font-mono"><%= subagent_label(@subagent) %></span></.link>
       <% end %>
       <%= if @run.status in ["running", "waiting", "pending"] do %>
         <button phx-click="cancel" class="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 border border-red-300 dark:border-red-900 px-2 py-1 rounded">
@@ -99,7 +91,7 @@ defmodule NornsWeb.RunLive do
     <%!-- Input message --%>
     <%= if @run.input["user_message"] do %>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 mb-6">
-        <div class="text-xs text-gray-500 mb-1">Input</div>
+        <div class="stat-label mb-1">Input</div>
         <div class="text-sm text-gray-700 dark:text-gray-300"><%= @run.input["user_message"] %></div>
       </div>
     <% end %>
@@ -107,7 +99,7 @@ defmodule NornsWeb.RunLive do
     <%!-- Run info --%>
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 mb-6 [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
       <div id="run-caller" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Acting for</div>
+        <div class="stat-label">Acting for</div>
         <% principal = Caller.principal(@run.caller) %>
         <%= if principal == %{} do %>
           <div class="text-sm text-gray-500">not recorded</div>
@@ -126,29 +118,29 @@ defmodule NornsWeb.RunLive do
         </div>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Started</div>
-        <div class="text-sm"><.local_time id="run-started-at" at={@run.inserted_at} /></div>
+        <div class="stat-label">Started</div>
+        <div class="stat-value"><.local_time id="run-started-at" at={@run.inserted_at} /></div>
       </div>
       <div id="run-model" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500"><%= if length(@models) > 1, do: "Models", else: "Model" %></div>
+        <div class="stat-label"><%= if length(@models) > 1, do: "Models", else: "Model" %></div>
         <%= if @models == [] do %>
           <div class="text-sm text-gray-500">none yet</div>
         <% else %>
-          <div :for={model <- @models} class="text-sm"><%= model %></div>
+          <div :for={model <- @models} class="stat-value"><%= model %></div>
         <% end %>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Events</div>
-        <div class="text-sm"><%= length(@events) %></div>
+        <div class="stat-label">Events</div>
+        <div class="stat-value"><%= length(@events) %></div>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Tokens</div>
-        <div class="text-sm"><%= format_count(@run.input_tokens) %> in</div>
+        <div class="stat-label">Tokens</div>
+        <div class="stat-value"><%= format_count(@run.input_tokens) %> in</div>
         <div class="text-xs text-gray-500"><%= format_count(@run.output_tokens) %> out</div>
       </div>
       <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3">
-        <div class="text-xs text-gray-500">Cost</div>
-        <div class="text-sm"><%= format_cost(event_cost(@events)) %></div>
+        <div class="stat-label">Cost</div>
+        <div class="stat-value"><%= format_cost(event_cost(@events)) %></div>
         <%= if Enum.any?(@events, &(&1.event_type == "subagent_launched")) do %>
           <div class="text-xs text-gray-500"><%= format_cost(@total_cost) %> with sub-agents</div>
         <% end %>
@@ -159,7 +151,7 @@ defmodule NornsWeb.RunLive do
     <%= if length(@story.entries) > 1 do %>
       <div id="run-story" class="mb-6">
         <div class="flex items-baseline gap-2 mb-2">
-          <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400">Request</h2>
+          <h2 class="section-title !mb-0">Request</h2>
           <span class="text-xs text-gray-500">
             <%= length(@story.entries) %> runs across <%= @story.entries |> Enum.map(& &1.run.subagent_id) |> Enum.uniq() |> length() %> subagents<%= if @story.truncated?, do: " (first #{length(@story.entries)} shown)" %>
           </span>
@@ -181,8 +173,8 @@ defmodule NornsWeb.RunLive do
                   r.id != @run.id && "bg-gray-50 dark:bg-gray-900 border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700"
                 ]}>
                 <%= if entry.depth > 0 do %><span class="text-gray-400 dark:text-gray-600 text-xs">&#8627;</span><% end %>
-                <span class="text-sm text-gray-900 dark:text-white shrink-0"><%= subagent_label(r.subagent) %></span>
-                <span class="text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
+                <span class="font-mono text-[13px] text-gray-900 dark:text-white shrink-0"><%= subagent_label(r.subagent) %></span>
+                <span class="font-mono text-xs text-gray-500 shrink-0">#<%= r.id %> · <%= r.status %></span>
                 <span class="text-xs text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900 rounded px-1.5 shrink-0"><%= origin_label(r) %></span>
                 <span class="hidden sm:block text-xs text-gray-500 truncate"><%= input_preview(r) %></span>
                 <span class="w-full sm:w-auto sm:ml-auto text-xs text-gray-400 dark:text-gray-600 shrink-0"><.local_time id={"story-#{r.id}-at"} at={r.inserted_at} /></span>
@@ -196,14 +188,14 @@ defmodule NornsWeb.RunLive do
     <%!-- Output --%>
     <%= if @run.output do %>
       <div class="mb-6">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Output</h2>
+        <h2 class="section-title">Output</h2>
         <.markdown text={@run.output} class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 text-sm text-gray-700 dark:text-gray-300" />
       </div>
     <% end %>
 
     <%!-- How it turned out, recorded after the fact --%>
     <div id="run-outcomes" class="mb-6">
-      <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Outcome</h2>
+      <h2 class="section-title">Outcome</h2>
       <%= if @outcomes != [] do %>
         <div class="space-y-1 mb-2">
           <div :for={event <- Enum.reverse(@outcomes)} id={"outcome-#{event.sequence}"}
@@ -236,16 +228,16 @@ defmodule NornsWeb.RunLive do
     <%= if @run.status == "failed" do %>
       <% inspector = Runs.failure_inspector(@run) %>
       <div class="mb-6">
-        <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Failure Inspector</h2>
+        <h2 class="section-title">Failure Inspector</h2>
         <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 text-sm text-gray-700 dark:text-gray-300 space-y-2">
-          <div>Error class: <span class="text-gray-900 dark:text-white"><%= inspector["error_class"] || "unknown" %></span></div>
-          <div>Error code: <span class="text-gray-900 dark:text-white"><%= inspector["error_code"] || "unknown" %></span></div>
-          <div>Retry decision: <span class="text-gray-900 dark:text-white"><%= inspector["retry_decision"] || "unknown" %></span></div>
+          <div>Error class: <span class="font-mono text-gray-900 dark:text-white"><%= inspector["error_class"] || "unknown" %></span></div>
+          <div>Error code: <span class="font-mono text-gray-900 dark:text-white"><%= inspector["error_code"] || "unknown" %></span></div>
+          <div>Retry decision: <span class="font-mono text-gray-900 dark:text-white"><%= inspector["retry_decision"] || "unknown" %></span></div>
           <%= if checkpoint = inspector["last_checkpoint"] do %>
-            <div>Last checkpoint: <span class="text-gray-900 dark:text-white">#<%= checkpoint["sequence"] %> <%= checkpoint["event_type"] %></span></div>
+            <div>Last checkpoint: <span class="font-mono text-gray-900 dark:text-white">#<%= checkpoint["sequence"] %> <%= checkpoint["event_type"] %></span></div>
           <% end %>
           <%= if event = inspector["last_event"] do %>
-            <div>Last event: <span class="text-gray-900 dark:text-white">#<%= event["sequence"] %> <%= event["event_type"] %></span></div>
+            <div>Last event: <span class="font-mono text-gray-900 dark:text-white">#<%= event["sequence"] %> <%= event["event_type"] %></span></div>
           <% end %>
           <%= if @run.input["user_message"] do %>
             <div class="pt-2">
@@ -259,12 +251,12 @@ defmodule NornsWeb.RunLive do
     <% end %>
 
     <%!-- Event timeline --%>
-    <h2 class="text-sm font-bold text-gray-600 dark:text-gray-400 mb-2">Event Log</h2>
+    <h2 class="section-title">Event Log</h2>
     <div class="space-y-1">
       <%= for event <- Enum.reverse(@events) do %>
         <div id={"event-#{event.sequence}"} class={["bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 sm:px-4 py-2 [overflow-wrap:anywhere] scroll-mt-4 target:ring-2 target:ring-red-400 dark:target:ring-red-600", inner_call?(event) && "ml-6 sm:ml-10 border-l-2 border-l-yellow-400 dark:border-l-yellow-600"]}>
           <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div class="flex items-baseline gap-x-3 min-w-0">
+            <div class="flex items-baseline gap-x-3 min-w-0 font-mono">
               <span class="text-xs text-gray-500 dark:text-gray-600 w-6 text-right shrink-0"><%= event.sequence %></span>
               <span class={["text-xs font-medium shrink-0", event_type_color(event.event_type)]}><%= event.event_type %></span>
               <span class="text-xs text-gray-500 min-w-0"><%= event_summary(event) %></span>
@@ -288,14 +280,14 @@ defmodule NornsWeb.RunLive do
                 <%= if prose_event?(event.event_type) do %>
                   <.markdown text={body} class="text-xs text-gray-500 dark:text-gray-600 mt-1" />
                 <% else %>
-                  <div class="text-xs text-gray-500 dark:text-gray-600 whitespace-pre-wrap mt-1"><%= body %></div>
+                  <div class="font-mono text-xs text-gray-500 dark:text-gray-600 whitespace-pre-wrap mt-1"><%= body %></div>
                 <% end %>
               </details>
             <% else %>
               <%= if prose_event?(event.event_type) do %>
                 <.markdown text={detail} class="mt-1 ml-9 text-xs text-gray-500 dark:text-gray-600" />
               <% else %>
-                <div class="mt-1 ml-9 text-xs text-gray-500 dark:text-gray-600 whitespace-pre-wrap"><%= detail %></div>
+                <div class="mt-1 ml-9 font-mono text-xs text-gray-500 dark:text-gray-600 whitespace-pre-wrap"><%= detail %></div>
               <% end %>
             <% end %>
           <% end %>
