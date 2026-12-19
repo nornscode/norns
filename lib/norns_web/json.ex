@@ -234,11 +234,17 @@ defmodule NornsWeb.JSON do
       last_fired_at: trigger.last_fired_at,
       fire_at: trigger.fire_at,
       self_scheduled: trigger.self_scheduled,
+      post_to: post_to(trigger.reply_to),
       created_by_run_id: trigger.created_by_run_id,
       inserted_at: trigger.inserted_at,
       updated_at: trigger.updated_at
     }
   end
+
+  defp post_to(%{"connection" => connection, "address" => %{"chat" => chat}}),
+    do: %{connection: connection, chat: chat}
+
+  defp post_to(_), do: nil
 
   def tool(tool) do
     %{

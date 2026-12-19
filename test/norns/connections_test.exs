@@ -393,6 +393,82 @@ defmodule Norns.ConnectionsTest do
     end
   end
 
+
+  describe "triggers that post to a chat" do
+    test "a scheduled run posts its answer to the trigger's chat", %{account: account, slack: slack} do
+      agent = agent(account, "brief")
+      push!(account, agent, [])
+      [sub] = Norns.Subagents.list_subagents(account.id, [agent.id])
+      hold(slack)
+
+      LLM.set_responses([
+        %{content: [%{"type" => "text", "text" => "Five bullets."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, trigger} =
+        Norns.Triggers.create_trigger(%{
+          "account_id" => account.id,
+          "subagent_id" => sub.id,
+          "name" => "morning",
+          "cron" => "0 8 * * 1-5",
+          "message" => "Write the brief.",
+          "post_to" => %{"connection" => "deeptree-slack", "chat" => "C9"}
+        })
+
+      assert NornsWeb.JSON.trigger(trigger).post_to == %{connection: "deeptree-slack", chat: "C9"}
+      assert {:ok, run_id} = Norns.Triggers.fire(trigger)
+
+      assert_receive {:connection_deliver,
+                      %{kind: "reply", text: "Five bullets.", address: %{"chat" => "C9"} = address, run_id: ^run_id}},
+                     5000
+
+      refute Map.has_key?(address, "thread")
+      assert %{"kind" => "schedule", "connection_id" => id} = Runs.get_run!(run_id).origin
+      assert id == slack.id
+
+      {:ok, _} =
+        Connections.record_message(%{
+          account_id: account.id,
+          connection_id: slack.id,
+          direction: "in",
+          status: "started",
+          address: %{"chat" => "C42", "chat_name" => "#stats"}
+        })
+
+      {:ok, trigger} =
+        Norns.Triggers.update_trigger(trigger, %{"post_to" => %{"connection" => slack.id, "chat" => "#stats"}})
+
+      assert trigger.reply_to["address"] == %{"chat" => "C42"}
+
+      {:ok, trigger} = Norns.Triggers.update_trigger(trigger, %{"post_to" => nil})
+      assert trigger.reply_to == nil
+    end
+
+    test "only on a connection the subagent's Agent may use", %{account: account, slack: slack} do
+      mine = agent(account, "mine")
+      other = agent(account, "other")
+      push!(account, mine, [])
+      [sub] = Norns.Subagents.list_subagents(account.id, [mine.id])
+
+      {:ok, kept} =
+        Connections.create_connection(
+          %{"account_id" => account.id, "name" => "others-slack", "connector" => "slack", "agent_id" => other.id},
+          %{"bot_token" => "xoxb-2"}
+        )
+
+      attrs = fn post_to ->
+        %{"account_id" => account.id, "subagent_id" => sub.id, "name" => "t#{System.unique_integer([:positive])}",
+          "cron" => "* * * * *", "message" => "hi", "post_to" => post_to}
+      end
+
+      assert {:error, cs} = Norns.Triggers.create_trigger(attrs.(%{"connection" => kept.id, "chat" => "C1"}))
+      assert Keyword.has_key?(cs.errors, :post_to)
+      assert {:error, _} = Norns.Triggers.create_trigger(attrs.(%{"connection" => "nope", "chat" => "C1"}))
+      assert {:error, _} = Norns.Triggers.create_trigger(attrs.(%{"connection" => slack.id}))
+      assert {:ok, _} = Norns.Triggers.create_trigger(attrs.(%{"connection" => slack.id, "chat" => "C1"}))
+    end
+  end
+
   defp wait_for(fun, tries \\ 100) do
     cond do
       fun.() -> :ok

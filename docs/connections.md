@@ -112,6 +112,12 @@ answers `connection_sent` with `{"connection_id", "message_id", "ok",
 "detail"}`. A message made while no gateway holds the connection stays
 `pending` and is pushed when one claims it (up to a day later).
 
+A trigger can post too. Create or update it with `"post_to": {"connection":
+"team-slack", "chat": "C0123"}` and each run it starts answers in that chat
+(top level, no thread), the way a channel run does. The connection must be
+kept to the trigger's Agent or open to every Agent; `"post_to": null` stops
+it.
+
 ## Feedback
 
 The gateway reports the service's id for each message it posted, as

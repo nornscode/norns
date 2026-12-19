@@ -38,6 +38,10 @@ defmodule Norns.Triggers.Trigger do
   `reply_to` the connection address that run answered, so the follow-up
   answers there too. Such names need not be unique.
 
+  A trigger made through the API sets `reply_to` with `post_to` (a
+  connection and a chat, `Norns.Triggers.post_to/3`), so a scheduled
+  report lands in a Slack channel or a Telegram chat.
+
   `conversation_key` is optional: unset, every firing starts a fresh
   conversation (task mode); set, firings share persistent history under that
   key. `last_fired_at` is the schedule's dedupe claim — a schedule fires at
