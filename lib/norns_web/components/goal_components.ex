@@ -15,10 +15,12 @@ defmodule NornsWeb.GoalComponents do
   attr :started_at, :any, default: nil
   attr :deadline, :any, default: nil
   attr :id, :string, default: "goal-metric"
+  attr :target_days, :list, default: [], doc: "`Norns.Goals.target_days/1`: days that ended at the target, shaded green"
 
   # A line of the metric's readings over the goal's time span, with the target
-  # as a dashed line. Time runs from the goal's start to its deadline (or the
-  # last reading), so the gap to the right is the time left.
+  # as a dashed line and each day that ended at the target shaded green. Time
+  # runs from the goal's start to its deadline (or the last reading), so the
+  # gap to the right is the time left.
   def metric_chart(assigns) do
     assigns = assign(assigns, chart: chart(assigns), current: assigns.series |> List.last() |> then(&(&1 && &1.value)))
 
@@ -28,12 +30,18 @@ defmodule NornsWeb.GoalComponents do
         <span class="text-xs text-gray-500"><%= @metric["name"] %><%= if @metric["unit"], do: " (#{@metric["unit"]})" %></span>
         <span class="text-2xl font-semibold text-gray-900 dark:text-white"><%= AgentLive.fmt_value(@current) %></span>
         <%= if @metric["target"] do %>
-          <span class="text-xs text-gray-500">target <%= AgentLive.fmt_value(@metric["target"]) %><%= if @metric["direction"] == "down", do: " or lower", else: " or higher" %></span>
+          <span class="text-xs text-gray-500">target <%= target_text(@metric) %></span>
+        <% end %>
+        <%= if @target_days != [] do %>
+          <span id={"#{@id}-days"} class="text-xs text-green-600 dark:text-green-400"><%= length(@target_days) %> <%= if length(@target_days) == 1, do: "day", else: "days" %> at target</span>
         <% end %>
         <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
       </div>
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
+          <%= for {x, w} <- @chart.bands do %>
+            <rect x={x} y="15" width={w} height="125" class="fill-green-500" fill-opacity="0.18" data-role="target-day" />
+          <% end %>
           <line x1="40" y1="140" x2="595" y2="140" class="stroke-gray-300 dark:stroke-gray-700" stroke-width="1" />
           <text x="36" y={@chart.y_top + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.max) %></text>
           <text x="36" y="144" text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.min) %></text>
@@ -75,9 +83,17 @@ defmodule NornsWeb.GoalComponents do
 
     dots = Enum.map(series, &{Float.round(x.(&1.at) / 1, 1), Float.round(y.(&1.value) / 1, 1)})
 
+    bands =
+      for %{from: day_from, to: day_to} <- assigns.target_days,
+          x1 = x.(day_from),
+          x2 = x.(day_to),
+          x2 > x1,
+          do: {Float.round(x1 / 1, 1), Float.round(max(x2 - x1, 1.5) / 1, 1)}
+
     %{
       points: Enum.map_join(dots, " ", fn {a, b} -> "#{a},#{b}" end),
       dots: dots,
+      bands: bands,
       target_y: target && Float.round(y.(target) / 1, 1),
       y_top: 15,
       min: lo,
@@ -86,6 +102,10 @@ defmodule NornsWeb.GoalComponents do
       to: to
     }
   end
+
+  # "0" for a count you want down to nothing, else "10 or higher" / "3 or lower".
+  defp target_text(%{"target" => t, "direction" => "down"}) when t == 0, do: "0"
+  defp target_text(%{"target" => t} = m), do: AgentLive.fmt_value(t) <> if(m["direction"] == "down", do: " or lower", else: " or higher")
 
   defp latest(times) do
     times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime)

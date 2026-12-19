@@ -110,7 +110,7 @@ defmodule Norns.Goals do
 
   @doc """
   The goal's entries, newest first. Options: `:kind` (one or a list),
-  `:limit` (default 100), `:before_id` for paging.
+  `:limit` (default 100), `:before_id` for paging, `:after_id`.
   """
   def entries(%Goal{id: goal_id}, opts \\ []) do
     Entry
@@ -128,17 +128,71 @@ defmodule Norns.Goals do
         id -> where(q, [e], e.id < ^id)
       end
     end)
+    |> then(fn q ->
+      case opts[:after_id] do
+        nil -> q
+        id -> where(q, [e], e.id > ^id)
+      end
+    end)
     |> order_by([e], desc: e.id)
     |> limit(^Keyword.get(opts, :limit, 100))
     |> Repo.all()
   end
 
-  @doc "Metric readings, oldest first: `[%{at: DateTime, value: float}]`."
+  @doc """
+  Metric readings, oldest first: `[%{at: DateTime, value: float}]`. Only
+  readings since the metric last changed what it measures (a new name, unit
+  or direction): older ones measured something else.
+  """
   def metric_series(%Goal{} = goal, limit \\ 500) do
     goal
-    |> entries(kind: "metric", limit: limit)
+    |> entries(kind: "metric", limit: limit, after_id: metric_reset_id(goal))
     |> Enum.reverse()
     |> Enum.map(&%{at: &1.inserted_at, value: &1.data["value"]})
+  end
+
+  @doc """
+  The days the metric ended at its target: for each day, in the goal's
+  `review_timezone` (UTC if none), whose last reading meets the target,
+  `%{date: Date, from: DateTime, to: DateTime}` with the day's bounds in UTC.
+  Oldest first; empty when the metric has no target.
+  """
+  def target_days(%Goal{metric: %{"target" => target} = metric} = goal) when is_number(target) do
+    tz = goal.review_timezone || "Etc/UTC"
+    cmp = if metric["direction"] == "down", do: "<=", else: ">="
+
+    %{rows: rows} =
+      Ecto.Adapters.SQL.query!(
+        Repo,
+        """
+        SELECT d, timezone($2, d::timestamp), timezone($2, (d + 1)::timestamp)
+        FROM (
+          SELECT DISTINCT ON (d) d, v FROM (
+            SELECT e.id, (e.data->>'value')::float AS v, timezone($2, e.inserted_at AT TIME ZONE 'UTC')::date AS d
+            FROM goal_entries e
+            WHERE e.goal_id = $1 AND e.kind = 'metric' AND e.id > $3
+          ) r
+          ORDER BY d, id DESC
+        ) last
+        WHERE v #{cmp} $4
+        ORDER BY d
+        """,
+        [goal.id, tz, metric_reset_id(goal) || 0, target / 1]
+      )
+
+    Enum.map(rows, fn [date, from, to] -> %{date: date, from: from, to: to} end)
+  end
+
+  def target_days(%Goal{}), do: []
+
+  # The last person edit that changed what the metric measures; readings
+  # before it don't count.
+  defp metric_reset_id(%Goal{id: goal_id}) do
+    Repo.one(
+      from e in Entry,
+        where: e.goal_id == ^goal_id and e.kind == "edit" and fragment("(?->>'metric_reset')::boolean", e.data),
+        select: max(e.id)
+    )
   end
 
   @doc "The goal's runs, newest first."
@@ -245,6 +299,11 @@ defmodule Norns.Goals do
           do: Ecto.Changeset.put_change(changeset, :note_version, goal.note_version + 1),
           else: changeset
 
+      changeset =
+        if metric_reset?(goal.metric, Ecto.Changeset.get_change(changeset, :metric)),
+          do: Ecto.Changeset.put_change(changeset, :metric_value, nil),
+          else: changeset
+
       Multi.new()
       |> Multi.update(:goal, changeset)
       |> Multi.run(:added, fn repo, %{goal: updated} -> insert_milestones(repo, updated, added, next_position(goal)) end)
@@ -267,8 +326,8 @@ defmodule Norns.Goals do
 
     entries =
       [
-        {Enum.any?(changed, &(&1 not in [:status, :status_note])), "edit",
-         %{"fields" => changed |> Enum.reject(&(&1 in [:status, :status_note])) |> Enum.map(&to_string/1)}},
+        {Enum.any?(changed, &(&1 not in [:status, :status_note, :metric_value])), "edit",
+         edit_data(changed, before.metric, Ecto.Changeset.get_change(changeset, :metric))},
         {:status in changed, "status", %{"from" => before.status, "to" => updated.status}},
         {:status_note in changed, "note", %{"text" => updated.status_note, "version" => updated.note_version}}
       ] ++
@@ -284,6 +343,25 @@ defmodule Norns.Goals do
       end
     end)
   end
+
+  defp edit_data(changed, old_metric, new_metric) do
+    fields = changed |> Enum.reject(&(&1 in [:status, :status_note, :metric_value])) |> Enum.map(&to_string/1)
+    data = %{"fields" => fields}
+    if metric_reset?(old_metric, new_metric), do: Map.put(data, "metric_reset", true), else: data
+  end
+
+  # A metric that now measures something else: a new name, unit or direction.
+  # Its old readings stop counting.
+  defp metric_reset?(%{} = old, %{} = new) do
+    Enum.any?(~w(name unit direction), fn k ->
+      Map.get(stringify(old), k, default_metric(k)) != Map.get(stringify(new), k, default_metric(k))
+    end)
+  end
+
+  defp metric_reset?(_old, _new), do: false
+
+  defp default_metric("direction"), do: "up"
+  defp default_metric(_), do: nil
 
   # -- the subagent's writes (built-ins) ---------------------------------------
 

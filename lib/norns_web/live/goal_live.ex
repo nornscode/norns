@@ -97,7 +97,7 @@ defmodule NornsWeb.GoalLive do
     <div class="grid gap-4 lg:grid-cols-3 mb-8">
       <div class="lg:col-span-2">
         <%= if @goal.metric do %>
-          <.metric_chart series={@series} metric={@goal.metric} started_at={@goal.started_at} deadline={@goal.deadline} />
+          <.metric_chart series={@series} metric={@goal.metric} started_at={@goal.started_at} deadline={@goal.deadline} target_days={@target_days} />
         <% else %>
           <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-3 text-xs text-gray-500 h-full">No metric on this goal.</div>
         <% end %>
@@ -207,6 +207,7 @@ defmodule NornsWeb.GoalLive do
       subagent_name: subagent_name(goal.subagent_id),
       checker_name: goal.checker_subagent_id && subagent_name(goal.checker_subagent_id),
       series: Goals.metric_series(goal),
+      target_days: Goals.target_days(goal),
       entries: Goals.entries(goal, limit: 100),
       review: goal |> Goals.entries(kind: "review", limit: 1) |> List.first(),
       runs: Goals.runs(goal, limit: 20),

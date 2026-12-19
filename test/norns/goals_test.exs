@@ -105,6 +105,50 @@ defmodule Norns.GoalsTest do
       assert Enum.map(Goals.metric_series(g), & &1.value) == [42.0, 57.0]
     end
 
+    test "a metric that measures something new drops the old readings", %{goal: g, run: r} do
+      {:ok, _} = Goals.tool_update(%{run: r, tool_call_id: "c1"}, g, %{"metric_value" => 3})
+
+      # Same measure, new target: readings stay.
+      {:ok, g} = Goals.update_goal(g, %{"metric" => %{"name" => "followers", "target" => 2000, "direction" => "up"}})
+      assert [%{value: 3.0}] = Goals.metric_series(g)
+      assert g.metric_value == 3.0
+
+      {:ok, g} = Goals.update_goal(g, %{"metric" => %{"name" => "inbox size", "target" => 0, "direction" => "down"}})
+      assert Goals.metric_series(g) == []
+      assert g.metric_value == nil
+      assert %{data: %{"metric_reset" => true}} = hd(Goals.entries(g, kind: "edit"))
+
+      {:ok, _} = Goals.tool_update(%{run: r, tool_call_id: "c2"}, g, %{"metric_value" => 12})
+      assert [%{value: 12.0}] = Goals.metric_series(g)
+    end
+
+    test "target_days: the days whose last reading met the target, in the goal's zone", %{goal: g, run: r} do
+      {:ok, g} =
+        Goals.update_goal(g, %{"metric" => %{"name" => "inbox size", "target" => 0, "direction" => "down"}, "review_timezone" => "America/Toronto"})
+
+      # Toronto is UTC-5 in winter. Day 1 ends at zero; day 2 hits zero then
+      # gets mail; day 3 (00:30 UTC on the 4th = 19:30 on the 3rd) ends at zero.
+      readings = [
+        {"2026-12-01T15:00:00Z", 40},
+        {"2026-12-02T02:00:00Z", 0},
+        {"2026-12-02T18:00:00Z", 0},
+        {"2026-12-02T23:00:00Z", 4},
+        {"2026-12-03T20:00:00Z", 2},
+        {"2026-12-04T00:30:00Z", 0}
+      ]
+
+      for {{at, v}, i} <- Enum.with_index(readings) do
+        {:ok, _} = Goals.tool_update(%{run: r, tool_call_id: "t#{i}"}, g, %{"metric_value" => v})
+        {:ok, at, 0} = DateTime.from_iso8601(at)
+        Repo.update_all(from(e in Entry, where: e.goal_id == ^g.id and e.kind == "metric" and e.tool_call_id == ^"t#{i}"), set: [inserted_at: at])
+      end
+
+      days = Goals.target_days(g)
+      assert Enum.map(days, & &1.date) == [~D[2026-12-01], ~D[2026-12-03]]
+      assert DateTime.compare(hd(days).from, ~U[2026-12-01 05:00:00Z]) == :eq
+      assert DateTime.compare(hd(days).to, ~U[2026-12-02 05:00:00Z]) == :eq
+    end
+
     test "goal_update changes the plan, but only pending milestones", %{goal: g, run: r} do
       [first, second] = g.milestones
 
