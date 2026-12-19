@@ -12,9 +12,13 @@ defmodule Norns.Workers.WorkerRegistryDrainTest do
 
   setup do
     on_exit(fn ->
-      WorkerRegistry.unregister_worker(@account, "d1")
-      WorkerRegistry.unregister_worker(@account, "d2")
-      Process.sleep(20)
+      # Unregistering marks the (nonexistent) gard disconnected, which
+      # warns: this test has no database sandbox.
+      ExUnit.CaptureLog.capture_log(fn ->
+        WorkerRegistry.unregister_worker(@account, "d1")
+        WorkerRegistry.unregister_worker(@account, "d2")
+        Process.sleep(20)
+      end)
     end)
 
     :ok

@@ -692,7 +692,7 @@ defmodule Norns.Workers.WorkerRegistry do
   # registry holds every worker connection and must not die on a database
   # hiccup. The in-memory copy is already updated; this is the durable one.
   defp persist_woken_at(%ServerlessWorker{} = w, at) do
-    Task.start(fn ->
+    Task.Supervisor.start_child(Norns.TaskSupervisor, fn ->
       try do
         Norns.Workers.ServerlessWorkers.mark_woken(w.account_id, w.worker_id, at)
       rescue
@@ -954,7 +954,7 @@ defmodule Norns.Workers.WorkerRegistry do
   # so a database hiccup must not crash it. The status write is best-effort
   # bookkeeping — a reconnecting worker re-claims the gard regardless.
   defp mark_gard_disconnected(%{gard: gard, account_id: account_id}) when not is_nil(gard) do
-    Task.start(fn ->
+    Task.Supervisor.start_child(Norns.TaskSupervisor, fn ->
       try do
         Norns.Gards.mark_disconnected(account_id, gard)
       rescue

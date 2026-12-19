@@ -7,7 +7,7 @@ defmodule Norns.Runs.ForkTest do
   use Norns.DataCase, async: false
 
   alias Norns.Subagents.Process, as: SubagentProcess
-  alias Norns.{Subagents, Conversations, Runs}
+  alias Norns.{Conversations, Runs}
   alias Norns.TestWorker.LLM
   alias Norns.Runs.Fork
 

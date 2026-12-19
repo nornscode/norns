@@ -12,18 +12,6 @@ defmodule Norns.Subagents.ProcessTest do
     %{account: account, subagent: subagent}
   end
 
-  # Subscribe and wait for a specific PubSub event
-  defp wait_for_completion(subagent_id, timeout \\ 5000) do
-    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent_id}")
-
-    receive do
-      {:completed, _} -> :ok
-      {:error, _} -> :ok
-    after
-      timeout -> flunk("Agent did not complete within #{timeout}ms")
-    end
-  end
-
   defp subscribe_and_send(pid, subagent_id, content) do
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent_id}")
     SubagentProcess.send_message(pid, content)
@@ -329,8 +317,7 @@ defmodule Norns.Subagents.ProcessTest do
       {:ok, pid} =
         SubagentProcess.start_link(
           subagent_id: subagent.id,
-          account_id: account.id,
-          
+          account_id: account.id
         )
 
       subscribe_and_send(pid, subagent.id, "Tell me about Elixir")

@@ -413,7 +413,7 @@ defmodule Norns.GoalsChecksTest do
   end
 
   test "with a checker, a completed milestone waits for the verdict, and a fail sends it back",
-       %{account: a, worker: w, checker: c, goal: g, run: r} do
+       %{worker: w, checker: c, goal: g, run: r} do
     [first, _] = g.milestones
 
     # The checker's run: it fails the milestone first.

@@ -122,7 +122,7 @@ defmodule NornsWeb.RunControllerTest do
       assert json_response(conn, 404)
     end
 
-    test "returns 404 for a run from another tenant", %{conn: conn, subagent: subagent} do
+    test "returns 404 for a run from another tenant", %{conn: conn} do
       other_account = create_account()
       other_subagent = create_subagent(other_account)
 
