@@ -1,7 +1,9 @@
-# Build stage
-FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-alpine-3.24.3 AS build
+# Build stage. Debian, not Alpine: the Alpine (musl) BEAM aborts with
+# "Failed to set alternate signal stack" on some runner CPUs.
+FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-debian-trixie-20261027-slim AS build
 
-RUN apk add --no-cache git build-base
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -28,9 +30,10 @@ RUN mix assets.deploy
 RUN mix release
 
 # Runtime stage
-FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-alpine-3.24.3 AS runtime
+FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-debian-trixie-20261027-slim AS runtime
 
-RUN apk add --no-cache libstdc++ ncurses-libs postgresql-client
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
