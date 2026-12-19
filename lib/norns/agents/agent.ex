@@ -45,6 +45,12 @@ defmodule Norns.Agents.Agent do
     # restart can't undo the edit.
     field :definition_owner, :string, default: "code"
 
+    # Its own model keys (`Norns.Agents.ModelKeys`): provider => the name of
+    # a credential holding the key. LLM tasks for that provider's models carry
+    # a stand-in for it, so shared workers bill the Agent's key, not the
+    # operator's. Set through `ModelKeys.put/2`, never cast.
+    field :model_keys, :map, default: %{}
+
     # The creator key that made it (`Norns.Accounts.ApiKey`, scope
     # `agents: "created"`), or nil. That key sees and changes it; set once,
     # at create, never cast.

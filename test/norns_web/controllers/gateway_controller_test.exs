@@ -307,4 +307,23 @@ defmodule NornsWeb.GatewayControllerTest do
     def token_for(_account_id, _agent_id, _provider, "slack-acme:U8", _identity), do: {:error, :sign_in_expired, "https://norns.test/s/again"}
     def token_for(_account_id, _agent_id, _provider, _person, _identity), do: {:error, :not_connected, "https://norns.test/s/abc"}
   end
+
+  test "an Agent's model key swaps in x-api-key and does not log every call on the run", ctx do
+    NornsWeb.GatewayStub.set(fn conn ->
+      Req.Test.json(conn, %{"x-api-key" => Plug.Conn.get_req_header(conn, "x-api-key"), "path" => conn.request_path})
+    end)
+
+    {:ok, _} = Norns.Agents.ModelKeys.save_key(ctx.pls, "anthropic", "sk-ant-real")
+    %{"key" => key} = Norns.Agents.ModelKeys.for_task(ctx.account.id, ctx.pls.id, "claude-sonnet-5-5", ctx.run.id)
+
+    conn =
+      build_conn()
+      |> put_req_header("x-api-key", key)
+      |> put_req_header("content-type", "application/json")
+      |> post("/gateway/api.anthropic.com/v1/messages", ~s({"model":"claude-sonnet-5-5"}))
+
+    assert %{"x-api-key" => ["sk-ant-real"], "path" => "/v1/messages"} = json_response(conn, 200)
+    assert Runs.list_events(ctx.run.id) |> Enum.filter(&(&1.event_type == "credential_used")) == []
+    assert Credentials.get_credential(ctx.account.id, "pls-anthropic-key").last_used_at
+  end
 end

@@ -466,7 +466,8 @@ defmodule NornsWeb.MCP.Tools do
         title: "Update Agent",
         description:
           "Rename an Agent, set who serves its runs (workers: own or shared), or where its definition is edited " <>
-            "(definition_owner: code, pushed by an app at boot, or norns, edited here; an app's push to a norns one is skipped). " <>
+            "(definition_owner: code, pushed by an app at boot, or norns, edited here; an app's push to a norns one is skipped), " <>
+            "or which credentials hold its own model keys (model_keys: provider to credential name, so its model calls bill its key, not Norns's). " <>
             "Needs a key over every Agent, or the creator key that made it.",
         inputSchema:
           schema(
@@ -475,7 +476,14 @@ defmodule NornsWeb.MCP.Tools do
               name: %{type: "string", description: "New display name."},
               slug: %{type: "string", description: "New URL name."},
               workers: @workers,
-              definition_owner: %{type: "string", enum: ["code", "norns"], description: "Where the definition is edited."}
+              definition_owner: %{type: "string", enum: ["code", "norns"], description: "Where the definition is edited."},
+              model_keys: %{
+                type: "object",
+                additionalProperties: %{type: ["string", "null"]},
+                description:
+                  "Bring your own key: provider (anthropic, openai, openrouter, xai, deepseek, mistral) to the name of a credential " <>
+                    "holding the Agent's API key for it; null removes one. The key itself is pasted on the Agent's dashboard page, never here."
+              }
             },
             ["agent"]
           ),

@@ -1046,11 +1046,16 @@ defmodule Norns.Workers.WorkerRegistry do
   defp serves_agent?(:all, _agent), do: true
   defp serves_agent?(ids, agent) when is_list(ids), do: agent in ids
 
-  # Marks an LLM result served by one of the account's shared workers.
+  # Marks an LLM result served by one of the account's shared workers. A
+  # call the worker made on the Agent's own key (`Norns.Agents.ModelKeys`,
+  # `"model_key" => "agent"`) is the Agent's to pay, whoever served it.
+  defp mark_shared(%{"model_key" => "agent"} = result, _worker),
+    do: result |> Map.delete("shared_worker") |> Map.put("own_key", true)
+
   defp mark_shared(result, %{shared: shared}) when not is_nil(shared),
     do: Map.put(result, "shared_worker", true)
 
-  defp mark_shared(result, _worker), do: Map.delete(result, "shared_worker")
+  defp mark_shared(result, _worker), do: result |> Map.delete("shared_worker") |> Map.delete("own_key")
 
   # How a scope reads outside the registry: a shared worker's current list.
   defp agents_out({:shared, ids}), do: ids

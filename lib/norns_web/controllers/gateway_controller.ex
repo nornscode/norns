@@ -197,7 +197,9 @@ defmodule NornsWeb.GatewayController do
         retry: false,
         decode_body: false,
         compressed: false,
-        receive_timeout: 120_000
+        # A model call on an Agent's own key (`Norns.Agents.ModelKeys`) can
+        # take minutes to answer; the LLM task itself times out at five.
+        receive_timeout: 300_000
       ]
       |> Keyword.merge(Application.get_env(:norns, :gateway_req_options, []))
 

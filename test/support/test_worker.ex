@@ -149,7 +149,8 @@ defmodule Norns.TestWorker do
   defp resolve_history(task, %{history: history}), do: {:ok, task, history}
 
   defp execute_llm(task) do
-    # The worker owns the provider key. The orchestrator never sends one.
+    # The worker owns the provider key. The orchestrator never sends one:
+    # at most a stand-in for the Agent's own (`model_key`).
     api_key = "test-worker-key"
     model = task.model
     compact? = task[:purpose] == "compact"
@@ -175,6 +176,9 @@ defmodule Norns.TestWorker do
         neutral
         |> Map.put("status", "ok")
         |> Map.put("final_output", Format.final_output(messages, neutral["content"]))
+        # A real worker sends the call through the gateway on the Agent's
+        # key when the task carries one, and says it did.
+        |> then(fn result -> if task[:model_key], do: Map.put(result, "model_key", "agent"), else: result end)
 
       {:error, reason} ->
         %{"status" => "error", "error" => reason}

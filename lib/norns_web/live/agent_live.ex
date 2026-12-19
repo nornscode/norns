@@ -39,7 +39,7 @@ defmodule NornsWeb.AgentLive do
 
       {:ok,
        socket
-       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil, grant_error: nil, editing_workers: false)
+       |> assign(account: account, current_account: account, agent: agent, page_title: agent.name, refresh_queued: false, notice: nil, renaming: false, rename_error: nil, editing_caps: false, caps_error: nil, grant_error: nil, editing_workers: false, adding_key: false, key_error: nil)
        |> assign(tools: Norns.Tools.Catalog.allowed(account.id, agent.id))
        |> load()}
     else
@@ -140,6 +140,8 @@ defmodule NornsWeb.AgentLive do
 
     <.workers_section agent={@agent} workers={@workers} editing={@editing_workers} />
 
+    <.model_keys_section agent={@agent} keys={@model_keys} adding={@adding_key} error={@key_error} />
+
     <.asks_section :if={@doors != [] or @incoming != [] or @outgoing != []} doors={@doors} incoming={@incoming} outgoing={@outgoing} others={@others} error={@grant_error} />
 
     <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
@@ -239,6 +241,27 @@ defmodule NornsWeb.AgentLive do
     end
   end
 
+  def handle_event("toggle_key", _params, socket) do
+    {:noreply, assign(socket, adding_key: !socket.assigns.adding_key, key_error: nil)}
+  end
+
+  def handle_event("save_key", %{"provider" => provider, "key" => key}, socket) do
+    case Agents.ModelKeys.save_key(socket.assigns.agent, provider, String.trim(key)) do
+      {:ok, agent} ->
+        {:noreply, socket |> assign(agent: agent, adding_key: false, key_error: nil) |> load()}
+
+      {:error, error} ->
+        {:noreply, assign(socket, key_error: key_error(error))}
+    end
+  end
+
+  def handle_event("remove_key", %{"provider" => provider}, socket) do
+    case Agents.ModelKeys.put(socket.assigns.agent, %{provider => nil}) do
+      {:ok, agent} -> {:noreply, socket |> assign(agent: agent) |> load()}
+      {:error, error} -> {:noreply, assign(socket, key_error: key_error(error))}
+    end
+  end
+
   def handle_event("toggle_caps", _params, socket) do
     {:noreply, assign(socket, editing_caps: !socket.assigns.editing_caps, caps_error: nil)}
   end
@@ -320,6 +343,7 @@ defmodule NornsWeb.AgentLive do
       held: if(paused, do: Norns.Agents.Control.held_count(agent), else: 0),
       usage: Norns.Agents.Control.usage(agent, all: true),
       workers: serving_workers(account.id, agent.id),
+      model_keys: model_keys(account.id, agent),
       archived: Norns.Subagents.list_archived(account.id, agent.id),
       graph: graph,
       entry_points: Enum.count(graph.nodes, &(&1.role == "entry_point")),
@@ -507,6 +531,90 @@ defmodule NornsWeb.AgentLive do
     </div>
     """
   end
+
+  # The Agent's own model keys, by provider, with the credential behind
+  # each (nil when it was deleted since).
+  defp model_keys(account_id, agent) do
+    (agent.model_keys || %{})
+    |> Enum.sort()
+    |> Enum.map(fn {provider, name} -> %{provider: provider, name: name, credential: Norns.Credentials.get_credential(account_id, name)} end)
+  end
+
+  defp key_error(errors) when is_list(errors), do: Enum.join(errors, "; ")
+
+  defp key_error(%Ecto.Changeset{} = cs) do
+    cs |> Ecto.Changeset.traverse_errors(fn {m, _} -> m end) |> Enum.map_join("; ", fn {k, v} -> "#{k} #{Enum.join(v, ", ")}" end)
+  end
+
+  defp key_error(message) when is_binary(message), do: message
+  defp key_error(other), do: inspect(other)
+
+  attr :agent, :map, required: true
+  attr :keys, :list, required: true
+  attr :adding, :boolean, default: false
+  attr :error, :string, default: nil
+
+  # Bring your own key (`Norns.Agents.ModelKeys`): the Agent's model calls go
+  # out on its own key, through the gateway, so workers never hold it.
+  defp model_keys_section(assigns) do
+    ~H"""
+    <div id="agent-model-keys" class="mt-8">
+      <h2 class="section-title">
+        Model keys
+        <button id="add-model-key" phx-click="toggle_key" class="ml-1 text-xs font-normal underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">add key</button>
+      </h2>
+      <p class="text-xs text-gray-500 mb-2">
+        <%= if @keys == [] do %>
+          None. Its model calls use the workers' own keys. Add a key to bill this Agent's model calls to your own provider account.
+        <% else %>
+          Model calls for these providers go out on this Agent's own key. Workers get a stand-in; Norns sends the key only to the provider.
+        <% end %>
+      </p>
+      <div :if={@keys != []} class="space-y-1 max-w-xl">
+        <div :for={k <- @keys} id={"model-key-#{k.provider}"}
+          class="flex flex-wrap items-center gap-x-3 gap-y-0.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
+          <span class="text-sm text-gray-900 dark:text-white"><%= provider_label(k.provider) %></span>
+          <span class="font-mono text-xs text-gray-500"><%= k.name %></span>
+          <%= cond do %>
+          <% is_nil(k.credential) -> %>
+            <span class="text-xs text-red-600 dark:text-red-400">credential deleted</span>
+          <% k.credential.last_used_at -> %>
+            <span class="text-xs text-gray-500">used <.local_time id={"model-key-#{k.provider}-used"} at={k.credential.last_used_at} /></span>
+          <% true -> %>
+            <span class="text-xs text-gray-500">not used yet</span>
+          <% end %>
+          <button phx-click="remove_key" phx-value-provider={k.provider}
+            data-confirm={"Stop using this key for #{provider_label(k.provider)}? The credential stays on the Credentials page."}
+            class="ml-auto text-xs underline decoration-dotted underline-offset-2 hover:decoration-solid text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">remove</button>
+        </div>
+      </div>
+      <form :if={@adding} id="model-key-form" phx-submit="save_key" class="flex flex-col sm:flex-row sm:items-end gap-2 mt-3">
+        <div>
+          <label class="text-xs text-gray-500 block mb-1">Provider</label>
+          <select name="provider" class="w-full sm:w-auto bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
+            <option :for={p <- Norns.Agents.ModelKeys.providers() |> Map.keys() |> Enum.sort()} value={p}><%= provider_label(p) %></option>
+          </select>
+        </div>
+        <div class="sm:flex-1 sm:max-w-sm">
+          <label class="text-xs text-gray-500 block mb-1">API key</label>
+          <input type="password" name="key" required autocomplete="off" placeholder="sk-..."
+            class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm font-mono text-gray-900 dark:text-white" />
+        </div>
+        <button type="submit" class="self-start sm:self-auto text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-2 rounded">Save</button>
+      </form>
+      <p :if={@adding} class="text-xs text-gray-500 mt-1.5">Stored encrypted, sent only to the provider's API, and never shown again. Saving again replaces it.</p>
+      <div :if={@error} class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mt-2 text-xs"><%= @error %></div>
+    </div>
+    """
+  end
+
+  defp provider_label("anthropic"), do: "Anthropic"
+  defp provider_label("openai"), do: "OpenAI"
+  defp provider_label("openrouter"), do: "OpenRouter"
+  defp provider_label("xai"), do: "xAI"
+  defp provider_label("deepseek"), do: "DeepSeek"
+  defp provider_label("mistral"), do: "Mistral"
+  defp provider_label(other), do: other
 
   # The connected workers that take this Agent's runs.
   defp serving_workers(account_id, agent_id) do

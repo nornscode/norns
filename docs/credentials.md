@@ -98,3 +98,25 @@ run to record on, uses are logged by the server instead.
 - Daytona sandboxes can't reach Norns through their egress allowlist yet;
   Bubbo uses the gateway from outside the sandbox.
 - TypeScript and Elixir SDK helpers.
+
+## An Agent's own model key (bring your own key)
+
+An Agent can hold its own model API key, so its model calls bill the Agent's
+provider account instead of the operator's (`Norns.Agents.ModelKeys`).
+
+- `agents.model_keys` maps a provider (`anthropic`, `openai`, `openrouter`,
+  `xai`, `deepseek`, `mistral`) to a credential name. Paste a key on the
+  Agent's dashboard page (it becomes `<slug>-<provider>-key`, scoped to the
+  Agent, sent only to the provider's host), or name an existing credential
+  with `PATCH /api/v2/agents/:agent {"model_keys": {"anthropic": "name"}}`.
+- When a subagent's model belongs to one of those providers, its LLM tasks
+  carry `model_key: {provider, key, host}`, where `key` is a stand-in. The
+  worker calls the model through `/gateway/<host>` with the stand-in as its
+  API key. Workers never see the key. These calls touch the credential's
+  `last_used_at` but add no `credential_used` event (the run already logs
+  every model call).
+- A worker that used it puts `"model_key": "agent"` on its result. The
+  `llm_response` event then carries `own_key: true` and never
+  `shared_worker`, and `Norns.Limits` hears `own_key: true` in both
+  `check_llm` and `record_usage`, so a hosted operator charges no usage for
+  it. A worker that ignores `model_key` is billed as before.

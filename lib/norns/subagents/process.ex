@@ -2083,7 +2083,7 @@ defmodule Norns.Subagents.Process do
         usage = worker_usage(resp["usage"])
 
         state = add_usage(state, usage["input_tokens"], usage["output_tokens"])
-        served = %{model: served_model(resp, state), shared_worker: resp["shared_worker"] == true}
+        served = %{model: served_model(resp, state), shared_worker: resp["shared_worker"] == true, own_key: resp["own_key"] == true}
         {:noreply, apply_compaction(state, compaction, summary, usage, served), {:continue, :llm_loop}}
 
       other ->
@@ -2106,7 +2106,8 @@ defmodule Norns.Subagents.Process do
           finish_reason: finish_reason,
           usage: worker_usage(usage),
           model: served_model(resp, state),
-          shared_worker: resp["shared_worker"] == true
+          shared_worker: resp["shared_worker"] == true,
+          own_key: resp["own_key"] == true
         }
 
         state =
@@ -2480,6 +2481,7 @@ defmodule Norns.Subagents.Process do
       caller: state.run.caller || %{},
       step: state.step
     }
+    |> put_model_key(state)
 
     {:ok, task_id, dispatched} =
       WorkerRegistry.dispatch_llm_task(state.account_id, llm_task,
@@ -2558,6 +2560,7 @@ defmodule Norns.Subagents.Process do
       run_id: state.run.id,
       step: state.step
     }
+    |> put_model_key(state)
 
     # Always the full prefix, never a delta: it is a slice to summarise, not
     # the history, and the worker leaves its cache alone for it.
@@ -2587,6 +2590,7 @@ defmodule Norns.Subagents.Process do
     }
 
     payload = if served.shared_worker, do: Map.put(payload, "shared_worker", true), else: payload
+    payload = if served.own_key, do: Map.put(payload, "own_key", true), else: payload
     append(state.run, Events.context_compacted(payload))
 
     state = %{state | messages: kept, summary: summary, last_input_tokens: nil}
@@ -2654,6 +2658,7 @@ defmodule Norns.Subagents.Process do
     }
 
     event_payload = if response[:shared_worker], do: Map.put(event_payload, "shared_worker", true), else: event_payload
+    event_payload = if response[:own_key], do: Map.put(event_payload, "own_key", true), else: event_payload
 
     append(state.run, Events.llm_response(event_payload))
 
@@ -2747,14 +2752,37 @@ defmodule Norns.Subagents.Process do
 
   # The operator's limits on the account (`Norns.Limits`), such as a hosted
   # account's credit balance. Self-hosted: always nil.
-  defp limits_refusal(%{subagent: %{agent_id: agent_id}, account_id: account_id, run: %{id: run_id}}) do
-    case Norns.Limits.check_llm(%{account_id: account_id, agent_id: agent_id, run_id: run_id}) do
+  defp limits_refusal(%{subagent: %{agent_id: agent_id}, account_id: account_id, run: %{id: run_id}} = state) do
+    # `own_key`: the call goes out on the Agent's own model key
+    # (`Norns.Agents.ModelKeys`), so it costs the operator nothing.
+    own_key = Norns.Agents.ModelKeys.provider_for(state.subagent_def.model) in Map.keys(agent_model_keys(agent_id))
+
+    case Norns.Limits.check_llm(%{account_id: account_id, agent_id: agent_id, run_id: run_id, own_key: own_key}) do
       {:refuse, reason, message} -> {reason, message}
       _ -> nil
     end
   end
 
   defp limits_refusal(_state), do: nil
+
+  defp agent_model_keys(nil), do: %{}
+
+  defp agent_model_keys(agent_id) do
+    case Norns.Repo.get(Norns.Agents.Agent, agent_id) do
+      %{model_keys: %{} = keys} -> keys
+      _ -> %{}
+    end
+  end
+
+  # A stand-in for the Agent's own key for the model's provider, when it has
+  # one (`Norns.Agents.ModelKeys`). The worker calls the model through the
+  # gateway with it; without one it uses its own key.
+  defp put_model_key(task, state) do
+    case Norns.Agents.ModelKeys.for_task(state.account_id, subagent_agent(state), task.model, state.run.id) do
+      nil -> task
+      model_key -> Map.put(task, :model_key, model_key)
+    end
+  end
 
   # The run fails, then the Agent pauses with the operator's reason, outside
   # this process for the same reason as `fail_over_budget/2`. It stays paused
@@ -3125,7 +3153,9 @@ defmodule Norns.Subagents.Process do
         "model" => resp["model"],
         "step" => step,
         "superseded" => true
-      } |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))))
+      }
+      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
+      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))))
 
       Runs.update_run(run, %{
         input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),

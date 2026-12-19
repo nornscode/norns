@@ -173,22 +173,39 @@ defmodule NornsWeb.AgentController do
 
   # Rename (name and/or slug), who serves it (`workers: "own" | "shared"`),
   # where its definition is edited (`definition_owner: "code" | "norns"`)
-  # and spend caps (`spend_caps: {hourly_usd, daily_usd}`, null to remove
-  # one).
+  # spend caps (`spend_caps: {hourly_usd, daily_usd}`, null to remove
+  # one) and its own model keys (`model_keys: {provider: credential name}`,
+  # null to remove one; `Norns.Agents.ModelKeys`).
   def update(conn, %{"agent" => ref} = params) do
     account_id = conn.assigns.current_account.id
 
     with {:ok, ref} <- manage(conn, ref),
          :ok <- creator_workers(conn, params),
-         {:ok, agent} <- update_caps(account_id, ref, params) do
+         {:ok, _agent} <- update_caps(account_id, ref, params),
+         {:ok, agent} <- update_model_keys(account_id, ref, params) do
       case Map.take(params, ["name", "slug", "workers", "definition_owner"]) do
         empty when empty == %{} -> json(conn, %{data: NornsWeb.JSON.agent(agent)})
         attrs -> rename(conn, account_id, ref, attrs)
       end
     else
       {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
+      {:error, errors} when is_list(errors) -> conn |> put_status(422) |> json(%{error: %{model_keys: errors}})
       {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       %Plug.Conn{} = halted -> halted
+    end
+  end
+
+  defp update_model_keys(account_id, ref, %{"model_keys" => keys}) do
+    case Agents.resolve(account_id, ref) do
+      nil -> {:error, :not_found}
+      agent -> Agents.ModelKeys.put(agent, keys)
+    end
+  end
+
+  defp update_model_keys(account_id, ref, _params) do
+    case Agents.resolve(account_id, ref) do
+      nil -> {:error, :not_found}
+      agent -> {:ok, agent}
     end
   end
 

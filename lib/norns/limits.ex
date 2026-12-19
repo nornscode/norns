@@ -30,18 +30,23 @@ defmodule Norns.Limits do
           optional(:step) => integer(),
           optional(:model) => String.t() | nil,
           optional(:usage) => map(),
-          optional(:shared_worker) => boolean()
+          optional(:shared_worker) => boolean(),
+          optional(:own_key) => boolean()
         }
 
   @doc """
-  May this call go to a model? `{:refuse, reason, message}` fails the run
+  May this call go to a model? `:own_key` says it will go out on the Agent's
+  own model key (`Norns.Agents.ModelKeys`), not the operator's.
+  `{:refuse, reason, message}` fails the run
   with `reason` (a short snake_case string) and pauses the Agent with it.
   """
   @callback check_llm(call()) :: :ok | {:refuse, String.t(), String.t()}
 
   @doc """
   A model call was answered. `:usage` holds the token counts as logged,
-  `:shared_worker` whether one of the account's shared workers served it,
+  `:shared_worker` whether one of the account's shared workers served it on
+  the operator's model key, `:own_key` whether it went out on the Agent's
+  own key (`Norns.Agents.ModelKeys`; never also `:shared_worker`),
   and `run_id` plus `:step` name the call (a replayed step repeats them).
   """
   @callback record_usage(call()) :: any()
