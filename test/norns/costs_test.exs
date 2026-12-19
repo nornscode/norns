@@ -54,6 +54,10 @@ defmodule Norns.CostsTest do
     assert Decimal.equal?(helper.rollup.usd, Decimal.new(2))
     assert hd(report.subagents).subagent_id == ctx.boss.id
 
+    assert [%{agent_id: agent_id, subagents: 2} = agent] = report.agents
+    assert agent_id == ctx.boss.agent_id
+    assert Decimal.equal?(agent.cost.usd, Decimal.new(3))
+
     assert length(report.days) == 30
     {today, today_cost} = List.last(report.days)
     assert today == Date.utc_today()

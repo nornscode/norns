@@ -1,9 +1,10 @@
 defmodule NornsWeb.CostsLive do
   @moduledoc """
-  What the account's subagents cost: per-subagent spend with sub-agent rollup and a
-  daily trend at `/costs`, and one subagent's breakdown at `/costs/:subagent_id`.
+  What the account costs: spend per Agent and a daily trend at `/costs`, one
+  Agent's subagents (with sub-agent rollup) at `/costs?agent_id=…`, and one
+  subagent's breakdown at `/costs/:subagent_id`.
 
-  The window and subagent live in the query string (`?days=30&subagent_id=…`).
+  The window and Agent live in the query string (`?days=30&agent_id=…`).
   Dollars come from `Norns.Costs`, priced from the tables in
   `Norns.Runs.Cost`.
   """
@@ -24,7 +25,7 @@ defmodule NornsWeb.CostsLive do
          assign(socket,
            account: account,
            current_account: account,
-           agents: Norns.Agents.list_agents(account.id),
+           agents: Norns.Agents.list_all_agents(account.id),
            windows: @windows,
            days: 30,
            agent_id: nil,
@@ -52,10 +53,27 @@ defmodule NornsWeb.CostsLive do
         do: Costs.subagent_detail(account_id, subagent_id, opts),
         else: Costs.overview(account_id, opts)
 
-    title = if subagent_id, do: "Costs · #{report.name || "subagent #{subagent_id}"}", else: "Costs"
+    # The subagent page names its Agent in the breadcrumb even when the link
+    # into it carried no agent_id.
+    crumb_agent_id = if subagent_id, do: report.agent_id, else: agent_id
+    agent = Enum.find(socket.assigns.agents, &(&1.id == crumb_agent_id))
+
+    title =
+      cond do
+        subagent_id -> "Costs · #{report.name || "subagent #{subagent_id}"}"
+        agent -> "Costs · #{agent.name}"
+        true -> "Costs"
+      end
 
     {:noreply,
-     assign(socket, days: days, agent_id: agent_id, subagent_id: subagent_id, report: report, page_title: title)}
+     assign(socket,
+       days: days,
+       agent_id: agent_id,
+       agent: agent,
+       subagent_id: subagent_id,
+       report: report,
+       page_title: title
+     )}
   end
 
   @impl true
@@ -75,22 +93,25 @@ defmodule NornsWeb.CostsLive do
         <p>Not authenticated. Sign in to view costs.</p>
       </div>
     <% else %>
-      <.crumbs :if={@subagent_id}>
-        <:crumb patch={costs_path(nil, filters(@days, @agent_id))}>costs</:crumb>
-        <:crumb><%= @report.name || "subagent #{@subagent_id}" %></:crumb>
+      <.crumbs :if={@subagent_id || @agent}>
+        <:crumb patch={costs_path(nil, filters(@days, nil))}>costs</:crumb>
+        <:crumb :if={@agent && @subagent_id} patch={costs_path(nil, filters(@days, @agent.id))}><%= @agent.name %></:crumb>
+        <:crumb :if={@agent && !@subagent_id}><%= @agent.name %></:crumb>
+        <:crumb :if={@subagent_id}><%= @report.name || "subagent #{@subagent_id}" %></:crumb>
       </.crumbs>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 class={["page-title", @subagent_id && "font-mono"]}>
-          <%= if @subagent_id, do: @report.name || "subagent #{@subagent_id}", else: "Costs" %>
+        <h1 class={["page-title", (@subagent_id || @agent) && "font-mono"]}>
+          <%= cond do %>
+            <% @subagent_id -> %><%= @report.name || "subagent #{@subagent_id}" %>
+            <% @agent -> %><%= @agent.name %>
+            <% true -> %>Costs
+          <% end %>
         </h1>
         <form id="costs-filter" phx-change="filter" class="flex items-center gap-2 text-sm">
           <select name="days" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
             <option :for={d <- @windows} value={d} selected={d == @days}>last <%= d %> days</option>
           </select>
-          <select :if={length(@agents) > 1} name="agent_id" class="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-2 py-1">
-            <option value="">all agents</option>
-            <option :for={r <- @agents} value={r.id} selected={r.id == @agent_id}><%= r.name %></option>
-          </select>
+          <input :if={@agent_id} type="hidden" name="agent_id" value={@agent_id} />
         </form>
       </div>
 
@@ -119,6 +140,55 @@ defmodule NornsWeb.CostsLive do
     <h2 class="section-title">Daily spend</h2>
     <.bars id="costs-trend" days={Enum.map(@report.days, fn {d, c} -> {d, [{c, "spend"}]} end)} />
 
+    <%= if @agent_id do %>
+      <.subagent_table report={@report} days={@days} agent_id={@agent_id} />
+    <% else %>
+      <.agent_table report={@report} days={@days} />
+    <% end %>
+    """
+  end
+
+  defp agent_table(assigns) do
+    ~H"""
+    <h2 class="section-title mt-8">By agent</h2>
+    <%= if @report.agents == [] do %>
+      <p class="text-xs text-gray-500">No LLM calls in this window.</p>
+    <% else %>
+      <div class="overflow-x-auto">
+      <table class="w-full text-sm whitespace-nowrap [&_th+th]:pl-4 [&_td+td]:pl-4">
+        <thead class="text-xs text-gray-500 text-left">
+          <tr>
+            <th class="py-1 font-normal">Agent</th>
+            <th class="py-1 font-normal text-right">Spend</th>
+            <th class="py-1 font-normal text-right">Subagents</th>
+            <th class="py-1 font-normal text-right">Calls</th>
+            <th class="py-1 font-normal text-right">Input</th>
+            <th class="py-1 font-normal text-right">Output</th>
+            <th class="py-1 font-normal text-right">Cache hit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={a <- @report.agents} id={"agent-cost-#{a.agent_id}"} class="border-t border-gray-200 dark:border-gray-800">
+            <td class="py-1.5">
+              <.link :if={a.agent_id} patch={costs_path(nil, filters(@days, a.agent_id))} class="text-blue-600 dark:text-blue-400 hover:underline"><%= a.name %></.link>
+              <span :if={!a.agent_id} class="text-gray-500"><%= a.name %></span>
+            </td>
+            <td class="py-1.5 text-right tabular-nums font-medium"><%= usd(a.cost) %></td>
+            <td class="py-1.5 text-right tabular-nums"><%= a.subagents %></td>
+            <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.calls) %></td>
+            <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.input) %></td>
+            <td class="py-1.5 text-right tabular-nums"><%= count(a.tokens.output) %></td>
+            <td class="py-1.5 text-right tabular-nums"><%= pct(a.tokens.cache_read, a.tokens.input) %></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+    <% end %>
+    """
+  end
+
+  defp subagent_table(assigns) do
+    ~H"""
     <h2 class="section-title mt-8">By subagent</h2>
     <%= if @report.subagents == [] do %>
       <p class="text-xs text-gray-500">No LLM calls in this window.</p>
