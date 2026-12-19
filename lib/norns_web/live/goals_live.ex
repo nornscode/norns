@@ -129,7 +129,11 @@ defmodule NornsWeb.GoalsLive do
             <div class="stat-label truncate"><%= @goal.metric["name"] %></div>
             <div class="text-gray-900 dark:text-white">
               <span class="stat-value !text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
-              <%= if @goal.metric["target"] do %><span class="text-gray-500"> / <%= AgentLive.fmt_value(@goal.metric["target"]) %></span><% end %>
+              <%= cond do %>
+                <% is_number(@goal.metric["start"]) -> %><span class="text-gray-500"> from <%= AgentLive.fmt_value(@goal.metric["start"]) %>, target <%= AgentLive.fmt_value(@goal.metric["target"]) %></span>
+                <% @goal.metric["target"] -> %><span class="text-gray-500"> / <%= AgentLive.fmt_value(@goal.metric["target"]) %></span>
+                <% true -> %>
+              <% end %>
             </div>
             <.bar :if={@metric_pct} pct={@metric_pct} color="bg-green-500" />
           <% else %>

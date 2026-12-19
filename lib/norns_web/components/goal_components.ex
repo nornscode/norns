@@ -17,10 +17,12 @@ defmodule NornsWeb.GoalComponents do
   attr :id, :string, default: "goal-metric"
   attr :target_days, :list, default: [], doc: "`Norns.Goals.target_days/1`: days that ended at the target, shaded green"
 
-  # A line of the metric's readings over the goal's time span, with the target
-  # as a dashed line and each day that ended at the target shaded green. Time
-  # runs from the goal's start to its deadline (or the last reading), so the
-  # gap to the right is the time left.
+  # A line of the metric's readings since the goal began, with the target as
+  # a dashed line and each day that ended at the target shaded green. Time
+  # runs from the goal's start to now, so the line fills the width (the
+  # deadline is in the goal's header). When the values span more than 20x
+  # (a count falling from 1,922 toward 0), the scale is logarithmic, so the
+  # last stretch near the target stays as readable as the first big drop.
   def metric_chart(assigns) do
     assigns = assign(assigns, chart: chart(assigns), current: assigns.series |> List.last() |> then(&(&1 && &1.value)))
 
@@ -46,8 +48,10 @@ defmodule NornsWeb.GoalComponents do
             <rect x={x} y="15" width={w} height="125" class="fill-green-500" fill-opacity="0.18" data-role="target-day" />
           <% end %>
           <line x1="40" y1="140" x2="595" y2="140" class="stroke-gray-300 dark:stroke-gray-700" stroke-width="1" />
-          <text x="36" y={@chart.y_top + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.max) %></text>
-          <text x="36" y="144" text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(@chart.min) %></text>
+          <%= for {v, gy} <- @chart.ticks do %>
+            <line :if={gy > 16 and gy < 139} x1="40" y1={gy} x2="595" y2={gy} class="stroke-gray-200 dark:stroke-gray-800" stroke-width="1" data-role="grid" />
+            <text x="36" y={gy + 4} text-anchor="end" class="fill-gray-500 text-[10px]"><%= AgentLive.fmt_value(v) %></text>
+          <% end %>
           <%= if @chart.target_y do %>
             <line x1="40" y1={@chart.target_y} x2="595" y2={@chart.target_y} class="stroke-green-500" stroke-width="1" stroke-dasharray="4 4" />
             <text x="595" y={@chart.target_y - 4} text-anchor="end" class="fill-green-600 dark:fill-green-400 text-[10px]">target</text>
@@ -87,13 +91,25 @@ defmodule NornsWeb.GoalComponents do
     lo = Enum.min([0 | values])
     hi = Enum.max(values ++ List.wrap(target))
     hi = if hi == lo, do: lo + 1, else: hi
+    log? = lo == 0 and hi >= 20 * max(Enum.min(Enum.filter(values, &(&1 > 0)), fn -> hi end), 1)
 
     from = assigns.started_at || hd(series).at
-    to = latest([assigns.deadline, from | Enum.map(series, & &1.at)])
+    to = latest([DateTime.add(from, 86_400), Map.get(assigns, :now) || DateTime.utc_now() | Enum.map(series, & &1.at)])
     span = max(DateTime.diff(to, from), 1)
 
     x = fn at -> 40 + 555 * min(max(DateTime.diff(at, from), 0), span) / span end
-    y = fn v -> 140 - 125 * (v - lo) / (hi - lo) end
+
+    y =
+      if log?,
+        do: fn v -> 140 - 125 * :math.log10(max(v, 0) + 1) / :math.log10(hi + 1) end,
+        else: fn v -> 140 - 125 * (v - lo) / (hi - lo) end
+
+    ticks =
+      if log?,
+        do: Enum.uniq([0 | Enum.take_while(Stream.iterate(10, &(&1 * 10)), &(&1 * 3 < hi))] ++ [hi]),
+        else: [lo, hi]
+
+    ticks = Enum.map(ticks, &{&1, Float.round(y.(&1) / 1, 1)})
 
     dots = Enum.map(series, &{Float.round(x.(&1.at) / 1, 1), Float.round(y.(&1.value) / 1, 1)})
     start_dot = start && {Float.round(x.(from) / 1, 1), Float.round(y.(start) / 1, 1)}
@@ -111,9 +127,8 @@ defmodule NornsWeb.GoalComponents do
       start: start_dot,
       bands: bands,
       target_y: target && Float.round(y.(target) / 1, 1),
-      y_top: 15,
-      min: lo,
-      max: hi,
+      ticks: ticks,
+      log: log?,
       from: from,
       to: to
     }
