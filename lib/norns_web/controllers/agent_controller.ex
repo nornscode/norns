@@ -270,7 +270,7 @@ defmodule NornsWeb.AgentController do
   def put_definition(conn, %{"agent" => ref} = params) do
     account = conn.assigns.current_account
 
-    with {:ok, agent} <- agent_for_push(conn, ref, params),
+    with {:ok, agent, created?} <- agent_for_push(conn, ref, params),
          {:ok, agent} <- Agents.unarchive_agent(agent) do
       case Definition.push(account.id, agent, Map.take(params, ["subagents", "channels", "doors"]), source: push_source(params)) do
         {:ok, %{skipped: reason} = result} ->
@@ -300,6 +300,9 @@ defmodule NornsWeb.AgentController do
           })
 
         {:error, errors} ->
+          # A push that creates its Agent is one call: refused, it leaves
+          # no empty Agent behind.
+          if created?, do: Agents.delete_agent(account.id, agent.id)
           conn |> put_status(422) |> json(%{error: errors})
       end
     else
@@ -355,13 +358,13 @@ defmodule NornsWeb.AgentController do
 
         with {:ok, attrs, opts} <- create_attrs(conn, attrs) do
           case Agents.create_agent(account_id, attrs, opts) do
-            {:ok, agent} -> {:ok, agent}
+            {:ok, agent} -> {:ok, agent, true}
             {:error, cs} -> conn |> put_status(422) |> json(%{error: format_errors(cs)})
           end
         end
 
       _ ->
-        fetch_agent(conn, ref)
+        with {:ok, agent} <- fetch_agent(conn, ref), do: {:ok, agent, false}
     end
   end
 
