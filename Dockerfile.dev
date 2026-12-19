@@ -1,6 +1,7 @@
-FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-alpine-3.24.3
+FROM hexpm/elixir:1.18.5-erlang-27.3.4.19-debian-trixie-20261027-slim
 
-RUN apk add --no-cache git build-base inotify-tools
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ca-certificates inotify-tools \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
