@@ -798,7 +798,12 @@ defmodule NornsWeb.MCP.Tools do
               event: %{type: "string", description: "Event name, for kind event."},
               event_filter: %{type: "object", description: "Top-level payload keys that must match."},
               message: %{type: "string", description: "What the run starts with, as if a person sent it."},
-              conversation_key: %{type: "string", description: "Share history across firings; left out, each firing starts fresh."}
+              conversation_key: %{type: "string", description: "Share history across firings; left out, each firing starts fresh."},
+              post_to: %{
+                type: "object",
+                description: "Post each run's answer to a chat: {connection: id or name, chat: chat id, e.g. a Slack channel id}. The connection must be kept to this subagent's Agent or open to every Agent.",
+                properties: %{connection: %{type: "string"}, chat: %{type: "string"}}
+              }
             },
             ["subagent_id", "name", "message"]
           ),
@@ -809,7 +814,7 @@ defmodule NornsWeb.MCP.Tools do
       %{
         name: "update_trigger",
         title: "Update trigger",
-        description: "Change a trigger's schedule, message or time zone, or enable/disable it.",
+        description: "Change a trigger's schedule, message, time zone or where it posts, or enable/disable it.",
         inputSchema:
           schema(
             %{
@@ -821,7 +826,12 @@ defmodule NornsWeb.MCP.Tools do
               event_filter: %{type: "object"},
               message: %{type: "string"},
               conversation_key: %{type: "string"},
-              enabled: %{type: "boolean"}
+              enabled: %{type: "boolean"},
+              post_to: %{
+                type: "object",
+                description: "Post each run's answer to a chat: {connection: id or name, chat: chat id, e.g. a Slack channel id}. The connection must be kept to this subagent's Agent or open to every Agent. null stops posting.",
+                properties: %{connection: %{type: "string"}, chat: %{type: "string"}}
+              }
             },
             ["trigger_id"]
           ),

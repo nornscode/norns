@@ -48,18 +48,81 @@ defmodule Norns.Triggers do
     |> Repo.one()
   end
 
+  @doc """
+  Create a trigger. `attrs` may carry `"post_to"`, `%{"connection" =>
+  id_or_name, "chat" => chat_id}`: where the runs it starts post their
+  answer (`post_to/3`).
+  """
   def create_trigger(attrs) do
     %Trigger{}
     |> Trigger.changeset(attrs)
+    |> put_post_to(attrs)
     |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.insert()
   end
 
+  @doc "Update a trigger; `\"post_to\" => nil` stops it posting."
   def update_trigger(%Trigger{} = trigger, attrs) do
     trigger
     |> Trigger.changeset(attrs)
+    |> put_post_to(attrs)
     |> Norns.Subagents.validate_subagent_in_account()
     |> Repo.update()
+  end
+
+  @doc """
+  The `reply_to` address for a trigger's `post_to`: a chat on a connection
+  the trigger's subagent may use, which is one kept to its Agent or one open
+  to every Agent. The runs the trigger starts then post their answer there,
+  the way a run started by a message answers in its chat
+  (`Norns.Connections.Outbound`).
+  """
+  def post_to(account_id, subagent_id, %{"connection" => ref, "chat" => chat})
+      when not is_nil(ref) and (is_binary(chat) or is_integer(chat)) and chat != "" do
+    subagent = subagent_id && Repo.get_by(Norns.Subagents.Subagent, id: subagent_id, account_id: account_id)
+    connection = Norns.Connections.get_connection(account_id, ref)
+
+    cond do
+      is_nil(subagent) ->
+        {:error, "the trigger's subagent does not exist"}
+
+      is_nil(connection) or connection.agent_id not in [nil, subagent.agent_id] ->
+        {:error, "no connection #{inspect(ref)} this subagent may post on"}
+
+      true ->
+        {:ok,
+         %{
+           "connection_id" => connection.id,
+           "connection" => connection.name,
+           "source" => connection.connector,
+           "address" => %{"chat" => to_string(chat)}
+         }}
+    end
+  end
+
+  def post_to(_account_id, _subagent_id, _post_to),
+    do: {:error, "post_to needs a connection (id or name) and a chat"}
+
+  defp fetch_post_to(attrs) do
+    with :error <- Map.fetch(attrs, "post_to"), do: Map.fetch(attrs, :post_to)
+  end
+
+  defp put_post_to(changeset, attrs) do
+    case fetch_post_to(attrs) do
+      :error ->
+        changeset
+
+      {:ok, nil} ->
+        Ecto.Changeset.put_change(changeset, :reply_to, nil)
+
+      {:ok, post_to} ->
+        subagent_id = Ecto.Changeset.get_field(changeset, :subagent_id)
+
+        case post_to(Ecto.Changeset.get_field(changeset, :account_id), subagent_id, post_to) do
+          {:ok, reply_to} -> Ecto.Changeset.put_change(changeset, :reply_to, reply_to)
+          {:error, message} -> Ecto.Changeset.add_error(changeset, :post_to, message)
+        end
+    end
   end
 
   def delete_trigger(%Trigger{} = trigger) do
@@ -272,7 +335,8 @@ defmodule Norns.Triggers do
   # request carrying on, so it is its cause (`run_id`, see `Norns.Runs.Story`),
   # where a recurring one is a standing job and is not. The connection
   # address it was made from goes along, so the reply goes back there
-  # (`Norns.Connections.Outbound`).
+  # (`Norns.Connections.Outbound`). A trigger made through the API with
+  # `post_to` carries its address the same way.
   defp origin(trigger, type) do
     base = %{"kind" => type, "trigger_id" => trigger.id}
 
@@ -283,7 +347,7 @@ defmodule Norns.Triggers do
       |> then(fn o -> if trigger.created_by_run_id, do: Map.put(o, "scheduled_by_run_id", trigger.created_by_run_id), else: o end)
       |> then(fn o -> if trigger.kind == "once" and trigger.created_by_run_id, do: Map.put(o, "run_id", trigger.created_by_run_id), else: o end)
     else
-      base
+      Map.merge(base, trigger.reply_to || %{})
     end
   end
 
