@@ -41,11 +41,13 @@ defmodule NornsWeb.GoalComponents do
   def holding?(_), do: false
 
   @doc ~S|"At 0, day 3 of 15", or "2 of 15 days, above 0 now" when today broke the run.|
-  def hold_text(%{days: days, today: today, hold_days: hold_days, best: best}, metric) do
+  def hold_text(%{days: days, today: today, hold_days: hold_days, best: best}, metric, current \\ nil) do
     target = AgentLive.fmt_value(metric["target"])
 
     main =
       cond do
+        days == 0 and not today and is_number(current) -> "#{AgentLive.fmt_value(current)} to go, then #{hold_days} days at #{target}"
+        days == 0 and not today -> "#{hold_days} days at #{target} to go"
         days >= hold_days -> "Held #{target} for #{hold_days} days"
         today -> "At #{target}, day #{days + 1} of #{hold_days}"
         true -> "#{days} of #{hold_days} days, not at #{target} now"
@@ -80,10 +82,10 @@ defmodule NornsWeb.GoalComponents do
         <%= if @metric["target"] do %>
           <span class="text-xs text-gray-500">target <%= target_text(@metric) %></span>
         <% end %>
-        <%= if holding?(@hold) do %>
-          <span id={"#{@id}-hold"} class="text-xs text-green-700 dark:text-green-400"><%= hold_text(@hold, @metric) %></span>
+        <%= if @hold do %>
+          <span id={"#{@id}-hold"} class={["text-xs", if(holding?(@hold), do: "text-green-700 dark:text-green-400", else: "text-gray-500")]}><%= hold_text(@hold, @metric, @current) %></span>
         <% end %>
-        <%= if is_number(@metric["start"]) and not holding?(@hold) do %>
+        <%= if is_number(@metric["start"]) and @hold == nil do %>
           <span id={"#{@id}-start"} class="text-xs text-gray-500">from <%= AgentLive.fmt_value(@metric["start"]) %><%= progress_text(@metric, @current) %></span>
         <% end %>
         <%= if @target_days != [] and @hold == nil do %>
@@ -91,7 +93,7 @@ defmodule NornsWeb.GoalComponents do
         <% end %>
         <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
       </div>
-      <.hold_squares :if={holding?(@hold)} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
+      <.hold_squares :if={@hold} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
           <%= if @chart.left do %>
