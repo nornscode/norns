@@ -130,4 +130,11 @@ defmodule NornsWeb.CreatorKeyTest do
     assert %{"isError" => false} = call.("update_agent", %{agent: "mcp-bot", name: "MCP bot"})
     assert %{"isError" => true} = call.("list_api_keys", %{})
   end
+
+  test "a refused push to a new slug leaves no empty Agent behind", %{creator: conn, admin: admin, account: account} do
+    json_response(put(admin, "/api/v2/agents/first", %{subagents: [%{name: "main", system_prompt: "Hi."}]}), 200)
+
+    assert json_response(put(conn, "/api/v2/agents/second", %{subagents: [%{name: "main", system_prompt: "Hi."}]}), 422)
+    refute Agents.get_agent_by_slug(account.id, "second")
+  end
 end

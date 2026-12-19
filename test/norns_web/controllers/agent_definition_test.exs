@@ -93,7 +93,8 @@ defmodule NornsWeb.AgentDefinitionTest do
              conn |> put("/api/v2/agents/fulla", %{"subagents" => [sub("taken")]}) |> json_response(422)
 
     refute Subagents.get_subagent_by_name(account.id, "a")
-    assert Agents.Definition.latest(Agents.get_agent_by_slug(account.id, "fulla").id) == nil
+    # The push would have created fulla; refused, it leaves no Agent behind.
+    refute Agents.get_agent_by_slug(account.id, "fulla")
   end
 
   test "a key limited to other realms can't push or create a realm", %{conn: conn, account: account} do
