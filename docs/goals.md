@@ -7,10 +7,15 @@ Phase 1 of `docs/plan-long-horizon.md`.
 
 - `title`, `target` (what done looks like), `done_when` (checks that must
   all hold)
-- `metric`: optional `{name, unit, target, direction: up|down, start}`, and
-  `metric_value`, its latest reading. `start` is where the number stood when
-  the goal began: the chart draws it as the first point, and the goal shows
-  how far it has come from there toward the target
+- `metric`: optional `{name, unit, target, direction: up|down, start,
+  hold_days}`, and `metric_value`, its latest reading. `start` is where the
+  number stood when the goal began: the chart draws it as the first point,
+  and the goal shows how far it has come from there toward the target.
+  `hold_days` is for a goal that must stay at its target for that many days
+  in a row (inbox zero 15 days running): once a day ends at the target, the
+  goal shows "day 3 of 15" and a row of day squares instead of the
+  countdown. Core counts the days from the readings (last reading of each
+  day in the review time zone), not from anything the subagent says
 - `deadline`, `budget_usd` (enforced from phase 2)
 - milestones: `title`, `check`, `due_at`; `pending`, `done` (with
   `evidence` and the run that completed it) or `dropped`

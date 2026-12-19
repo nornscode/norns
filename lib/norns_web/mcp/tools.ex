@@ -31,12 +31,13 @@ defmodule NornsWeb.MCP.Tools do
 
   @goal_metric %{
     type: "object",
-    description: "Optional number to move: {name, unit, target, direction: up|down, start}. start: where it stood when the goal began; the chart counts from it.",
+    description: "Optional number to move: {name, unit, target, direction: up|down, start, hold_days}. start: where it stood when the goal began; the chart counts from it. hold_days: once at the target, how many days in a row it must stay there.",
     properties: %{
       name: %{type: "string"},
       unit: %{type: "string"},
       target: %{type: "number"},
       start: %{type: "number"},
+      hold_days: %{type: "integer"},
       direction: %{type: "string", enum: ["up", "down"]}
     }
   }

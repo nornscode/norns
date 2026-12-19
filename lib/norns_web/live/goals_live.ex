@@ -55,7 +55,8 @@ defmodule NornsWeb.GoalsLive do
       open: open,
       finished: finished,
       subagent_names: names,
-      spend: Map.new(goals, &{&1.id, Goals.spend(&1).usd})
+      spend: Map.new(goals, &{&1.id, Goals.spend(&1).usd}),
+      holds: Map.new(goals, &{&1.id, Goals.hold(&1)})
     )
   end
 
@@ -79,13 +80,13 @@ defmodule NornsWeb.GoalsLive do
       <% end %>
 
       <div :if={@open != []} id="goals-open" class="grid gap-3 md:grid-cols-2 mb-8">
-        <.goal_card :for={goal <- @open} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} />
+        <.goal_card :for={goal <- @open} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} hold={@holds[goal.id]} />
       </div>
 
       <div :if={@finished != []} id="goals-finished">
         <h2 class="section-title">Finished</h2>
         <div class="grid gap-3 md:grid-cols-2">
-          <.goal_card :for={goal <- @finished} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} />
+          <.goal_card :for={goal <- @finished} goal={goal} agent={@agents[goal.agent_id]} subagent={@subagent_names[goal.subagent_id]} spend={@spend[goal.id]} hold={@holds[goal.id]} />
         </div>
       </div>
     <% end %>
@@ -96,6 +97,7 @@ defmodule NornsWeb.GoalsLive do
   attr :agent, :map, required: true
   attr :subagent, :string, default: nil
   attr :spend, :any, required: true
+  attr :hold, :map, default: nil
 
   defp goal_card(assigns) do
     goal = assigns.goal
@@ -127,6 +129,12 @@ defmodule NornsWeb.GoalsLive do
         <div>
           <%= if @goal.metric do %>
             <div class="stat-label truncate"><%= @goal.metric["name"] %></div>
+            <%= if NornsWeb.GoalComponents.holding?(@hold) do %>
+            <div id={"goal-#{@goal.id}-hold"} class="text-gray-900 dark:text-white">
+              <span class="font-semibold"><%= NornsWeb.GoalComponents.hold_text(@hold, @goal.metric) %></span>
+            </div>
+            <NornsWeb.GoalComponents.hold_squares hold={@hold} id={"goal-#{@goal.id}-squares"} class="mt-1.5" />
+            <% else %>
             <div class="text-gray-900 dark:text-white">
               <span class="stat-value !text-base font-semibold"><%= AgentLive.fmt_value(@goal.metric_value) %></span>
               <%= cond do %>
@@ -136,6 +144,7 @@ defmodule NornsWeb.GoalsLive do
               <% end %>
             </div>
             <.bar :if={@metric_pct} pct={@metric_pct} color="bg-green-500" />
+            <% end %>
           <% else %>
             <div class="text-gray-500">No metric</div>
           <% end %>

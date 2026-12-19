@@ -3,6 +3,8 @@ defmodule NornsWeb.GoalLiveTest do
 
   import Phoenix.LiveViewTest
 
+  import Ecto.Query, only: [where: 2]
+
   alias Norns.{Agents, Goals, Runs}
 
   setup %{conn: conn} do
@@ -68,6 +70,52 @@ defmodule NornsWeb.GoalLiveTest do
     assert has_element?(view, "#goal-metric text", "100")
 
     assert {:error, _} = Goals.update_goal(goal, %{"metric" => Map.put(metric, "start", "lots")})
+  end
+
+  test "a metric with hold_days counts days in a row at the target", %{conn: conn, agent: agent, goal: goal, run: run} do
+    metric = %{"name" => "Inbox size", "target" => 0, "direction" => "down", "start" => 1922}
+    {:ok, goal} = Goals.update_goal(goal, %{"metric" => Map.put(metric, "hold_days", 15)})
+    assert {:error, _} = Goals.update_goal(goal, %{"metric" => Map.put(metric, "hold_days", 1.5)})
+
+    today = Date.utc_today()
+
+    reading = fn id, value, at ->
+      {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: id}, Goals.reload(goal), %{"metric_value" => value})
+      Norns.Repo.update_all(where(Norns.Goals.Entry, goal_id: ^goal.id, tool_call_id: ^id), set: [inserted_at: at])
+    end
+
+    noon = fn days_ago -> DateTime.new!(Date.add(today, -days_ago), ~T[12:00:00], "Etc/UTC") end
+
+    # Not at 0 yet: the countdown shows.
+    reading.("h1", 40, noon.(6))
+    goal = Goals.reload(goal)
+    assert %{days: 0, today: false} = Goals.hold(goal)
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-metric-start")
+    refute has_element?(view, "#goal-metric-hold")
+
+    # Two days at 0, then a day above, then 0 for two days (one with no
+    # reading, which keeps the day before's), and 0 now.
+    reading.("h2", 0, noon.(5))
+    reading.("h3", 0, noon.(4))
+    reading.("h4", 3, noon.(3))
+    reading.("h5", 0, noon.(2))
+    reading.("h6", 0, DateTime.utc_now())
+    goal = Goals.reload(goal)
+    assert %{days: 2, today: true, best: 2, hold_days: 15} = Goals.hold(goal)
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-metric-hold", "At 0, day 3 of 15")
+    refute has_element?(view, "#goal-metric-start")
+    assert has_element?(view, ~s(#goal-metric-squares span[data-day="held"]))
+    assert has_element?(view, ~s(#goal-metric-squares span[data-day="today"]))
+
+    {:ok, view, _} = live(conn, "/goals")
+    assert has_element?(view, "#goal-#{goal.id}-hold", "At 0, day 3 of 15")
+
+    reading.("h7", 5, DateTime.utc_now())
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-metric-hold", "2 of 15 days, not at 0 now")
   end
 
   test "the Agent page lists goals and the goal page shows the work", %{conn: conn, agent: agent, goal: goal, run: run} do

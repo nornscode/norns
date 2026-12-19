@@ -158,14 +158,64 @@ defmodule Norns.Goals do
   Oldest first; empty when the metric has no target.
   """
   def target_days(%Goal{metric: %{"target" => target} = metric} = goal) when is_number(target) do
+    {days, _today} = daily_last(goal)
+
+    for day <- days, at_target?(metric, day.value), do: Map.delete(day, :value)
+  end
+
+  def target_days(%Goal{}), do: []
+
+  @doc """
+  Where a goal that must hold its target for `metric.hold_days` days in a
+  row stands, or nil when the metric has no `hold_days`:
+  `%{hold_days:, days:, today:, best:}`. `days` is the run of finished days
+  (in the review time zone) that ended at the target, up to yesterday;
+  `today` is whether the latest reading is at the target; `best` is the
+  longest such run so far. A day with no reading keeps the day before's.
+  """
+  def hold(%Goal{metric: %{"target" => target, "hold_days" => hold_days} = metric} = goal)
+      when is_number(target) and is_integer(hold_days) do
+    {days, today} = daily_last(goal)
+    by_date = Map.new(days, &{&1.date, &1.value})
+
+    {runs, value} =
+      case days do
+        [] ->
+          {[], nil}
+
+        [first | _] ->
+          Enum.reduce(Date.range(first.date, Date.add(today, -1), 1), {[0], nil}, fn date, {[run | rest], prev} ->
+            value = Map.get(by_date, date, prev)
+            if at_target?(metric, value), do: {[run + 1 | rest], value}, else: {[0, run | rest], value}
+          end)
+      end
+
+    value = Map.get(by_date, today, value)
+
+    %{
+      hold_days: hold_days,
+      days: List.first(runs, 0),
+      today: at_target?(metric, value),
+      best: Enum.max([0 | runs])
+    }
+  end
+
+  def hold(%Goal{}), do: nil
+
+  defp at_target?(_metric, nil), do: false
+  defp at_target?(%{"direction" => "down", "target" => target}, value), do: value <= target
+  defp at_target?(%{"target" => target}, value), do: value >= target
+
+  # The last reading of each day in the goal's review time zone, oldest
+  # first, and today's date there.
+  defp daily_last(%Goal{} = goal) do
     tz = goal.review_timezone || "Etc/UTC"
-    cmp = if metric["direction"] == "down", do: "<=", else: ">="
 
     %{rows: rows} =
       Ecto.Adapters.SQL.query!(
         Repo,
         """
-        SELECT d, timezone($2, d::timestamp), timezone($2, (d + 1)::timestamp)
+        SELECT d, timezone($2, d::timestamp), timezone($2, (d + 1)::timestamp), v, timezone($2, now())::date
         FROM (
           SELECT DISTINCT ON (d) d, v FROM (
             SELECT e.id, (e.data->>'value')::float AS v, timezone($2, e.inserted_at AT TIME ZONE 'UTC')::date AS d
@@ -174,16 +224,19 @@ defmodule Norns.Goals do
           ) r
           ORDER BY d, id DESC
         ) last
-        WHERE v #{cmp} $4
         ORDER BY d
         """,
-        [goal.id, tz, metric_reset_id(goal) || 0, target / 1]
+        [goal.id, tz, metric_reset_id(goal) || 0]
       )
 
-    Enum.map(rows, fn [date, from, to] -> %{date: date, from: from, to: to} end)
-  end
+    today =
+      case rows do
+        [[_, _, _, _, today] | _] -> today
+        [] -> Repo.query!("SELECT timezone($1, now())::date", [tz]).rows |> hd() |> hd()
+      end
 
-  def target_days(%Goal{}), do: []
+    {Enum.map(rows, fn [date, from, to, value, _] -> %{date: date, from: from, to: to, value: value} end), today}
+  end
 
   # The last person edit that changed what the metric measures; readings
   # before it don't count.

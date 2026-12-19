@@ -10,12 +10,57 @@ defmodule NornsWeb.GoalComponents do
 
   alias NornsWeb.AgentLive
 
+  attr :hold, :map, required: true
+  attr :id, :string, required: true
+  attr :class, :string, default: nil
+
+  @doc """
+  One square per day the goal must hold its target: green for each finished
+  day of the current run, an outlined square for today while it is at the
+  target, grey for the days still to go.
+  """
+  def hold_squares(assigns) do
+    ~H"""
+    <div id={@id} class={["flex gap-0.5", @class]} title={"#{@hold.days} of #{@hold.hold_days} days"}>
+      <%= for i <- 1..@hold.hold_days do %>
+        <span class={[
+          "h-2.5 flex-1 max-w-4 rounded-sm",
+          cond do
+            i <= @hold.days -> "bg-green-500"
+            i == @hold.days + 1 and @hold.today -> "border border-green-500"
+            true -> "bg-gray-200 dark:bg-gray-800"
+          end
+        ]} data-day={if i <= @hold.days, do: "held", else: if(i == @hold.days + 1 and @hold.today, do: "today", else: "to-go")}></span>
+      <% end %>
+    </div>
+    """
+  end
+
+  @doc "Whether a hold_days goal has reached its target at least once, so it shows days instead of the countdown."
+  def holding?(%{days: days, today: today}), do: days > 0 or today
+  def holding?(_), do: false
+
+  @doc ~S|"At 0, day 3 of 15", or "2 of 15 days, above 0 now" when today broke the run.|
+  def hold_text(%{days: days, today: today, hold_days: hold_days, best: best}, metric) do
+    target = AgentLive.fmt_value(metric["target"])
+
+    main =
+      cond do
+        days >= hold_days -> "Held #{target} for #{hold_days} days"
+        today -> "At #{target}, day #{days + 1} of #{hold_days}"
+        true -> "#{days} of #{hold_days} days, not at #{target} now"
+      end
+
+    if best > days, do: main <> " · best #{best}", else: main
+  end
+
   attr :series, :list, required: true, doc: "[%{at: DateTime, value: number}], oldest first"
   attr :metric, :map, required: true
   attr :started_at, :any, default: nil
   attr :deadline, :any, default: nil
   attr :id, :string, default: "goal-metric"
   attr :target_days, :list, default: [], doc: "`Norns.Goals.target_days/1`: days that ended at the target, shaded green"
+  attr :hold, :map, default: nil, doc: "`Norns.Goals.hold/1`, for a metric with hold_days"
 
   # A line of the metric's readings since the goal began, with the target as
   # a dashed line and each day that ended at the target shaded green. Time
@@ -34,14 +79,18 @@ defmodule NornsWeb.GoalComponents do
         <%= if @metric["target"] do %>
           <span class="text-xs text-gray-500">target <%= target_text(@metric) %></span>
         <% end %>
-        <%= if is_number(@metric["start"]) do %>
+        <%= if holding?(@hold) do %>
+          <span id={"#{@id}-hold"} class="text-xs text-green-700 dark:text-green-400"><%= hold_text(@hold, @metric) %></span>
+        <% end %>
+        <%= if is_number(@metric["start"]) and not holding?(@hold) do %>
           <span id={"#{@id}-start"} class="text-xs text-gray-500">from <%= AgentLive.fmt_value(@metric["start"]) %><%= progress_text(@metric, @current) %></span>
         <% end %>
-        <%= if @target_days != [] do %>
+        <%= if @target_days != [] and @hold == nil do %>
           <span id={"#{@id}-days"} class="text-xs text-green-600 dark:text-green-400"><%= length(@target_days) %> <%= if length(@target_days) == 1, do: "day", else: "days" %> at target</span>
         <% end %>
         <span class="ml-auto text-xs text-gray-500"><%= length(@series) %> <%= if length(@series) == 1, do: "reading", else: "readings" %></span>
       </div>
+      <.hold_squares :if={holding?(@hold)} hold={@hold} id={"#{@id}-squares"} class="mb-2" />
       <%= if @chart do %>
         <svg viewBox="0 0 600 160" class="w-full h-auto" role="img" aria-label={"#{@metric["name"]} over time"}>
           <%= for {x, w} <- @chart.bands do %>
