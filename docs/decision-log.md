@@ -737,7 +737,8 @@ that.
   Postgres event log, not from clustering, so one node restarting loses
   no run state. Only the live worker/task view (`WorkerRegistry`,
   `TaskQueue`) is node-local.
-- Multi-node is planned, in `plan-multinode.md` (2026-10-16): a lease row
+- Multi-node is planned, in `plan-multinode.md` (2026-10-16, revised
+  2026-12-19 as the high-availability prerequisite for production): a lease row
   per conversation in Postgres decides which node runs a process, the
   task queue and worker connections move to tables, and `dns_cluster`
   connects the nodes for forwarding. Horde was dropped: a CRDT registry
