@@ -32,6 +32,9 @@ defmodule NornsWeb.GoalComponents do
         <%= if @metric["target"] do %>
           <span class="text-xs text-gray-500">target <%= target_text(@metric) %></span>
         <% end %>
+        <%= if is_number(@metric["start"]) do %>
+          <span id={"#{@id}-start"} class="text-xs text-gray-500">from <%= AgentLive.fmt_value(@metric["start"]) %><%= progress_text(@metric, @current) %></span>
+        <% end %>
         <%= if @target_days != [] do %>
           <span id={"#{@id}-days"} class="text-xs text-green-600 dark:text-green-400"><%= length(@target_days) %> <%= if length(@target_days) == 1, do: "day", else: "days" %> at target</span>
         <% end %>
@@ -50,6 +53,9 @@ defmodule NornsWeb.GoalComponents do
             <text x="595" y={@chart.target_y - 4} text-anchor="end" class="fill-green-600 dark:fill-green-400 text-[10px]">target</text>
           <% end %>
           <polyline points={@chart.points} fill="none" class="stroke-blue-500" stroke-width="2" vector-effect="non-scaling-stroke" />
+          <%= if @chart.start do %>
+            <circle cx={elem(@chart.start, 0)} cy={elem(@chart.start, 1)} r="3" class="fill-white dark:fill-gray-900 stroke-blue-500" stroke-width="1.5" data-role="start" />
+          <% end %>
           <%= for {x, y} <- @chart.dots do %>
             <circle cx={x} cy={y} r="2.5" class="fill-blue-500" />
           <% end %>
@@ -65,23 +71,32 @@ defmodule NornsWeb.GoalComponents do
     """
   end
 
-  defp chart(%{series: []}), do: nil
+  defp chart(assigns) do
+    start = if is_number(assigns.metric["start"]), do: assigns.metric["start"]
 
-  defp chart(%{series: series, metric: metric} = assigns) do
-    values = Enum.map(series, & &1.value)
+    if assigns.series == [] and (is_nil(start) or is_nil(assigns.started_at)),
+      do: nil,
+      else: chart(assigns, start)
+  end
+
+  # `start`: where the metric stood when the goal began (the metric's
+  # "start"), drawn as the line's first point at the goal's start.
+  defp chart(%{series: series, metric: metric} = assigns, start) do
+    values = Enum.map(series, & &1.value) ++ List.wrap(start)
     target = metric["target"]
     lo = Enum.min([0 | values])
     hi = Enum.max(values ++ List.wrap(target))
     hi = if hi == lo, do: lo + 1, else: hi
 
     from = assigns.started_at || hd(series).at
-    to = latest([assigns.deadline, List.last(series).at])
+    to = latest([assigns.deadline, from | Enum.map(series, & &1.at)])
     span = max(DateTime.diff(to, from), 1)
 
     x = fn at -> 40 + 555 * min(max(DateTime.diff(at, from), 0), span) / span end
     y = fn v -> 140 - 125 * (v - lo) / (hi - lo) end
 
     dots = Enum.map(series, &{Float.round(x.(&1.at) / 1, 1), Float.round(y.(&1.value) / 1, 1)})
+    start_dot = start && {Float.round(x.(from) / 1, 1), Float.round(y.(start) / 1, 1)}
 
     bands =
       for %{from: day_from, to: day_to} <- assigns.target_days,
@@ -91,8 +106,9 @@ defmodule NornsWeb.GoalComponents do
           do: {Float.round(x1 / 1, 1), Float.round(max(x2 - x1, 1.5) / 1, 1)}
 
     %{
-      points: Enum.map_join(dots, " ", fn {a, b} -> "#{a},#{b}" end),
+      points: Enum.map_join(List.wrap(start_dot) ++ dots, " ", fn {a, b} -> "#{a},#{b}" end),
       dots: dots,
+      start: start_dot,
       bands: bands,
       target_y: target && Float.round(y.(target) / 1, 1),
       y_top: 15,
@@ -106,6 +122,22 @@ defmodule NornsWeb.GoalComponents do
   # "0" for a count you want down to nothing, else "10 or higher" / "3 or lower".
   defp target_text(%{"target" => t, "direction" => "down"}) when t == 0, do: "0"
   defp target_text(%{"target" => t} = m), do: AgentLive.fmt_value(t) <> if(m["direction"] == "down", do: " or lower", else: " or higher")
+
+  @doc false
+  # How far from the start toward the target, as a share: nil without both.
+  def progress(%{"start" => start, "target" => target}, current)
+      when is_number(start) and is_number(target) and is_number(current) and start != target do
+    (start - current) / (start - target)
+  end
+
+  def progress(_metric, _current), do: nil
+
+  defp progress_text(metric, current) do
+    case progress(metric, current) do
+      nil -> ""
+      share -> " · #{round(max(min(share, 1), 0) * 100)}% of the way"
+    end
+  end
 
   defp latest(times) do
     times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime)

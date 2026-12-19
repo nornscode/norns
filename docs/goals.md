@@ -7,8 +7,10 @@ Phase 1 of `docs/plan-long-horizon.md`.
 
 - `title`, `target` (what done looks like), `done_when` (checks that must
   all hold)
-- `metric`: optional `{name, unit, target, direction: up|down}`, and
-  `metric_value`, its latest reading
+- `metric`: optional `{name, unit, target, direction: up|down, start}`, and
+  `metric_value`, its latest reading. `start` is where the number stood when
+  the goal began: the chart draws it as the first point, and the goal shows
+  how far it has come from there toward the target
 - `deadline`, `budget_usd` (enforced from phase 2)
 - milestones: `title`, `check`, `due_at`; `pending`, `done` (with
   `evidence` and the run that completed it) or `dropped`

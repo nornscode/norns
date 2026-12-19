@@ -165,8 +165,16 @@ defmodule NornsWeb.GoalsLive do
     """
   end
 
-  # How far the metric is toward its target, for "up" metrics only: a
-  # "down" metric's starting point isn't recorded, so there's no fair bar.
+  # How far the metric is toward its target: from its start when it names
+  # one, else from zero for an "up" metric. A "down" metric with no start
+  # has no fair bar.
+  defp metric_pct(%{metric: %{"start" => start} = metric, metric_value: value}) when is_number(start) do
+    case NornsWeb.GoalComponents.progress(metric, value) do
+      nil -> nil
+      share -> round(max(min(share, 1), 0) * 100)
+    end
+  end
+
   defp metric_pct(%{metric: %{"target" => target} = metric, metric_value: value})
        when is_number(target) and target > 0 and is_number(value) do
     if Map.get(metric, "direction", "up") == "up", do: round(max(value, 0) / target * 100)
