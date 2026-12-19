@@ -368,7 +368,7 @@ defmodule NornsWeb.ToolsLive do
                   <td class="py-1 text-right"><%= bytes(c.result_bytes) %></td>
                 </tr>
                 <tr :if={c[:error]} id={"call-#{c.id}-error"} class="border-b border-gray-100 dark:border-gray-900">
-                  <td colspan="6" class="pb-1.5 pl-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-red-700 dark:text-red-400"><%= c.error %></td>
+                  <td colspan="6" class="pb-1.5 pl-4 whitespace-pre-wrap [overflow-wrap:anywhere]"><.link href={call_path(c)} title="Open this call in its run" class="text-red-700 dark:text-red-400 hover:underline"><%= c.error %></.link></td>
                 </tr>
               <% end %>
             </tbody>

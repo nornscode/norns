@@ -81,7 +81,7 @@ defmodule NornsWeb.ToolsLiveTest do
 
     {:ok, view, _html} = live(conn, "/tools/provision_environment")
 
-    assert has_element?(view, "#call-#{failed.id}-error", error)
+    assert has_element?(view, "#call-#{failed.id}-error a[href='/runs/#{run.id}#event-#{event.sequence}']", error)
     assert has_element?(view, "#call-#{failed.id} a[href='/runs/#{run.id}#event-#{event.sequence}']")
     assert has_element?(view, "#call-#{ok.id} a[href='/runs/#{run.id}']")
     refute has_element?(view, "#call-#{ok.id}-error")
