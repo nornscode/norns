@@ -59,6 +59,14 @@ so a call replayed after a crash changes nothing twice. The subagent cannot
 abandon or pause its goal, move its deadline or change its budget: people
 do that through the API, MCP or the dashboard.
 
+`goal_update` also takes a `report`: a few plain lines for people (what got
+done, what waits on them, what is blocked). The goal page shows the latest
+one at the top. Each new report fires the `goal.report` event (payload:
+`goal_id`, `title`, `agent`, `agent_name`, `report`, `metric`, `url`,
+`run_id`), so an event trigger on another Agent in the account, such as a
+personal assistant, can pass it on to the owner. `event_filter` on `agent`
+narrows it to one Agent's goals.
+
 ## Over weeks
 
 - `fresh_runs` (default true): a scheduled or event run of the subagent
