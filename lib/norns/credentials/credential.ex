@@ -10,6 +10,12 @@ defmodule Norns.Credentials.Credential do
   `agent_id` narrows which Agent's subagents may use it; nil lets any Agent
   of the Account.
 
+  `person` makes it one person's own (a run caller id, e.g.
+  `"builder-app:42"`): it is used only on runs acting for that person, and
+  for them it comes ahead of the account's credential of the same name. So
+  each user of an app can bring their own key under a name every agent
+  already uses.
+
   `kind` is "secret" (the secret is sent as-is) or "github_app" (the secret
   is a GitHub App's private key, kept with its `app_id`; the gateway mints a
   short installation token per request, for the repositories in the tool's
@@ -26,6 +32,7 @@ defmodule Norns.Credentials.Credential do
     field(:kind, :string, default: "secret")
     field(:hosts, {:array, :string}, default: [])
     field(:last_used_at, :utc_datetime_usec)
+    field(:person, :string)
 
     belongs_to(:account, Norns.Accounts.Account)
     belongs_to(:agent, Norns.Agents.Agent)
@@ -39,7 +46,8 @@ defmodule Norns.Credentials.Credential do
 
   def changeset(credential, attrs) do
     credential
-    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts, :kind])
+    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts, :kind, :person])
+    |> validate_length(:person, min: 1, max: 200)
     |> validate_inclusion(:kind, @kinds)
     |> default_github_hosts()
     |> update_change(:hosts, fn hosts -> hosts |> Enum.map(&String.downcase(String.trim(&1))) |> Enum.uniq() end)
@@ -56,7 +64,8 @@ defmodule Norns.Credentials.Credential do
         bad -> [hosts: "not a host name: #{Enum.join(bad, ", ")}"]
       end
     end)
-    |> unique_constraint([:account_id, :name], message: "is already a credential in this account")
+    |> unique_constraint([:account_id, :name], name: :credentials_account_id_name_index, message: "is already a credential in this account")
+    |> unique_constraint([:account_id, :name], name: :credentials_account_id_name_person_index, error_key: :name, message: "is already one of this person's credentials")
     |> foreign_key_constraint(:agent_id)
   end
 
