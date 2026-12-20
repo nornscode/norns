@@ -33,7 +33,9 @@ defmodule Norns.Accounts.ApiKey do
       403.
 
   Every key is listed and revocable by name. The token is shown once, on
-  create.
+  create, and never stored: the table keeps its SHA-256 (`token_hash`), and
+  a bearer token is looked up by its hash (`hash/1`). Tokens are 192 random
+  bits, so a plain hash is enough; there is nothing to guess.
   """
 
   use Ecto.Schema
@@ -44,7 +46,9 @@ defmodule Norns.Accounts.ApiKey do
 
   schema "api_keys" do
     field :name, :string
-    field :token, :string
+    # The plaintext, on a key just created only (`virtual`): never stored.
+    field :token, :string, virtual: true, redact: true
+    field :token_hash, :binary, redact: true
     field :scope, :map
 
     belongs_to :account, Norns.Accounts.Account
@@ -60,7 +64,7 @@ defmodule Norns.Accounts.ApiKey do
     |> validate_scope()
     |> put_token()
     |> unique_constraint([:account_id, :name], message: "a key with this name already exists")
-    |> unique_constraint(:token)
+    |> unique_constraint(:token_hash)
   end
 
   @doc "The key's kind: `\"api\"` or `\"worker\"`."
@@ -177,14 +181,26 @@ defmodule Norns.Accounts.ApiKey do
     |> Map.put("capabilities", capabilities)
   end
 
-  # Tokens are generated server-side, never supplied. The prefix tells an
+  @doc "What the table keeps of a token: its SHA-256."
+  def hash(token) when is_binary(token), do: :crypto.hash(:sha256, token)
+
+  # Tokens are generated server-side, unless an operator chose one
+  # (`Norns.Accounts.create_api_key/3`, `token:`). The prefix tells an
   # operator at a glance what a token in a log or an env file is: `nrnw_` a
-  # worker key, `nrn_` an api key.
+  # worker key, `nrn_` an api key. Only the hash is stored; the token rides
+  # on the returned struct, once.
   defp put_token(changeset) do
-    case {get_field(changeset, :token), get_field(changeset, :scope)} do
-      {nil, %{"kind" => "worker"}} -> put_change(changeset, :token, "nrnw_" <> random())
-      {nil, _scope} -> put_change(changeset, :token, "nrn_" <> random())
-      _ -> changeset
+    if get_field(changeset, :token_hash) do
+      changeset
+    else
+      token =
+        case {get_field(changeset, :token), get_field(changeset, :scope)} do
+          {nil, %{"kind" => "worker"}} -> "nrnw_" <> random()
+          {nil, _scope} -> "nrn_" <> random()
+          {token, _scope} -> token
+        end
+
+      changeset |> put_change(:token, token) |> put_change(:token_hash, hash(token))
     end
   end
 
