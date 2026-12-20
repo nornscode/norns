@@ -151,6 +151,22 @@ paths:
                     The run that caused this one, when a tool of that run
                     makes the call. Must be in the subagent's agent. Recorded as
                     the run's origin; not lineage, so no depth limit applies.
+                caller:
+                  type: object
+                  description: >-
+                    The person, signed in to your app, this run is for. Only
+                    a key whose scope has `acts_for_people: true` may send it
+                    (403 otherwise). The run's caller becomes
+                    `{kind: person, id: "<key name>:<id>"}`, so per-person
+                    sign-ins and caller rules apply to them.
+                  required: [id]
+                  properties:
+                    id:
+                      type: string
+                      maxLength: 128
+                    name:
+                      type: string
+                      maxLength: 100
       responses:
         "202":
           description: Message accepted, run started

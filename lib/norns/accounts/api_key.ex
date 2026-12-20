@@ -23,6 +23,12 @@ defmodule Norns.Accounts.ApiKey do
       Account-wide administration answers 403, and it cannot join as a
       worker.
 
+    Either api scope may add `"acts_for_people" => true`, for an app that
+    signs its own users in: a run it starts may then name the person it is
+    for (`caller` on send_message), and the run's caller is that person,
+    `"<key name>:<their id>"`, instead of the key. Name such a key once and
+    keep the name: the people's ids hang off it.
+
     * `worker` — `%{"kind" => "worker", "gard_id" => id, "capabilities" =>
       [...]}`. A worker running inside a gard needs a key to join, and a
       command the subagent runs on that machine as the worker's user can read
@@ -84,6 +90,14 @@ defmodule Norns.Accounts.ApiKey do
   def creator?(%__MODULE__{scope: %{"kind" => "api", "agents" => "created"}}), do: true
   def creator?(_key), do: false
 
+  @doc """
+  Whether this key may name the person a run is for (`acts_for_people`):
+  an app that signs its own users in, sending each one's messages with a
+  `caller`. See `Norns.Runs.Caller`.
+  """
+  def acts_for_people?(%__MODULE__{scope: %{"kind" => "api", "acts_for_people" => true}}), do: true
+  def acts_for_people?(_key), do: false
+
   @doc "Whether this is an api key over every agent: the account's full power."
   def full?(key), do: agents(key) == :all
 
@@ -132,14 +146,18 @@ defmodule Norns.Accounts.ApiKey do
     end
   end
 
-  defp validate_kind(%{"kind" => "api", "agents" => created}) when created in ["created", :created] do
-    {:ok, %{"kind" => "api", "agents" => "created"}}
-  end
-
   defp validate_kind(%{"kind" => "api"} = scope) do
-    case normalize_agents(Map.get(scope, "agents", "all")) do
-      {:ok, agents} -> {:ok, %{"kind" => "api", "agents" => agents}}
-      :error -> {:error, "agents must be \"all\" or a non-empty list of agent ids"}
+    agents =
+      case Map.get(scope, "agents", "all") do
+        created when created in ["created", :created] -> {:ok, "created"}
+        other -> normalize_agents(other)
+      end
+
+    case {agents, Map.get(scope, "acts_for_people", false)} do
+      {:error, _} -> {:error, "agents must be \"all\", \"created\" or a non-empty list of agent ids"}
+      {{:ok, agents}, true} -> {:ok, %{"kind" => "api", "agents" => agents, "acts_for_people" => true}}
+      {{:ok, agents}, false} -> {:ok, %{"kind" => "api", "agents" => agents}}
+      {_, _} -> {:error, "acts_for_people must be true or false"}
     end
   end
 

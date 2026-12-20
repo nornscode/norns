@@ -6,7 +6,9 @@ defmodule Norns.Runs.Caller do
   policy can trust: it is built only from what core itself verified (the API
   key that authenticated the request, the connection and the sender its
   gateway reported, the trigger or hook that fired, the run that launched
-  this one), never from a field a client filled in. A client's `source`
+  this one), never from a field a client filled in. The one exception is an app's key
+  that acts for people: the account trusted it to say which of its own
+  signed-in users a message is from, and the id says which key said so. A client's `source`
   label, for example, stays on the origin and never reaches the caller.
 
       %{
@@ -22,7 +24,9 @@ defmodule Norns.Runs.Caller do
 
   Ids by kind:
 
-    * `person`: `"<connection name>:<sender id>"`, from a channel connection.
+    * `person`: `"<connection name>:<sender id>"`, from a channel connection,
+      or `"<api key name>:<user id>"`, a person signed in to an app whose
+      key acts for people (`acts_for_people`), who sent the message there.
     * `agent`: `"subagent:<id>"`, the subagent whose run launched this one
       or whose tool called the API. A run another Agent asked for
       (`ask_agent`, via `ask`) also carries the asking Agent's slug as
@@ -126,6 +130,21 @@ defmodule Norns.Runs.Caller do
       "via" => "webhook",
       "hook_id" => origin["hook_id"]
     }
+  end
+
+  # An app's key that acts for people named the person, signed in to the
+  # app, that this run is for (`NornsWeb.PersonCaller`). The id hangs off
+  # the key's name, so no app can speak for a channel's people or another
+  # app's.
+  def from_origin(%{"kind" => "api", "person" => %{"id" => id} = person} = origin, _parent) do
+    %{
+      "kind" => "person",
+      "id" => "#{origin["api_key"]}:#{id}",
+      "name" => person["name"],
+      "via" => if(origin["source"] == "socket", do: "socket", else: "api"),
+      "api_key" => origin["api_key"]
+    }
+    |> compact()
   end
 
   def from_origin(%{"kind" => "api", "source" => "socket"}, _parent) do

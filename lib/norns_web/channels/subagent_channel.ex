@@ -5,7 +5,11 @@ defmodule NornsWeb.SubagentChannel do
 
   @impl true
   def join("agent:" <> subagent_id_str, _params, socket) do
-    agents = Map.get(socket.assigns, :agents, :all)
+    agents =
+      case socket.assigns[:creator] do
+        %{key_id: key_id} -> Norns.Agents.created_by(key_id)
+        _ -> Map.get(socket.assigns, :agents, :all)
+      end
 
     # The subagent must be this account's, and in the key's agents.
     case Subagents.fetch_subagent(socket.assigns.account_id, subagent_id_str, agents) do
@@ -19,15 +23,21 @@ defmodule NornsWeb.SubagentChannel do
     account_id = socket.assigns.account_id
     subagent_id = socket.assigns.subagent_id
 
+    origin = %{"kind" => "api", "source" => "socket", "api_key" => socket.assigns[:api_key_name]}
+
     with {:ok, gard_id} <- validate_gard(account_id, socket.assigns[:agent_id], Map.get(params, "gard_id")),
+         {:ok, origin} <-
+           NornsWeb.PersonCaller.put(origin, Map.get(params, "caller"), socket.assigns[:acts_for_people] == true),
          {:ok, run_id} <-
            Norns.Subagents.Registry.send_message(account_id, subagent_id, content,
              gard_id: gard_id,
-             origin: %{"kind" => "api", "source" => "socket"}
+             origin: Map.reject(origin, fn {_k, v} -> is_nil(v) end)
            ) do
       {:reply, {:ok, %{run_id: run_id}}, socket}
     else
       {:error, :gard_not_found} -> {:reply, {:error, %{reason: "gard not found"}}, socket}
+      {:error, :caller_not_allowed} -> {:reply, {:error, %{reason: "this key may not name a caller"}}, socket}
+      {:error, :bad_caller} -> {:reply, {:error, %{reason: "caller " <> NornsWeb.PersonCaller.error()}}, socket}
       {:error, :busy} -> {:reply, {:error, %{reason: "agent is busy"}}, socket}
       {:error, :agent_paused} -> {:reply, {:error, %{reason: "agent_paused"}}, socket}
       {:error, reason} -> {:reply, {:error, %{reason: inspect(reason)}}, socket}
