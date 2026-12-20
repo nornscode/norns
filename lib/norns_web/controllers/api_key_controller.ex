@@ -38,6 +38,14 @@ defmodule NornsWeb.ApiKeyController do
     end
   end
 
+  # A new token for the same key: its Agents stay. Shown once.
+  def rotate(conn, %{"name" => name}) do
+    case Accounts.rotate_api_key(conn.assigns.current_account.id, name) do
+      {:ok, key} -> json(conn, %{data: key |> NornsWeb.JSON.api_key() |> Map.put(:token, key.token)})
+      {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
+    end
+  end
+
   defp format_errors(changeset) do
     Ecto.Changeset.traverse_errors(changeset, fn {msg, opts} ->
       Regex.replace(~r"%{(\w+)}", msg, fn _, key ->

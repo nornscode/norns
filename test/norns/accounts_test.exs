@@ -101,7 +101,7 @@ defmodule Norns.AccountsTest do
     test "names are unique per tenant", %{account: account, gard: gard} do
       {:ok, _} = Accounts.create_api_key(account.id, %{name: "k", scope: worker_scope(gard)})
       {:error, cs} = Accounts.create_api_key(account.id, %{name: "k", scope: worker_scope(gard)})
-      assert %{account_id: [_]} = errors_on(cs)
+      assert %{name: [_]} = errors_on(cs)
     end
 
     test "authenticate/1 tells a tenant key from a scoped one; the tenant lookup knows only tenant keys", %{account: account, gard: gard} do

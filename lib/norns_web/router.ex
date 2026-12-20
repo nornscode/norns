@@ -220,6 +220,15 @@ defmodule NornsWeb.Router do
     post "/runs/:id/fork", RunController, :fork
   end
 
+  # Creator keys an app made for its users: only a key with
+  # mints_creator_keys, and only the keys it made.
+  scope "/api/v2", NornsWeb do
+    pipe_through :api
+
+    resources "/creator_keys", CreatorKeyController, only: [:create, :index, :delete], param: "name"
+    post "/creator_keys/:name/rotate", CreatorKeyController, :rotate
+  end
+
   pipeline :api_admin do
     plug NornsWeb.Plugs.RequireAllAgents
   end
@@ -231,6 +240,7 @@ defmodule NornsWeb.Router do
     # Every key of the account: api keys (all agents or some) and worker keys
     # (one gard). Listed and revoked by name.
     resources "/keys", ApiKeyController, only: [:create, :index, :delete], param: "name"
+    post "/keys/:name/rotate", ApiKeyController, :rotate
 
     get "/workers", WorkerController, :index
 

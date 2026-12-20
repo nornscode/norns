@@ -178,7 +178,10 @@ defmodule Norns.Accounts do
     Repo.get_by(ApiKey, account_id: account_id, name: name)
   end
 
-  @doc "Whether a key is still issued. A revoked key's open connections check this before doing anything further."
+  @doc "Whether a key is still issued, with the same token. A revoked or replaced key's open connections check this before doing anything further."
+  def api_key_live?(%ApiKey{id: id, token_hash: hash}) when is_binary(hash),
+    do: Repo.exists?(from k in ApiKey, where: k.id == ^id and k.token_hash == ^hash)
+
   def api_key_live?(%ApiKey{id: id}), do: Repo.exists?(from k in ApiKey, where: k.id == ^id)
 
   @doc """
@@ -196,6 +199,55 @@ defmodule Norns.Accounts do
         broadcast_revoked(key)
         :ok
     end
+  end
+
+  @doc """
+  Replace a key's token. The key keeps its name, scope and Agents; the old
+  token stops working at once, and connections open on it are closed as for
+  a revoke. Returns the key with the new token on it (shown once).
+  """
+  def rotate_api_key(account_id, name) do
+    case get_api_key(account_id, name) do
+      nil ->
+        {:error, :not_found}
+
+      key ->
+        with {:ok, rotated} <- key |> ApiKey.rotate_changeset() |> Repo.update() do
+          broadcast_revoked(key)
+          {:ok, rotated}
+        end
+    end
+  end
+
+  @doc """
+  Make a creator key for one of an app's users, from a key that may
+  (`ApiKey.mints_creator_keys?/1`). The new key is
+  `%{"kind" => "api", "agents" => "created"}`, nothing more.
+  """
+  def mint_creator_key(%ApiKey{} = minter, name) do
+    if ApiKey.mints_creator_keys?(minter) do
+      changeset =
+        %ApiKey{minted_by_key_id: minter.id}
+        |> ApiKey.changeset(%{
+          "account_id" => minter.account_id,
+          "name" => name,
+          "scope" => %{"kind" => "api", "agents" => "created"}
+        })
+
+      Repo.insert(changeset)
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  @doc "The creator keys `minter` made, by id."
+  def list_minted_keys(%ApiKey{id: id}) do
+    Repo.all(from k in ApiKey, where: k.minted_by_key_id == ^id, order_by: k.id)
+  end
+
+  @doc "A creator key `minter` made, by name, or nil."
+  def get_minted_key(%ApiKey{id: id, account_id: account_id}, name) when is_binary(name) do
+    Repo.get_by(ApiKey, account_id: account_id, name: name, minted_by_key_id: id)
   end
 
   @doc "Revoke every key scoped to a gard. Part of destroying the gard: a key for a gard that no longer exists is a key for nothing."
