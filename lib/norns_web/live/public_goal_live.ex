@@ -90,6 +90,8 @@ defmodule NornsWeb.PublicGoalLive do
       </ul>
     <% end %>
 
+    <.report report={@report} />
+
     <div class="grid gap-4 sm:grid-cols-3 mb-8">
       <div class="sm:col-span-2">
         <%= if @goal.metric do %>
@@ -151,6 +153,7 @@ defmodule NornsWeb.PublicGoalLive do
         spend: Goals.spend(goal).usd,
         run_count: Goals.run_count(goal),
         review: goal |> Goals.entries(kind: "review", limit: 1) |> List.first(),
+      report: goal |> Goals.entries(kind: "report", limit: 1) |> List.first(),
         # Who changed it is the owner's business.
         entries: goal |> Goals.entries(limit: 100) |> Enum.map(&%{&1 | by: nil})
       )

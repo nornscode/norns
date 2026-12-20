@@ -12,6 +12,8 @@ defmodule Norns.Goals.Entry do
     * `budget` — spend passed 50%, 80% or 100% of the budget
     * `check` — the checker's verdict on a milestone (`%{"milestone_id", "pass", "reason"}`)
     * `review` — a review the subagent wrote (`%{"text"}`)
+    * `report` — a progress report for people (`%{"text"}`): what got done,
+      what waits on them, what is blocked. The goal page shows the latest.
 
   `run_id` and `tool_call_id` name the call that made it, when a subagent
   did; `by` names a person or key otherwise.
@@ -20,7 +22,7 @@ defmodule Norns.Goals.Entry do
   use Ecto.Schema
   import Ecto.Changeset
 
-  @kinds ~w(created note metric milestone status edit budget check review)
+  @kinds ~w(created note metric milestone status edit budget check review report)
 
   schema "goal_entries" do
     field :kind, :string

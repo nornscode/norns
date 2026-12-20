@@ -597,13 +597,19 @@ defmodule Norns.Goals do
       |> entries(limit: 20)
       |> Enum.map(&describe_entry/1)
 
-    {:ok, Map.merge(describe(goal), %{"recent_changes" => recent, "runs" => run_count(goal)})}
+    report = goal |> entries(kind: "report", limit: 1) |> List.first()
+
+    {:ok,
+     describe(goal)
+     |> Map.merge(%{"recent_changes" => recent, "runs" => run_count(goal)})
+     |> put_some("report", report && report.data["text"])}
   end
 
   @doc """
   The `goal_update` built-in. `ctx` carries `:run` and `:tool_call_id`.
   `args`: `note`, `metric_value`, `add_milestones`, `drop_milestones`,
-  `status` (`"done"` only, and only with no milestone pending).
+  `report` (a progress report for people), `status` (`"done"` only, and
+  only with no milestone pending).
 
   A call replayed after a crash finds the entries it wrote and changes
   nothing.
@@ -617,11 +623,12 @@ defmodule Norns.Goals do
       with :ok <- writable(goal),
            {:ok, note} <- optional_text(args, "note", @max_note),
            {:ok, review} <- optional_text(args, "review", @max_note),
+           {:ok, report} <- optional_text(args, "report", @max_note),
            {:ok, value} <- metric_value(goal, args),
            {:ok, added} <- parse_milestones(Map.get(args, "add_milestones") || []),
            {:ok, dropped} <- parse_ids(Map.get(args, "drop_milestones") || []),
            {:ok, status} <- agent_status(goal, args, dropped),
-           :ok <- something_to_do([note, review, value, status], added, dropped) do
+           :ok <- something_to_do([note, review, report, value, status], added, dropped) do
         run_id = ctx.run && ctx.run.id
         opts = [run_id: run_id, tool_call_id: ctx.tool_call_id]
 
@@ -639,6 +646,9 @@ defmodule Norns.Goals do
         end)
         |> Multi.run(:review, fn repo, %{goal: g} ->
           if review, do: insert_entry(repo, g, "review", %{"text" => review}, opts), else: {:ok, nil}
+        end)
+        |> Multi.run(:report, fn repo, %{goal: g} ->
+          if report, do: insert_entry(repo, g, "report", %{"text" => report}, opts), else: {:ok, nil}
         end)
         |> Multi.run(:metric, fn repo, %{goal: g} ->
           if value, do: insert_entry(repo, g, "metric", %{"value" => value}, opts), else: {:ok, nil}
