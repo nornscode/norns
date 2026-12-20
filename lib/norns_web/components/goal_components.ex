@@ -401,13 +401,13 @@ defmodule NornsWeb.GoalComponents do
   # The goal's log, newest first: one line per change.
   def log(assigns) do
     ~H"""
-    <ul id="goal-log" class="divide-y divide-gray-200 dark:divide-gray-800 border border-gray-200 dark:border-gray-800 rounded">
+    <ul id="goal-log" class="sm:grid sm:grid-cols-[max-content_max-content_minmax(0,1fr)_max-content] divide-y divide-gray-200 dark:divide-gray-800 border border-gray-200 dark:border-gray-800 rounded">
       <%= for e <- @entries do %>
-        <li id={"entry-#{e.id}"} class="px-3 py-2 flex flex-col sm:flex-row gap-x-3 gap-y-0.5">
-          <span class="text-xs text-gray-500 sm:w-40 shrink-0"><.local_time id={"entry-#{e.id}-at"} at={e.inserted_at} /></span>
-          <span class="text-xs text-gray-500 sm:w-20 shrink-0"><%= e.kind %></span>
-          <span class="text-xs text-gray-800 dark:text-gray-200 min-w-0 flex-1 whitespace-pre-wrap break-words"><%= entry_text(e) %></span>
-          <span class="text-xs text-gray-500 shrink-0">
+        <li id={"entry-#{e.id}"} class="px-3 py-2 flex flex-col gap-y-0.5 sm:col-span-4 sm:grid sm:grid-cols-subgrid sm:gap-x-3">
+          <span class="text-xs text-gray-500"><.local_time id={"entry-#{e.id}-at"} at={e.inserted_at} /></span>
+          <span class="text-xs text-gray-500"><%= e.kind %></span>
+          <span class="text-xs text-gray-800 dark:text-gray-200 min-w-0 whitespace-pre-wrap break-words"><%= entry_text(e) %></span>
+          <span class="text-xs text-gray-500 whitespace-nowrap">
             <%= cond do %>
               <% e.run_id && @run_link -> %><.link navigate={@run_link.(e.run_id)} class="hover:text-gray-700 dark:hover:text-gray-300">run #<%= e.run_id %></.link>
               <% e.by -> %><%= e.by %>
