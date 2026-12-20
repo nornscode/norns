@@ -49,8 +49,9 @@ defmodule Norns.Subagents.ContextWindowTest do
     ]
 
     # A window of two would cut at the second result; it backs up to the call.
+    # The task ("go") is kept in front of it.
     assert ContextWindow.drop(messages, 2) == 1
-    assert hd(ContextWindow.apply(messages, 2)).role == "assistant"
+    assert Enum.map(ContextWindow.apply(messages, 2), & &1.role) == ["user", "assistant", "tool", "tool", "assistant"]
     assert ContextWindow.pair_boundary(messages, 2) == 1
     assert ContextWindow.pair_boundary(messages, 4) == 4
     assert ContextWindow.pair_boundary(messages, 0) == 0
