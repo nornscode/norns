@@ -245,6 +245,20 @@ defmodule NornsWeb.GoalLiveTest do
     assert has_element?(view, "#resume-goal")
   end
 
+  test "the latest progress report shows at the top, as markdown", %{conn: conn, agent: agent, goal: goal, run: run} do
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-report", "No progress report yet")
+
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "r1"}, goal, %{"report" => "Old news."})
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "r2"}, goal, %{"report" => "Fixed 2.\n\nWaiting on you: [PR 9](https://github.com/o/r/pull/9)"})
+
+    {:ok, view, _} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
+    assert has_element?(view, "#goal-report", "Fixed 2.")
+    assert has_element?(view, ~s(#goal-report a[href="https://github.com/o/r/pull/9"]), "PR 9")
+    refute has_element?(view, "#goal-report", "Old news.")
+    assert {:ok, %{"report" => "Fixed 2." <> _}} = Goals.tool_read(goal)
+  end
+
   test "a person approves a milestone awaiting approval", %{conn: conn, agent: agent, goal: goal} do
     [m] = goal.milestones
     Norns.Repo.update!(Ecto.Changeset.change(m, status: "awaiting_approval", evidence: "Post is live"))

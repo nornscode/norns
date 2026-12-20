@@ -269,11 +269,12 @@ defmodule Norns.Tools.Builtins do
   defp goal_update do
     %Tool{
       name: "goal_update",
-      description: "Update your goal. Write a new status note (replaces the old one; keep it short: where things stand, what you learned, what you will do next, so a fresh run can pick up from it), record the metric's latest reading, add or drop pending milestones, or mark the goal done once no milestone is pending. Every change is kept in the goal's log. You cannot abandon the goal, move its deadline or change its budget: ask a person for that.",
+      description: "Update your goal. Write a progress report for the people following the goal, write a new status note (replaces the old one; keep it short: where things stand, what you learned, what you will do next, so a fresh run can pick up from it), record the metric's latest reading, add or drop pending milestones, or mark the goal done once no milestone is pending. Every change is kept in the goal's log. You cannot abandon the goal, move its deadline or change its budget: ask a person for that.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
           "note" => %{"type" => "string", "description" => "The new status note, replacing the current one. Under about 300 words."},
+          "report" => %{"type" => "string", "description" => "A progress report for the people following this goal, shown at the top of its page. Plain English, a few short lines, no jargon or ids they wouldn't know: what got done, what is waiting on them (with links), what is blocked and why. Write a fresh one at the end of any run that changed something; it replaces the last one on the page."},
           "review" => %{"type" => "string", "description" => "A review of the goal so far, for the log: what worked, what didn't, what you will change. Write one when asked to review."},
           "metric_value" => %{"type" => "number", "description" => "The metric's latest reading, as measured now"},
           "add_milestones" => %{

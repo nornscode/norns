@@ -118,6 +118,8 @@ defmodule NornsWeb.GoalLive do
       </div>
     <% end %>
 
+    <.report report={@report} />
+
     <div class="grid gap-4 lg:grid-cols-3 mb-8">
       <div class="lg:col-span-2">
         <%= if @goal.metric do %>
@@ -235,6 +237,7 @@ defmodule NornsWeb.GoalLive do
       status: Goals.metric_status(goal),
       entries: Goals.entries(goal, limit: 100),
       review: goal |> Goals.entries(kind: "review", limit: 1) |> List.first(),
+      report: goal |> Goals.entries(kind: "report", limit: 1) |> List.first(),
       runs: Goals.runs(goal, limit: 20),
       run_count: Goals.run_count(goal),
       spend: spend,

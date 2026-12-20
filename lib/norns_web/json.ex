@@ -172,6 +172,7 @@ defmodule NornsWeb.JSON do
         "spent_usd" => spend.usd |> Decimal.round(4) |> Decimal.to_string(:normal),
         "unpriced" => Enum.map(spend.unpriced, &Map.take(&1, [:model, :input_tokens, :output_tokens])),
         "runs" => Norns.Goals.run_count(goal),
+        "report" => goal |> Norns.Goals.entries(kind: "report", limit: 1) |> Enum.map(&Norns.Goals.describe_entry/1) |> List.first(),
         "metric_series" => Norns.Goals.metric_series(goal),
         "recent_changes" => goal |> Norns.Goals.entries(limit: 20) |> Enum.map(&Norns.Goals.describe_entry/1)
       })

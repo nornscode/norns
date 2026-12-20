@@ -395,6 +395,28 @@ defmodule NornsWeb.GoalComponents do
     """
   end
 
+  attr :report, :any, required: true, doc: "the latest `report` entry, or nil"
+
+  # The subagent's latest progress report, written for people (the status
+  # note is its own working memory). Markdown, so links in it work.
+  def report(assigns) do
+    ~H"""
+    <div id="goal-report" class="mb-8">
+      <h2 class="section-title">
+        Progress
+        <%= if @report do %><span class="font-normal text-xs text-gray-500">updated <.local_time id="goal-report-at" at={@report.inserted_at} /></span><% end %>
+      </h2>
+      <%= if @report do %>
+        <div class="border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 break-words">
+          <NornsWeb.Markdown.markdown text={@report.data["text"]} />
+        </div>
+      <% else %>
+        <p class="text-xs text-gray-500">No progress report yet. The subagent writes one with goal_update.</p>
+      <% end %>
+    </div>
+    """
+  end
+
   attr :entries, :list, required: true
   attr :run_link, :any, default: nil
 
@@ -430,6 +452,7 @@ defmodule NornsWeb.GoalComponents do
   def entry_text(%{kind: "budget", data: d}), do: d["message"] || "Budget"
 
   def entry_text(%{kind: "review", data: d}), do: d["text"] || ""
+  def entry_text(%{kind: "report", data: d}), do: d["text"] || ""
   def entry_text(%{kind: "check", data: d}), do: "#{if d["pass"], do: "Passed", else: "Failed"}: #{d["title"]} — #{d["reason"]}"
 
   def entry_text(%{kind: "milestone", data: %{"action" => "submitted"} = d}),
