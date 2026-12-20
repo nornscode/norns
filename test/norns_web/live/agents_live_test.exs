@@ -4,6 +4,7 @@ defmodule NornsWeb.AgentsLiveTest do
   import Phoenix.LiveViewTest
 
   alias Norns.{Agents, Accounts}
+  alias Norns.Accounts.ApiKey
 
   setup %{conn: conn} do
     account = create_account()
@@ -47,12 +48,15 @@ defmodule NornsWeb.AgentsLiveTest do
 
     [key] = Accounts.list_api_keys(account.id)
     assert key.scope == %{"kind" => "api", "agents" => [agent.id]}
-    assert html =~ key.token
+    # Shown once on the page; the table keeps only its hash.
+    [token] = Regex.run(~r/nrn_[A-Za-z0-9_\-]+/, html)
+    assert key.token == nil and key.token_hash == ApiKey.hash(token)
+    assert {:ok, _, %{name: "gh-prod"}} = Accounts.authenticate(token)
     assert html =~ "agents: goodhype"
 
     view |> element("button[phx-click=revoke_key][phx-value-name=gh-prod]") |> render_click()
     assert Accounts.list_api_keys(account.id) == []
-    refute render(view) =~ key.token
+    refute render(view) =~ token
   end
 
   test "archive takes an agent and its subagents off the home page", %{conn: conn, account: account} do

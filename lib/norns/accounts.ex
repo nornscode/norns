@@ -39,7 +39,9 @@ defmodule Norns.Accounts do
   table, whose scope the caller reads (`ApiKey.kind/1`, `ApiKey.agents/1`).
   """
   def authenticate(token) when is_binary(token) do
-    case Repo.one(from k in ApiKey, where: k.token == ^token, preload: :account) do
+    hash = ApiKey.hash(token)
+
+    case Repo.one(from k in ApiKey, where: k.token_hash == ^hash, preload: :account) do
       %ApiKey{account: account} = key -> {:ok, account, key}
       nil -> :error
     end

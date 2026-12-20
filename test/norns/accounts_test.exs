@@ -23,6 +23,30 @@ defmodule Norns.AccountsTest do
     assert t1.slug == "default"
   end
 
+  test "a key's token is stored only as its hash, and authenticates by it" do
+    account = create_account()
+    {:ok, key} = Accounts.create_admin_key(account.id, "admin")
+    assert "nrn_" <> _ = key.token
+
+    stored = Norns.Repo.get!(Norns.Accounts.ApiKey, key.id)
+    assert stored.token == nil
+    assert stored.token_hash == :crypto.hash(:sha256, key.token)
+
+    %{rows: [[columns]]} =
+      Ecto.Adapters.SQL.query!(Norns.Repo, "SELECT array_agg(column_name::text) FROM information_schema.columns WHERE table_name = 'api_keys'")
+
+    refute "token" in columns
+
+    assert {:ok, %{id: id}, %{id: key_id}} = Accounts.authenticate(key.token)
+    assert id == account.id and key_id == key.id
+    assert Accounts.authenticate("nrn_wrong") == :error
+
+    # An operator-chosen token (NORNS_DEFAULT_ACCOUNT_KEY) is hashed the same way.
+    {:ok, chosen} = Accounts.create_admin_key(account.id, "boot", token: "nrn_chosen-by-operator")
+    assert {:ok, _, %{id: chosen_id}} = Accounts.authenticate("nrn_chosen-by-operator")
+    assert chosen_id == chosen.id
+  end
+
   describe "scoped keys" do
     setup do
       account = create_account()
