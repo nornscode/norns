@@ -585,15 +585,17 @@ defmodule Norns.Subagents.ProcessTest do
       # Step 3's request is built from a 5-message history (user, assistant+tool_use,
       # tool_result, assistant+tool_use, tool_result) with context_window=1 — a naive
       # tail-slice would start on the second tool_result and orphan it. The window
-      # backs up to the pair, so two messages go out, not one.
+      # backs up to the pair, so two messages go out, not one, plus the task
+      # ("Search twice"), which the window keeps at the front.
       third_request = Enum.at(llm_requests, 2)
-      assert third_request.payload["message_count"] == 2
+      assert third_request.payload["message_count"] == 3
 
       # Only the first request logs its messages; what the model saw on step 3
       # is what the worker was sent, in the provider's shape.
       [_, _, third_call] = LLM.calls()
-      [first | _] = third_call.messages
-      assert (first["role"] || first[:role]) == "assistant"
+      [task, second | _] = third_call.messages
+      assert (task["role"] || task[:role]) == "user"
+      assert (second["role"] || second[:role]) == "assistant"
 
       blocks = Enum.flat_map(third_call.messages, fn msg -> List.wrap(msg["content"] || msg[:content]) end)
       tool_use_ids = for %{"type" => "tool_use"} = block <- blocks, do: block["id"]
