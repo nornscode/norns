@@ -35,6 +35,7 @@ defmodule NornsWeb.Plugs.Auth do
           |> assign(:agents, Norns.Accounts.agents_for(key))
           |> assign(:api_key_name, key_name(key))
           |> assign(:creator, Norns.Accounts.creator_for(key))
+          |> assign(:acts_for_people, ApiKey.acts_for_people?(key))
       end
     else
       _ ->

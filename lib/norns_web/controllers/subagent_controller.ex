@@ -132,6 +132,14 @@ defmodule NornsWeb.SubagentController do
         {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
       end
     else
+      {:error, :caller_not_allowed} ->
+        conn
+        |> put_status(403)
+        |> json(%{error: "forbidden", reason: "this key may not name a caller; mint one with acts_for_people"})
+
+      {:error, :bad_caller} ->
+        conn |> put_status(422) |> json(%{error: %{caller: [NornsWeb.PersonCaller.error()]}})
+
       {:error, :origin_run_not_found} ->
         conn |> put_status(422) |> json(%{error: %{origin_run_id: ["is not a run of this subagent's agent"]}})
 
@@ -158,11 +166,22 @@ defmodule NornsWeb.SubagentController do
   end
 
   # Who started the run: the calling key, the caller's own label for where the
-  # message came from (`source`, e.g. "signal"), and, when a tool of another
-  # run made the call, that run. The run must be in the target's agent:
-  # launches can't cross agents, and neither can this.
+  # message came from (`source`, e.g. "signal"), the person it is for when
+  # the key acts for people (`caller`), and, when a tool of another run made
+  # the call, that run. The run must be in the target's agent: launches
+  # can't cross agents, and neither can this.
   defp origin(conn, subagent, params) do
-    base = %{"kind" => "api", "api_key" => conn.assigns[:api_key_name]}
+    with {:ok, base} <-
+           NornsWeb.PersonCaller.put(
+             %{"kind" => "api", "api_key" => conn.assigns[:api_key_name]},
+             Map.get(params, "caller"),
+             conn.assigns[:acts_for_people] == true
+           ) do
+      put_origin_run(subagent, params, base)
+    end
+  end
+
+  defp put_origin_run(subagent, params, base) do
 
     base =
       case Map.get(params, "source") do
