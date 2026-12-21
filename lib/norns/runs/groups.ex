@@ -52,7 +52,10 @@ defmodule Norns.Runs.Groups do
 
   @doc "An Agent's groups, newest first. Options: `:status`, `:limit` (default 50)."
   def list_groups(account_id, agent_id, opts \\ []) do
-    from(g in Group, where: g.account_id == ^account_id and g.agent_id == ^agent_id, order_by: [desc: g.id])
+    from(g in Group,
+      where: g.account_id == ^account_id and g.agent_id == ^agent_id,
+      order_by: [desc: g.id]
+    )
     |> then(fn q ->
       case Keyword.get(opts, :status) do
         nil -> q
@@ -83,7 +86,9 @@ defmodule Norns.Runs.Groups do
 
   @doc "Stop taking new runs and cancel every run under way in the group."
   def cancel(%Group{} = group) do
-    {:ok, group} = if group.status == "cancelled", do: {:ok, group}, else: set_status(group, "cancelled")
+    {:ok, group} =
+      if group.status == "cancelled", do: {:ok, group}, else: set_status(group, "cancelled")
+
     cancel_active_runs(group)
     {:ok, group}
   end
@@ -103,16 +108,35 @@ defmodule Norns.Runs.Groups do
   def spend(%Group{id: group_id, account_id: account_id}) do
     RunEvent
     |> join(:inner, [e], r in Run, on: r.id == e.run_id)
-    |> where([e, r], e.account_id == ^account_id and r.account_id == ^account_id and r.group_id == ^group_id)
+    |> where(
+      [e, r],
+      e.account_id == ^account_id and r.account_id == ^account_id and r.group_id == ^group_id
+    )
     |> where([e], e.event_type in @llm_events)
     |> group_by([e], fragment("?->>'model'", e.payload))
     |> select([e], {
       fragment("?->>'model'", e.payload),
       %{
-        "input_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'input_tokens')::bigint, 0)", e.payload)), :integer),
-        "output_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'output_tokens')::bigint, 0)", e.payload)), :integer),
-        "cache_read_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'cache_read_tokens')::bigint, 0)", e.payload)), :integer),
-        "cache_write_tokens" => type(sum(fragment("COALESCE((?->'usage'->>'cache_write_tokens')::bigint, 0)", e.payload)), :integer)
+        "input_tokens" =>
+          type(
+            sum(fragment("COALESCE((?->'usage'->>'input_tokens')::bigint, 0)", e.payload)),
+            :integer
+          ),
+        "output_tokens" =>
+          type(
+            sum(fragment("COALESCE((?->'usage'->>'output_tokens')::bigint, 0)", e.payload)),
+            :integer
+          ),
+        "cache_read_tokens" =>
+          type(
+            sum(fragment("COALESCE((?->'usage'->>'cache_read_tokens')::bigint, 0)", e.payload)),
+            :integer
+          ),
+        "cache_write_tokens" =>
+          type(
+            sum(fragment("COALESCE((?->'usage'->>'cache_write_tokens')::bigint, 0)", e.payload)),
+            :integer
+          )
       }
     })
     |> Repo.all()
@@ -121,14 +145,21 @@ defmodule Norns.Runs.Groups do
 
   @doc "Runs in the group by status: `%{\"running\" => 3, \"completed\" => 12, ...}`."
   def counts(%Group{id: group_id}) do
-    from(r in Run, where: r.group_id == ^group_id, group_by: r.status, select: {r.status, count(r.id)})
+    from(r in Run,
+      where: r.group_id == ^group_id,
+      group_by: r.status,
+      select: {r.status, count(r.id)}
+    )
     |> Repo.all()
     |> Map.new()
   end
 
   @doc "The group's runs, newest first. Options: `:status`, `:limit` (default 100)."
   def runs(%Group{id: group_id, account_id: account_id}, opts \\ []) do
-    from(r in Run, where: r.account_id == ^account_id and r.group_id == ^group_id, order_by: [desc: r.id])
+    from(r in Run,
+      where: r.account_id == ^account_id and r.group_id == ^group_id,
+      order_by: [desc: r.id]
+    )
     |> then(fn q ->
       case Keyword.get(opts, :status) do
         nil -> q
@@ -165,8 +196,12 @@ defmodule Norns.Runs.Groups do
 
   @doc "The message a run fails with when its group is over budget."
   def budget_message(%{group: group, spent: spent, budget: budget}) do
-    "Run group #{group.id}#{if group.name, do: " (#{group.name})"} reached its budget: " <>
-      "spent $#{fmt(spent)} of $#{fmt(budget)}. The group takes no new runs until its budget is raised."
+    label = if group.name, do: "#{group.id} (#{group.name})", else: "#{group.id}"
+    spent_usd = "$" <> fmt(spent)
+    budget_usd = "$" <> fmt(budget)
+
+    "Run group #{label} reached its budget: spent #{spent_usd} of #{budget_usd}. " <>
+      "The group takes no new runs until its budget is raised."
   end
 
   @doc "Mark the group over budget, so it takes no new runs."
@@ -184,12 +219,16 @@ defmodule Norns.Runs.Groups do
   end
 
   defp cancel_active_runs(group) do
-    from(r in Run, where: r.account_id == ^group.account_id and r.group_id == ^group.id and r.status in @active)
+    from(r in Run,
+      where: r.account_id == ^group.account_id and r.group_id == ^group.id and r.status in @active
+    )
     |> Repo.all()
     |> Enum.each(fn run ->
       case Norns.Runs.Cancel.cancel(run) do
         {:error, reason} when reason != :finished ->
-          Logger.warning("Run group #{group.id}: could not cancel run #{run.id}: #{inspect(reason)}")
+          Logger.warning(
+            "Run group #{group.id}: could not cancel run #{run.id}: #{inspect(reason)}"
+          )
 
         _ ->
           :ok
