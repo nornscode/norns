@@ -3,14 +3,14 @@ defmodule Norns.Tools.Builtins do
 
   alias Norns.Tools.Tool
 
-  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent goal_read goal_update milestone_complete milestone_verdict)
+  @names ~w(wait ask_human launch_agent list_agents inspect_run history_describe history_search history_query schedule list_schedules cancel_schedule ask_agent publish goal_read goal_update milestone_complete milestone_verdict)
 
   # Offered only to a subagent whose `builtins` names them; leaving `builtins`
   # out (every built-in) does not include these.
-  @opt_in ~w(ask_agent)
+  @opt_in ~w(ask_agent publish)
 
   def all do
-    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent(), goal_read(), goal_update(), milestone_complete(), milestone_verdict()]
+    [wait(), ask_human(), launch_subagent(), list_subagents(), inspect_run(), history_describe(), history_search(), history_query(), schedule(), list_schedules(), cancel_schedule(), ask_agent(), publish(), goal_read(), goal_update(), milestone_complete(), milestone_verdict()]
   end
 
   @doc "Built-ins a subagent gets only by naming them in `builtins`."
@@ -25,6 +25,9 @@ defmodule Norns.Tools.Builtins do
   is the checker of one.
   """
   def goal_names, do: ~w(goal_read goal_update milestone_complete milestone_verdict)
+
+  @doc "Built-ins that publish to the event bus (`Norns.Events`)."
+  def event_names, do: ~w(publish)
 
   @doc "Built-ins that read the Agent's history (`Norns.History`)."
   def history_names, do: ~w(history_describe history_search history_query)
@@ -100,6 +103,22 @@ defmodule Norns.Tools.Builtins do
           }
         },
         "required" => ["agent_name", "message"]
+      },
+      source: :builtin
+    }
+  end
+
+  defp publish do
+    %Tool{
+      name: "publish",
+      description: "Publish an event for other agents to react to: something happened that others may care about (a pull request is waiting for review, a report is ready, a check failed). It goes out as <your Agent>.<event>; your own Agent's event triggers get it, and other Agents' only if your Agent granted them. You don't wait for anyone: it is fire and forget. Returns how many subscribers it reached now and how many will get it once they are free.",
+      input_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "event" => %{"type" => "string", "description" => "A short name: lowercase letters, digits and _ . : -, e.g. pr_waiting"},
+          "payload" => %{"type" => "object", "description" => "What subscribers need to act on it, as plain fields (urls, ids, a one-line summary)"}
+        },
+        "required" => ["event"]
       },
       source: :builtin
     }
