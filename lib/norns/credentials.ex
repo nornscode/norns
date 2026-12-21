@@ -46,8 +46,28 @@ defmodule Norns.Credentials do
 
     case Integer.parse(to_string(ref)) do
       {id, ""} -> Repo.one(where(query, [c], c.id == ^id))
-      _ -> Repo.one(where(query, [c], c.name == ^to_string(ref)))
+      _ -> Repo.one(where(query, [c], c.name == ^to_string(ref) and is_nil(c.person)))
     end
+  end
+
+  @doc """
+  The credentials named `names` that `agent_id`'s runs acting for `person`
+  use, by name: the person's own where they have one, else the account's.
+  """
+  def for_person(account_id, agent_id, names, person) do
+    from(c in Credential, where: c.account_id == ^account_id and c.name in ^names)
+    |> where([c], is_nil(c.person) or c.person == ^(person || ""))
+    |> Repo.all()
+    |> Enum.filter(&usable_by?(&1, agent_id))
+    |> Enum.group_by(& &1.name)
+    |> Map.new(fn {name, found} -> {name, Enum.find(found, &(&1.person != nil)) || hd(found)} end)
+  end
+
+  @doc "The credentials of people whose ids start with `prefix` (an app's key name and a colon)."
+  def list_people_credentials(account_id, prefix) do
+    pattern = String.replace(prefix, ~r/[\\%_]/, "\\\\\\0") <> "%"
+    from(c in Credential, where: c.account_id == ^account_id and like(c.person, ^pattern), order_by: [c.name, c.person])
+    |> Repo.all()
   end
 
   defp scope(query, :all), do: query
@@ -155,10 +175,9 @@ defmodule Norns.Credentials do
   def stand_ins(account_id, agent_id, names, task) when is_list(names) do
     person = person_id(task[:caller], task[:owners] || [])
 
-    from(c in Credential, where: c.account_id == ^account_id and c.name in ^names)
-    |> Repo.all()
-    |> Enum.filter(&usable_by?(&1, agent_id))
-    |> Map.new(fn credential ->
+    account_id
+    |> for_person(agent_id, names, person)
+    |> Map.new(fn {_name, credential} ->
       claims =
         %{
           "c" => credential.id,
@@ -206,14 +225,10 @@ defmodule Norns.Credentials do
     names = Enum.uniq(names)
     owners = owners_by_credential(account_id, agent_id)
 
-    credentials =
-      from(c in Credential, where: c.account_id == ^account_id and c.name in ^names)
-      |> Repo.all()
-      |> Enum.filter(&usable_by?(&1, agent_id))
-      |> Map.new(&{&1.name, &1})
-
-    with :ok <- all_used(names, credentials, owners),
-         {:ok, person} <- outside_person(names, owners, person) do
+    with :ok <- all_named(names, owners),
+         {:ok, person} <- outside_person(names, owners, person),
+         credentials = for_person(account_id, agent_id, names, person),
+         :ok <- all_named(names, credentials) do
       stand_ins =
         Map.new(names, fn name ->
           claims = %{"c" => credentials[name].id, "a" => account_id, "g" => agent_id, "r" => nil, "t" => nil, "p" => person}
@@ -241,8 +256,10 @@ defmodule Norns.Credentials do
     |> Map.new(fn {name, people} -> {name, people |> List.flatten() |> Enum.uniq()} end)
   end
 
-  defp all_used(names, credentials, owners) do
-    case Enum.find(names, &(not Map.has_key?(credentials, &1) or not Map.has_key?(owners, &1))) do
+  # Every name is a key of `map`: named by a live subagent (owners), or a
+  # credential the Agent may use.
+  defp all_named(names, map) do
+    case Enum.find(names, &(not Map.has_key?(map, &1))) do
       nil -> :ok
       name -> {:error, :not_used, name}
     end
@@ -311,6 +328,7 @@ defmodule Norns.Credentials do
     with {:ok, claims} <- verify_stand_in(stand_in),
          %Credential{} = credential <- Repo.get(Credential, claims["c"]) || {:error, :unknown_credential},
          true <- credential.account_id == claims["a"] || {:error, :unknown_credential},
+         true <- credential.person in [nil, claims["p"]] || {:error, :unknown_credential},
          true <- host in credential.hosts || {:error, :host_not_allowed},
          {:ok, secret} <- secret(credential, claims, opts) do
       {:ok, secret, credential, claims}

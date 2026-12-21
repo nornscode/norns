@@ -11,27 +11,45 @@ defmodule NornsWeb.CredentialController do
   alias Norns.Credentials.Credential
 
   def index(conn, _params) do
+    account_id = conn.assigns.current_account.id
+
+    people =
+      case people_prefix(conn) do
+        nil -> []
+        prefix -> Credentials.list_people_credentials(account_id, prefix)
+      end
+
     data =
-      conn.assigns.current_account.id
-      |> Credentials.list_credentials(NornsWeb.AgentScope.agents(conn))
+      (Credentials.list_credentials(account_id, NornsWeb.AgentScope.agents(conn)) ++ people)
+      |> Enum.uniq_by(& &1.id)
       |> Enum.map(&credential_json/1)
 
     json(conn, %{data: data})
   end
 
   def create(conn, params) do
-    with {:ok, agent_id} <- credential_agent(conn, params) do
+    with {:ok, person} <- credential_person(conn, params),
+         {:ok, agent_id} <- credential_agent(conn, params, person) do
       attrs =
         params
         |> Map.take(["name", "hosts", "oauth_provider", "kind", "app_id"])
-        |> Map.merge(%{"account_id" => conn.assigns.current_account.id, "agent_id" => agent_id})
+        |> Map.merge(%{"account_id" => conn.assigns.current_account.id, "agent_id" => agent_id, "person" => person})
 
       case Credentials.create_credential(attrs, params["secret"]) do
         {:ok, credential} -> conn |> put_status(201) |> json(%{data: credential_json(credential)})
         {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
     else
-      {:error, message} -> conn |> put_status(422) |> json(%{error: %{agent: [message]}})
+      {:error, :person_not_allowed} ->
+        conn
+        |> put_status(403)
+        |> json(%{error: "forbidden", reason: "this key may not add a person's credential; it needs acts_for_people"})
+
+      {:error, :bad_person} ->
+        conn |> put_status(422) |> json(%{error: %{person: ["must be a non-empty string"]}})
+
+      {:error, message} ->
+        conn |> put_status(422) |> json(%{error: %{agent: [message]}})
     end
   end
 
@@ -87,23 +105,59 @@ defmodule NornsWeb.CredentialController do
     end
   end
 
+  # Whose credential this is, if one person's. An app's key that acts for
+  # people names its own users, so the id is "<key name>:<their id>", the
+  # same as the caller of the runs it starts for them. A key over every
+  # agent may name any person id as it is.
+  defp credential_person(conn, params) do
+    case Map.get(params, "person") do
+      nil -> {:ok, nil}
+      "" -> {:error, :bad_person}
+      id when not is_binary(id) -> {:error, :bad_person}
+      id ->
+        cond do
+          conn.assigns[:acts_for_people] -> {:ok, "#{conn.assigns.api_key_name}:#{id}"}
+          NornsWeb.AgentScope.agents(conn) == :all -> {:ok, id}
+          true -> {:error, :person_not_allowed}
+        end
+    end
+  end
+
+  # The key-name prefix of the people an app's key acts for, or nil.
+  defp people_prefix(conn), do: if(conn.assigns[:acts_for_people], do: "#{conn.assigns.api_key_name}:")
+
   # A key over every agent may leave the agent out: any Agent may then use
-  # the credential. A narrower key's credential belongs to one of its agents.
-  defp credential_agent(conn, params) do
+  # the credential. So may an app's key for one of its people: the
+  # credential only serves runs acting for them. Any other credential of a
+  # narrower key belongs to one of its agents.
+  defp credential_agent(conn, params, person) do
     named? =
       Map.get(params, "agent") not in [nil, ""] or Map.get(params, "agent_id") not in [nil, ""]
 
-    if NornsWeb.AgentScope.agents(conn) == :all and not named? do
+    if (NornsWeb.AgentScope.agents(conn) == :all or (person != nil and conn.assigns[:acts_for_people] == true)) and not named? do
       {:ok, nil}
     else
       with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params), do: {:ok, agent.id}
     end
   end
 
+  # By id or name within the key's agents; an app's key also reaches its
+  # people's credentials, by id.
   defp fetch(conn, id) do
-    case Credentials.get_credential(conn.assigns.current_account.id, id, NornsWeb.AgentScope.agents(conn)) do
-      nil -> {:error, :not_found}
-      credential -> {:ok, credential}
+    account_id = conn.assigns.current_account.id
+
+    case Credentials.get_credential(account_id, id, NornsWeb.AgentScope.agents(conn)) do
+      nil ->
+        with prefix when is_binary(prefix) <- people_prefix(conn),
+             %Credential{person: person} = credential <- Credentials.get_credential(account_id, id),
+             true <- is_binary(person) and String.starts_with?(person, prefix) do
+          {:ok, credential}
+        else
+          _ -> {:error, :not_found}
+        end
+
+      credential ->
+        {:ok, credential}
     end
   end
 
@@ -113,6 +167,7 @@ defmodule NornsWeb.CredentialController do
       name: c.name,
       kind: Credential.kind(c),
       agent_id: c.agent_id,
+      person: c.person,
       hosts: c.hosts,
       oauth_provider: c.oauth_provider,
       secret_set: c.secret != nil,

@@ -115,6 +115,9 @@ defmodule NornsWeb.CredentialsLive do
               <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">
                 <%= if c.agent_id, do: @agent_names[c.agent_id] || "agent #{c.agent_id}", else: "every agent" %>
               </span>
+              <span :if={c.person} class="font-mono text-xs text-gray-500 border border-gray-300 dark:border-gray-700 rounded px-1.5">
+                only for <%= c.person %>
+              </span>
               <span class="text-xs text-gray-500">last used <%= ago(c.last_used_at) %></span>
               <button phx-click="delete" phx-value-id={c.id}
                 data-confirm={"Delete #{c.name}? Tools using it fail on their next request."}
