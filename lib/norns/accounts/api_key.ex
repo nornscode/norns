@@ -29,6 +29,10 @@ defmodule Norns.Accounts.ApiKey do
     `"<key name>:<their id>"`, instead of the key. Name such a key once and
     keep the name: the people's ids hang off it.
 
+    And `"mints_creator_keys" => true`, for an app that gives each of its
+    users a creator key of their own: it may make creator keys, and see,
+    replace and revoke the ones it made (`/api/v2/creator_keys`).
+
     * `worker` — `%{"kind" => "worker", "gard_id" => id, "capabilities" =>
       [...]}`. A worker running inside a gard needs a key to join, and a
       command the subagent runs on that machine as the worker's user can read
@@ -48,6 +52,8 @@ defmodule Norns.Accounts.ApiKey do
   import Ecto.Changeset
 
   @kinds ~w(api worker)
+  # What an api key may do beyond its agents, each off unless set.
+  @flags ~w(acts_for_people mints_creator_keys)
   @capabilities ~w(llm tools)
 
   schema "api_keys" do
@@ -56,6 +62,9 @@ defmodule Norns.Accounts.ApiKey do
     field :token, :string, virtual: true, redact: true
     field :token_hash, :binary, redact: true
     field :scope, :map
+    # The key that made this one, for a creator key an app made for one of
+    # its users (`mints_creator_keys`).
+    field :minted_by_key_id, :id
 
     belongs_to :account, Norns.Accounts.Account
 
@@ -69,7 +78,7 @@ defmodule Norns.Accounts.ApiKey do
     |> validate_length(:name, min: 1, max: 100)
     |> validate_scope()
     |> put_token()
-    |> unique_constraint([:account_id, :name], message: "a key with this name already exists")
+    |> unique_constraint([:account_id, :name], error_key: :name, message: "a key with this name already exists")
     |> unique_constraint(:token_hash)
   end
 
@@ -97,6 +106,15 @@ defmodule Norns.Accounts.ApiKey do
   """
   def acts_for_people?(%__MODULE__{scope: %{"kind" => "api", "acts_for_people" => true}}), do: true
   def acts_for_people?(_key), do: false
+
+  @doc """
+  Whether this key may make creator keys (`mints_creator_keys`): an app
+  that gives each of its users their own creator key. It sees, replaces and
+  revokes only the keys it made (`minted_by_key_id`), and can't make any
+  other kind.
+  """
+  def mints_creator_keys?(%__MODULE__{scope: %{"kind" => "api", "mints_creator_keys" => true}}), do: true
+  def mints_creator_keys?(_key), do: false
 
   @doc "Whether this is an api key over every agent: the account's full power."
   def full?(key), do: agents(key) == :all
@@ -153,11 +171,19 @@ defmodule Norns.Accounts.ApiKey do
         other -> normalize_agents(other)
       end
 
-    case {agents, Map.get(scope, "acts_for_people", false)} do
-      {:error, _} -> {:error, "agents must be \"all\", \"created\" or a non-empty list of agent ids"}
-      {{:ok, agents}, true} -> {:ok, %{"kind" => "api", "agents" => agents, "acts_for_people" => true}}
-      {{:ok, agents}, false} -> {:ok, %{"kind" => "api", "agents" => agents}}
-      {_, _} -> {:error, "acts_for_people must be true or false"}
+    flags = Map.new(@flags, &{&1, Map.get(scope, &1, false)})
+
+    cond do
+      agents == :error ->
+        {:error, "agents must be \"all\", \"created\" or a non-empty list of agent ids"}
+
+      bad = Enum.find(@flags, &(not is_boolean(flags[&1]))) ->
+        {:error, "#{bad} must be true or false"}
+
+      true ->
+        {:ok, agents} = agents
+        on = flags |> Enum.filter(fn {_flag, v} -> v end) |> Map.new()
+        {:ok, Map.merge(%{"kind" => "api", "agents" => agents}, on)}
     end
   end
 
@@ -197,6 +223,12 @@ defmodule Norns.Accounts.ApiKey do
     scope
     |> Map.put("gard_id", gard_id)
     |> Map.put("capabilities", capabilities)
+  end
+
+  @doc "A new token for the same key: its Agents and name stay, the old token stops working."
+  def rotate_changeset(%__MODULE__{} = key) do
+    token = if kind(key) == "worker", do: "nrnw_" <> random(), else: "nrn_" <> random()
+    key |> change(token: token, token_hash: hash(token))
   end
 
   @doc "What the table keeps of a token: its SHA-256."

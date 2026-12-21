@@ -1061,6 +1061,97 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /keys/{name}/rotate:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: rotateApiKey
+      summary: Replace a key's token
+      description: >-
+        The key keeps its name, scope and Agents; the old token stops
+        working at once. The new `token` is shown only in this response.
+      tags: [Workers]
+      responses:
+        "200":
+          description: The key, with its new one-time token
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /creator_keys:
+    get:
+      operationId: listCreatorKeys
+      summary: The creator keys this key made
+      description: >-
+        For an app's key with `mints_creator_keys: true` in its scope (403
+        otherwise). The app gives each of its users a creator key of their
+        own, so Norns keeps one user's Agents from another's.
+      tags: [Agents]
+      responses:
+        "200":
+          description: Keys this key made
+    post:
+      operationId: createCreatorKey
+      summary: Make a creator key for one of the app's users
+      description: >-
+        The new key's scope is `{kind: api, agents: created}`. Its `token`
+        is shown only in this response.
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  description: Unique within the account.
+      responses:
+        "201":
+          description: Created, with the one-time token
+        "422":
+          description: Validation error
+
+  /creator_keys/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: revokeCreatorKey
+      summary: Revoke a creator key this key made
+      description: Its Agents are left to the account's admin keys.
+      tags: [Agents]
+      responses:
+        "204":
+          description: Revoked
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /creator_keys/{name}/rotate:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: rotateCreatorKey
+      summary: Replace a creator key's token, keeping its Agents
+      tags: [Agents]
+      responses:
+        "200":
+          description: The key, with its new one-time token
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /agents:
     get:
       operationId: listAgents
