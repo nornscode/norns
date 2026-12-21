@@ -667,7 +667,11 @@ defmodule Norns.Goals do
         end)
         |> Repo.transaction()
         |> case do
-          {:ok, %{status: g}} -> {:ok, describe(broadcast(reload(g)))}
+          {:ok, %{status: g}} ->
+            g = broadcast(reload(g))
+            if report, do: announce_report(g, report, run_id)
+            {:ok, describe(g)}
+
           {:error, _step, %Ecto.Changeset{} = cs, _} -> already_or_error(goal, cs)
           {:error, _step, reason, _} when is_binary(reason) -> {:error, reason}
           {:error, _step, reason, _} -> {:error, inspect(reason)}
@@ -675,6 +679,43 @@ defmodule Norns.Goals do
       end
     end
   end
+
+  @doc """
+  Fires the `goal.report` event (`Norns.Triggers.fire_event/3`) for a new
+  progress report, so another Agent in the account (a personal assistant
+  that talks to the owner) can pass it on. Its payload: `goal_id`, `title`,
+  `agent` (slug), `agent_name`, `report`, `metric` (name, value, target,
+  unit, when the goal has one), `url` (the goal's dashboard page) and
+  `run_id`. An event trigger can narrow by `agent` with `event_filter`.
+  """
+  def announce_report(%Goal{} = goal, text, run_id \\ nil) do
+    agent = Norns.Agents.get_agent(goal.account_id, goal.agent_id)
+    slug = agent && agent.slug
+
+    payload =
+      %{
+        "goal_id" => goal.id,
+        "title" => goal.title,
+        "agent" => slug,
+        "agent_name" => agent && agent.name,
+        "report" => text,
+        "url" => slug && "#{Norns.OAuth.base_url()}/agents/#{slug}/goals/#{goal.id}",
+        "run_id" => run_id
+      }
+      |> put_some("metric", report_metric(goal))
+
+    Norns.Triggers.fire_event(goal.account_id, "goal.report", payload)
+  rescue
+    e ->
+      require Logger
+      Logger.warning("goal.report event for goal #{goal.id} failed: #{Exception.message(e)}")
+      :error
+  end
+
+  defp report_metric(%Goal{metric: %{} = m} = goal),
+    do: %{"name" => m["name"], "unit" => m["unit"], "target" => m["target"], "value" => goal.metric_value}
+
+  defp report_metric(_), do: nil
 
   @doc """
   The `milestone_complete` built-in: mark a pending milestone done, with the

@@ -43,6 +43,40 @@ defmodule Norns.GoalsTest do
     run
   end
 
+  test "a new progress report fires goal.report for other Agents to pass on", %{account: a, subagent: s} do
+    {:ok, goal} = Goals.create_goal(a.id, s, goal_attrs(), "anson")
+    helper = create_subagent(a, %{name: "assistant"})
+
+    {:ok, trigger} =
+      Norns.Triggers.create_trigger(%{
+        account_id: a.id,
+        subagent_id: helper.id,
+        name: "goal reports",
+        kind: "event",
+        event: "goal.report",
+        message: "Goal update for the owner."
+      })
+
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{helper.id}")
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "passed on"}], stop_reason: "end_turn"}])
+
+    run = make_run(a, s)
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "r1"}, goal, %{"report" => "Up to 120. Waiting on you: PR 9.", "metric_value" => 120})
+
+    assert_receive {:completed, _}, 5000
+    [fired] = Runs.list_runs(helper.id)
+    assert fired.trigger_type == "event"
+    msg = fired.input["user_message"]
+    assert msg =~ "Goal update for the owner."
+    assert msg =~ "Up to 120. Waiting on you: PR 9."
+    assert msg =~ "/goals/#{goal.id}"
+    assert Norns.Triggers.get_trigger(a.id, trigger.id).last_fired_at
+
+    # A note alone fires nothing.
+    {:ok, _} = Goals.tool_update(%{run: run, tool_call_id: "n1"}, goal, %{"note" => "quiet"})
+    assert length(Runs.list_runs(helper.id)) == 1
+  end
+
   describe "create_goal/4" do
     test "sets a goal with its milestones and logs it", %{account: a, subagent: s} do
       assert {:ok, goal} = Goals.create_goal(a.id, s, goal_attrs(), "anson")
