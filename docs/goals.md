@@ -61,7 +61,7 @@ do that through the API, MCP or the dashboard.
 
 `goal_update` also takes a `report`: a few plain lines for people (what got
 done, what waits on them, what is blocked). The goal page shows the latest
-one at the top. Each new report fires the `goal.report` event (payload:
+one at the top. Each new report publishes the `goal.report` event (`docs/events.md`; payload:
 `goal_id`, `title`, `agent`, `agent_name`, `report`, `metric`, `url`,
 `run_id`), so an event trigger on another Agent in the account, such as a
 personal assistant, can pass it on to the owner. `event_filter` on `agent`

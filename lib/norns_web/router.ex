@@ -25,6 +25,7 @@ defmodule NornsWeb.Router do
       live "/", AgentsLive
       live "/agents/:agent", AgentLive
       live "/goals", GoalsLive
+      live "/events", EventsLive
       live "/agents/:agent/goals/:id", GoalLive
       live "/subagents", SubagentsLive
       live "/subagents/:id", SubagentLive
@@ -197,6 +198,7 @@ defmodule NornsWeb.Router do
     # Inbound events: a name and a payload, fanned out to the account's event
     # triggers. Authenticated like the rest; a public, per-token door for
     # third-party services is /hooks.
+    get "/events", EventController, :index
     post "/events", EventController, :create
 
     # Hook management. No collision with public ingest: ingest is POST

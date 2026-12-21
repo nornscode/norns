@@ -142,7 +142,7 @@ defmodule NornsWeb.AgentLive do
 
     <.model_keys_section agent={@agent} keys={@model_keys} adding={@adding_key} error={@key_error} />
 
-    <.asks_section :if={@doors != [] or @incoming != [] or @outgoing != []} doors={@doors} incoming={@incoming} outgoing={@outgoing} others={@others} error={@grant_error} />
+    <.asks_section :if={@doors != [] or @incoming != [] or @outgoing != [] or @others != []} doors={@doors} incoming={@incoming} outgoing={@outgoing} others={@others} error={@grant_error} />
 
     <.tools_section :if={@tools.packs != [] or @tools.open != []} tools={@tools} agent={@agent} />
 
@@ -656,7 +656,7 @@ defmodule NornsWeb.AgentLive do
   defp asks_section(assigns) do
     ~H"""
     <div id="agent-asks" class="mt-8">
-      <h2 class="section-title">Asks from other agents</h2>
+      <h2 class="section-title">Other agents</h2>
       <p class="text-xs text-gray-500 mb-2">
         <%= if @doors == [] do %>
           No doors. Declare <code>doors</code> in the definition to let other agents ask this one.
@@ -668,44 +668,47 @@ defmodule NornsWeb.AgentLive do
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
         <div id="grants-in" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
-          <div class="stat-label mb-1">May ask this agent</div>
+          <div class="stat-label mb-1">May ask this agent, or get its events</div>
           <p :if={@incoming == []} class="text-xs text-gray-500">Nobody yet.</p>
           <div :for={g <- @incoming} id={"grant-#{g.id}"} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
             <.link navigate={"/agents/#{g.from_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.from_agent.name %></.link>
-            <span class="text-xs text-gray-500">at <%= g.door %></span>
+            <span class="text-xs text-gray-500"><%= grant_label(g.door) %></span>
             <span :if={g.expires_at} class="text-xs text-gray-500">until <.local_time id={"grant-#{g.id}-exp"} at={g.expires_at} /></span>
-            <button phx-click="revoke_grant" phx-value-id={g.id} data-confirm={"Stop #{g.from_agent.name} asking at #{g.door}?"}
+            <button phx-click="revoke_grant" phx-value-id={g.id} data-confirm={"Revoke #{g.from_agent.name}: #{grant_label(g.door)}?"}
               class="ml-auto text-xs text-red-600 hover:text-red-700">revoke</button>
           </div>
-          <form :if={@doors != [] and @others != []} id="grant-form" phx-submit="add_grant" class="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-gray-200 dark:border-gray-800">
+          <form :if={@others != []} id="grant-form" phx-submit="add_grant" class="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-gray-200 dark:border-gray-800">
             <select name="from" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white">
               <option :for={a <- @others} value={a.slug}><%= a.name %></option>
             </select>
-            <span class="text-xs text-gray-500">at</span>
             <select name="door" class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-xs text-gray-900 dark:text-white">
-              <option :for={d <- @doors} value={d["name"]}><%= d["name"] %></option>
+              <option :for={d <- @doors} value={d["name"]}>asks at <%= d["name"] %></option>
+              <option value="events">gets its events</option>
             </select>
             <button type="submit" class="text-xs bg-gray-900 dark:bg-white text-white dark:text-gray-950 font-medium px-3 py-1 rounded">Grant</button>
           </form>
         </div>
 
         <div id="grants-out" class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2">
-          <div class="stat-label mb-1">This agent may ask</div>
+          <div class="stat-label mb-1">This agent may ask, or gets events from</div>
           <p :if={@outgoing == []} class="text-xs text-gray-500">No other agent has granted it access.</p>
           <div :for={g <- @outgoing} class="flex flex-wrap items-center gap-x-2 text-sm py-0.5">
             <.link navigate={"/agents/#{g.to_agent.slug}"} class="text-gray-900 dark:text-white hover:underline"><%= g.to_agent.name %></.link>
-            <span class="text-xs text-gray-500">at <%= g.door %></span>
+            <span class="text-xs text-gray-500"><%= grant_label(g.door) %></span>
             <span :if={g.expires_at} class="text-xs text-gray-500">until <.local_time id={"grant-out-#{g.id}-exp"} at={g.expires_at} /></span>
           </div>
         </div>
       </div>
       <div :if={@error} class="bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-1.5 rounded mt-2 text-xs max-w-3xl"><%= @error %></div>
       <p class="text-xs text-gray-500 mt-2">
-        A subagent asks with the <code>ask_agent</code> built-in, which it gets only by naming it in <code>builtins</code>. The door's run acts for whoever the asking run acts for.
+        A subagent asks with the <code>ask_agent</code> built-in and publishes with <code>publish</code>; it gets each only by naming it in <code>builtins</code>. The door's run acts for whoever the asking run acts for. An agent with "gets its events" can subscribe to this agent's events with an event trigger; see <.link navigate="/events" class="underline">events</.link>.
       </p>
     </div>
     """
   end
+
+  defp grant_label("events"), do: "gets its events"
+  defp grant_label(door), do: "asks at #{door}"
 
   attr :tools, :map, required: true
   attr :agent, :map, required: true

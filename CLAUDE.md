@@ -36,6 +36,7 @@ lib/norns/
   connections/      — Connection + Message schemas, Vault, Router (inbound), Outbound (replies), Gateways, Catalog
   credentials/      — Credential schema; Credentials context (secrets kept in core, stand-ins for tool tasks)
   oauth.ex, oauth/  — Personal sign-ins: OAuth apps, per-person grants keyed by the run's verified caller, sign-in links, refresh (docs/user-oauth.md)
+  events.ex, events/ — The event bus: events log, deliveries that wait for a busy subscriber, the `publish` built-in (docs/events.md)
   triggers/         — Trigger schema + context (cron schedules in a time zone, one-time triggers, and event subscriptions, that start runs)
   schedules.ex      — Schedules a subagent makes for itself (the `schedule` built-ins), with per-Agent limits
   goals.ex, goals/  — Goals a subagent works toward over many runs: milestones, status note, metric, log (docs/goals.md)
@@ -89,7 +90,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 ## Conventions
 
 - The orchestrator NEVER executes anything — all work goes through connected workers
-- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`, the opt-in `ask_agent` for asking another Agent through a grant, `find_tools` for a subagent whose tools load on demand, and the goal tools `goal_read`, `goal_update`, `milestone_complete`, offered while the subagent has an active goal, and `milestone_verdict` for a goal's checker) are intercepted by the orchestrator; all other tools are defined and registered by workers
+- Built-in tools (`wait`, `ask_human`, `launch_agent`, `list_agents`, `inspect_run`, the history tools `history_describe`, `history_search`, `history_query`, the self-scheduling tools `schedule`, `list_schedules`, `cancel_schedule`, the opt-in `ask_agent` for asking another Agent through a grant, the opt-in `publish` for the event bus, `find_tools` for a subagent whose tools load on demand, and the goal tools `goal_read`, `goal_update`, `milestone_complete`, offered while the subagent has an active goal, and `milestone_verdict` for a goal's checker) are intercepted by the orchestrator; all other tools are defined and registered by workers
 - Code mode (`run_code`, `Norns.Tools.Code`) runs a model-written program on a code worker; every tool call the program makes is a normal core-dispatched call tagged `parent_tool_call_id`, and the program resumes by replay against that journal
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`

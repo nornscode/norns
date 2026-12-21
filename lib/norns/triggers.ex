@@ -12,7 +12,8 @@ defmodule Norns.Triggers do
   or after its `fire_at`, then is disabled. A busy conversation does not
   lose it: it is tried again each minute, for up to a day.
 
-  Events come from outside: `POST /api/v2/events` calls `fire_event/3`, and
+  Events come from agents (the `publish` built-in), from Norns itself and from
+  outside (`POST /api/v2/events`); all go through `Norns.Events.publish/4`, and
   every enabled event trigger in the account subscribed to that name (and
   whose filter the payload matches) starts a run with
   `trigger_type: "event"`. Norns does not know what an event means; a phone
@@ -258,53 +259,61 @@ defmodule Norns.Triggers do
   end
 
   @doc """
-  Deliver the event `name` with `payload` (a string-keyed map) to `account_id`
-  (only to the triggers of subagents in `agents`, an agent scope):
-  every enabled event trigger subscribed to `name` whose `event_filter`
-  matches the payload starts a run with the trigger's message, rendered
-  against the payload.
+  Publish the event `name` with `payload` (a string-keyed map) from the API to
+  `account_id`, reaching only the triggers of subagents in `agents` (an agent
+  scope). Delegates to `Norns.Events.publish/4`: the event is logged, every
+  enabled event trigger whose `event_filter` matches starts a run with its
+  rendered message, and a trigger whose conversation is busy (or whose Agent or
+  goal is paused) gets a delivery that waits and is retried.
 
-  Returns `{:ok, %{fired: [%{trigger_id:, run_id:}], skipped: [%{trigger_id:,
-  reason:}]}}`, or `{:error, :invalid_event}` for a malformed name. A trigger
-  whose conversation is busy is skipped with reason `"busy"`, as a schedule
-  is: an event is not a person, and must not land as the answer to an open
-  question. No subscriber is not an error.
+  Returns `{:ok, %{event_id:, fired:, queued:, skipped:}}`, or
+  `{:error, :invalid_event}` for a malformed name. No subscriber is not an error.
   """
-  def fire_event(account_id, name, payload, agents \\ :all)
+  def fire_event(account_id, name, payload, agents \\ :all) do
+    Norns.Events.publish(account_id, name, payload, source: "api", agents: agents)
+  end
 
-  def fire_event(account_id, name, payload, agents) when is_map(payload) do
-    if Trigger.valid_event_name?(name) do
-      triggers =
-        from(t in Trigger,
-          where: t.account_id == ^account_id and t.kind == "event" and t.event == ^name and t.enabled == true,
-          order_by: t.id
-        )
-        |> live()
-        |> Norns.Agents.scope_by_subagent(agents)
-        |> Repo.all()
+  @doc """
+  The enabled, live event triggers in `account_id` (within `agents`, an
+  agent scope) subscribed to `name` whose filter `payload` matches, with
+  their subagent's `agent_id`: `[{trigger, agent_id}]`.
+  """
+  def subscribers(account_id, name, payload, agents \\ :all) do
+    from(t in Trigger,
+      where: t.account_id == ^account_id and t.kind == "event" and t.event == ^name and t.enabled == true,
+      order_by: t.id
+    )
+    |> live()
+    |> Norns.Agents.scope_by_subagent(agents)
+    |> select([t, s], {t, s.agent_id})
+    |> Repo.all()
+    |> Enum.filter(fn {t, _} -> filter_matches?(t.event_filter, payload) end)
+  end
 
-      result =
-        triggers
-        |> Enum.filter(&filter_matches?(&1.event_filter, payload))
-        |> Enum.reduce(%{fired: [], skipped: []}, fn trigger, acc ->
-          case start_run(trigger, render_message(trigger, name, payload)) do
-            {:ok, run_id} ->
-              mark_fired(trigger)
-              %{acc | fired: acc.fired ++ [%{trigger_id: trigger.id, run_id: run_id}]}
+  @doc """
+  Start `trigger`'s run for the event `name` with `payload`. `{:ok, run_id}`,
+  or `{:error, reason}`: `:busy`, `:agent_paused`, `:goal_paused` (try again
+  later) or another reason. `Norns.Events` calls this for each delivery.
+  """
+  def deliver_event(%Trigger{} = trigger, name, payload) do
+    case start_run(trigger, render_message(trigger, name, payload)) do
+      {:ok, run_id} ->
+        mark_fired(trigger)
+        {:ok, run_id}
 
-            {:error, reason} ->
-              Logger.warning("Event trigger #{trigger.id} (#{trigger.name}) did not fire: #{inspect(reason)}")
-              %{acc | skipped: acc.skipped ++ [%{trigger_id: trigger.id, reason: skip_reason(reason)}]}
-          end
-        end)
-
-      {:ok, result}
-    else
-      {:error, :invalid_event}
+      {:error, reason} ->
+        Logger.info("Event trigger #{trigger.id} (#{trigger.name}) did not fire: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
-  def fire_event(_account_id, _name, _payload, _agents), do: {:error, :invalid_event}
+  @doc "Whether `trigger` can still take an event: enabled, and its subagent and Agent not archived."
+  def live?(%Trigger{id: id}) do
+    from(t in Trigger, where: t.id == ^id and t.enabled == true) |> live() |> Repo.exists?()
+  end
+
+  @doc "A short word for why a delivery did not start a run."
+  def skip_word(reason), do: skip_reason(reason)
 
   @doc """
   The message an event trigger starts its run with: `{{dot.path}}` replaced
