@@ -49,10 +49,37 @@ defmodule Norns.Subagents.ContextWindowTest do
     ]
 
     # A window of two would cut at the second result; it backs up to the call.
+    # The task ("go") is kept in front of it.
     assert ContextWindow.drop(messages, 2) == 1
-    assert hd(ContextWindow.apply(messages, 2)).role == "assistant"
+    assert Enum.map(ContextWindow.apply(messages, 2), & &1.role) == ["user", "assistant", "tool", "tool", "assistant"]
     assert ContextWindow.pair_boundary(messages, 2) == 1
     assert ContextWindow.pair_boundary(messages, 4) == 4
     assert ContextWindow.pair_boundary(messages, 0) == 0
+  end
+
+  test "the task stays at the front when a run's tool calls fill the window" do
+    earlier = Enum.map(1..6, &%{role: "assistant", content: "old#{&1}"})
+    task = %{role: "user", content: "find shops open Sunday"}
+
+    work =
+      Enum.flat_map(1..15, fn i ->
+        [%{role: "assistant", content: "", tool_calls: [%{id: "t#{i}"}]}, %{role: "tool", tool_call_id: "t#{i}", content: "r#{i}"}]
+      end)
+
+    messages = earlier ++ [task] ++ work
+    sent = ContextWindow.apply(messages, 10)
+
+    assert hd(sent) == task
+    assert tl(sent) == Enum.drop(messages, ContextWindow.drop(messages, 10))
+    assert hd(tl(sent)).role == "assistant"
+
+    # Context handed to a launched run is not the task.
+    inherited = [%{role: "user", kind: "inherited_context", content: "ctx"}] ++ work
+    refute Enum.any?(ContextWindow.apply(inherited, 10), &(&1[:kind] == "inherited_context"))
+  end
+
+  test "the task inside the window is not repeated" do
+    messages = Enum.map(1..30, &%{role: "assistant", content: "a#{&1}"}) ++ [%{role: "user", content: "now"}]
+    assert ContextWindow.apply(messages, 10) == Enum.drop(messages, ContextWindow.drop(messages, 10))
   end
 end

@@ -15,11 +15,36 @@ defmodule Norns.Subagents.ContextWindow do
   from the list its first call was sent, not the whole conversation, so it
   may cut at a different message from then on; it keeps the window all the
   same.
+
+  The newest message from a person is the task the model is working on. When
+  the cut passes it (a run's tool calls have filled the window), it is kept
+  at the front of what is sent: a model that loses it no longer knows what it
+  was asked. It sits where the dropped prefix was, so the list still reads
+  back from the cache between drops.
   """
 
-  @doc "The messages to send: `messages` without the prefix the window has dropped."
+  @doc "The messages to send: `messages` without the prefix the window has dropped, keeping the task."
   @spec apply([map()], pos_integer()) :: [map()]
-  def apply(messages, window), do: Enum.drop(messages, drop(messages, window))
+  def apply(messages, window) do
+    drop = drop(messages, window)
+
+    case task_index(messages) do
+      index when is_integer(index) and index < drop -> [Enum.at(messages, index) | Enum.drop(messages, drop)]
+      _ -> Enum.drop(messages, drop)
+    end
+  end
+
+  # The newest message a person sent: role "user", and not context handed
+  # down to a launched run.
+  defp task_index(messages) do
+    messages
+    |> Enum.with_index()
+    |> Enum.reduce(nil, fn
+      {%{role: "user"} = message, index}, _ when not is_map_key(message, :kind) -> index
+      {%{role: "user", kind: kind}, index}, _ when kind != "inherited_context" -> index
+      _, found -> found
+    end)
+  end
 
   @doc "How many messages the window drops from the front of `messages`."
   @spec drop([map()], pos_integer()) :: non_neg_integer()

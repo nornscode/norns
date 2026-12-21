@@ -585,15 +585,17 @@ defmodule Norns.Subagents.ProcessTest do
       # Step 3's request is built from a 5-message history (user, assistant+tool_use,
       # tool_result, assistant+tool_use, tool_result) with context_window=1 — a naive
       # tail-slice would start on the second tool_result and orphan it. The window
-      # backs up to the pair, so two messages go out, not one.
+      # backs up to the pair, so two messages go out, not one, plus the task
+      # ("Search twice"), which the window keeps at the front.
       third_request = Enum.at(llm_requests, 2)
-      assert third_request.payload["message_count"] == 2
+      assert third_request.payload["message_count"] == 3
 
       # Only the first request logs its messages; what the model saw on step 3
       # is what the worker was sent, in the provider's shape.
       [_, _, third_call] = LLM.calls()
-      [first | _] = third_call.messages
-      assert (first["role"] || first[:role]) == "assistant"
+      [task, second | _] = third_call.messages
+      assert (task["role"] || task[:role]) == "user"
+      assert (second["role"] || second[:role]) == "assistant"
 
       blocks = Enum.flat_map(third_call.messages, fn msg -> List.wrap(msg["content"] || msg[:content]) end)
       tool_use_ids = for %{"type" => "tool_use"} = block <- blocks, do: block["id"]
@@ -635,14 +637,16 @@ defmodule Norns.Subagents.ProcessTest do
       # The history is 1, 3, 5 then 7 messages long. One over the window drops
       # nothing, so step 3 still opens on the user's message and a prompt
       # cache reads steps 1 and 2 back. Three over drops half a window, which
-      # lands on a tool result and backs up to its call: one message goes.
-      assert counts == [1, 3, 5, 6]
+      # lands on a tool result and backs up to its call: the one message that
+      # goes is the task, which the window keeps at the front.
+      assert counts == [1, 3, 5, 7]
 
       [_, second, third, fourth] = LLM.calls()
       role = fn msg -> msg["role"] || msg[:role] end
       assert Enum.map(third.messages, role) |> Enum.take(3) == Enum.map(second.messages, role)
       assert role.(hd(third.messages)) == "user"
-      assert role.(hd(fourth.messages)) == "assistant"
+      assert role.(hd(fourth.messages)) == "user"
+      assert Enum.map(fourth.messages, role) |> Enum.take(5) == Enum.map(third.messages, role)
     end
   end
 
