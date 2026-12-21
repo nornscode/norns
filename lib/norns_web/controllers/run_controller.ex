@@ -12,12 +12,14 @@ defmodule NornsWeb.RunController do
 
     with {:ok, status} <- parse_status(params["status"]),
          {:ok, subagent_id} <- parse_subagent_id(params["subagent_id"]),
+         {:ok, group_id} <- parse_group_id(params["group_id"]),
          {:ok, scope} <- NornsWeb.AgentScope.narrowed(conn, params) do
       runs =
         Runs.list_runs_for_account(account.id,
           limit: limit,
           status: status,
           subagent_id: subagent_id,
+          group_id: group_id,
           outcome: parse_outcome(params["outcome"]),
           agents: scope
         )
@@ -39,6 +41,15 @@ defmodule NornsWeb.RunController do
   defp parse_outcome("none"), do: :none
   defp parse_outcome(label) when is_binary(label), do: label
   defp parse_outcome(_), do: nil
+
+  defp parse_group_id(nil), do: {:ok, nil}
+
+  defp parse_group_id(id) do
+    case Integer.parse(to_string(id)) do
+      {parsed, ""} -> {:ok, parsed}
+      _ -> {:error, "group_id must be an integer"}
+    end
+  end
 
   defp parse_subagent_id(nil), do: {:ok, nil}
 

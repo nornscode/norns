@@ -35,16 +35,19 @@ defmodule Norns.Subagents.Registry do
   @doc """
   Send a message to a running subagent. `{:error, :agent_paused}` while its
   Agent is paused (`Norns.Agents.Control`): nothing new starts then.
+  With `:group_id`, the run joins that run group (`Norns.Runs.Groups`);
+  `{:error, :group_closed}` when the group takes no new runs.
   """
   def send_message(account_id, subagent_id, content, opts \\ []) do
     conversation_key = Keyword.get(opts, :conversation_key) || "run_#{System.unique_integer([:positive])}"
 
     with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
+         :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
          {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
       SubagentProcess.send_message(
         pid,
         content,
-        Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
+        Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
       )
     else
       %Norns.Agents.Agent{} -> {:error, :agent_paused}

@@ -111,6 +111,7 @@ defmodule Norns.Runs do
     |> Norns.Agents.scope_query(Keyword.get(opts, :agents, :all))
     |> maybe_filter(:status, Keyword.get(opts, :status))
     |> maybe_filter(:subagent_id, Keyword.get(opts, :subagent_id))
+    |> maybe_filter(:group_id, Keyword.get(opts, :group_id))
     |> Norns.Runs.Outcomes.filter(Keyword.get(opts, :outcome))
     |> order_by([r], desc: r.inserted_at)
     |> limit(^limit)
