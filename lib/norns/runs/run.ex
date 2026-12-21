@@ -37,6 +37,8 @@ defmodule Norns.Runs.Run do
     belongs_to :superseded_by_run, Norns.Runs.Run, foreign_key: :superseded_by_run_id
     # The subagent's active goal when the run started (`Norns.Goals`), if any.
     belongs_to :goal, Norns.Goals.Goal
+    # A set of runs listed, capped and cancelled together (`Norns.Runs.Groups`).
+    belongs_to :group, Norns.Runs.Group
     has_many :events, Norns.Runs.RunEvent
 
     timestamps(type: :utc_datetime_usec)
@@ -44,10 +46,11 @@ defmodule Norns.Runs.Run do
 
   def changeset(run, attrs) do
     run
-    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :caller, :superseded_by_run_id, :goal_id])
+    |> cast(attrs, [:account_id, :subagent_id, :conversation_id, :status, :trigger_type, :input, :output, :failure_metadata, :input_tokens, :output_tokens, :parent_run_id, :depth, :gard_id, :origin_run_id, :origin, :caller, :superseded_by_run_id, :goal_id, :group_id])
     |> validate_required([:account_id, :subagent_id, :status, :trigger_type])
     |> put_agent_from_subagent()
     |> put_goal_from_subagent()
+    |> put_group_from_parent()
     |> validate_inclusion(:status, ["pending", "running", "waiting", "completed", "failed", "superseded"])
     |> validate_number(:depth, greater_than_or_equal_to: 0)
     |> foreign_key_constraint(:subagent_id)
@@ -55,6 +58,7 @@ defmodule Norns.Runs.Run do
     |> foreign_key_constraint(:parent_run_id)
     |> foreign_key_constraint(:origin_run_id)
     |> foreign_key_constraint(:conversation_id)
+    |> foreign_key_constraint(:group_id)
     |> foreign_key_constraint(:account_id)
   end
 
@@ -85,6 +89,21 @@ defmodule Norns.Runs.Run do
   end
 
   defp put_goal_from_subagent(changeset), do: changeset
+
+  # A child launched by a run in a group joins that group, so the group's
+  # cap and cancel cover the whole tree under it.
+  defp put_group_from_parent(%{data: %{id: nil}} = changeset) do
+    with nil <- get_field(changeset, :group_id),
+         parent_id when not is_nil(parent_id) <- get_field(changeset, :parent_run_id),
+         group_id when not is_nil(group_id) <-
+           Norns.Repo.one(from(r in __MODULE__, where: r.id == ^parent_id, select: r.group_id)) do
+      put_change(changeset, :group_id, group_id)
+    else
+      _ -> changeset
+    end
+  end
+
+  defp put_group_from_parent(changeset), do: changeset
 
   defp parent_goal_id(changeset) do
     case get_field(changeset, :parent_run_id) do

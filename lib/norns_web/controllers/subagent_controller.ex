@@ -124,14 +124,19 @@ defmodule NornsWeb.SubagentController do
     with {:ok, opts} <- put_input_policy_opt(opts, Map.get(params, "input_policy")),
          {:ok, subagent} <- fetch_subagent(conn, subagent_id),
          {:ok, opts} <- put_gard_opt(opts, subagent, Map.get(params, "gard_id")),
+         {:ok, opts} <- put_group_opt(opts, subagent, Map.get(params, "group_id")),
          {:ok, origin} <- origin(conn, subagent, params) do
       case Registry.send_message(account.id, subagent.id, content, Keyword.put(opts, :origin, origin)) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
         {:error, :busy} -> conn |> put_status(409) |> json(%{error: "subagent is busy"})
         {:error, :agent_paused} -> conn |> put_status(409) |> json(%{error: "agent_paused", message: "its Agent is paused"})
+        {:error, :group_closed} -> conn |> put_status(409) |> json(%{error: "group_closed", message: "the run group takes no new runs"})
         {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
       end
     else
+      {:error, :group_not_found} ->
+        conn |> put_status(422) |> json(%{error: %{group_id: ["is not a run group of this subagent's agent"]}})
+
       {:error, :caller_not_allowed} ->
         conn
         |> put_status(403)
@@ -155,6 +160,19 @@ defmodule NornsWeb.SubagentController do
 
   def send_message(conn, %{"subagent_id" => _}) do
     conn |> put_status(422) |> json(%{error: "missing required field: content"})
+  end
+
+  # A run group must be in the subagent's own Agent (`Norns.Runs.Groups`).
+  defp put_group_opt(opts, _subagent, nil), do: {:ok, opts}
+
+  defp put_group_opt(opts, subagent, group_id) do
+    with {n, ""} <- Integer.parse(to_string(group_id)),
+         %Norns.Runs.Group{agent_id: agent_id} when agent_id == subagent.agent_id <-
+           Norns.Runs.Groups.get_group(subagent.account_id, n) do
+      {:ok, Keyword.put(opts, :group_id, n)}
+    else
+      _ -> {:error, :group_not_found}
+    end
   end
 
   # A gard id from another account or agent (or a typo) would create a run no

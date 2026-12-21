@@ -141,6 +141,16 @@ defmodule NornsWeb.Router do
     post "/agents/:agent/grants", AgentController, :create_grant
     delete "/agents/:agent/grants/:id", AgentController, :revoke_grant
 
+    # Run groups: a set of runs listed, capped and cancelled together
+    # (Norns.Runs.Groups), for services built on Norns.
+    get "/agents/:agent/groups", RunGroupController, :index
+    post "/agents/:agent/groups", RunGroupController, :create
+    get "/agents/:agent/groups/:id", RunGroupController, :show
+    patch "/agents/:agent/groups/:id", RunGroupController, :update
+    get "/agents/:agent/groups/:id/runs", RunGroupController, :runs
+    post "/agents/:agent/groups/:id/close", RunGroupController, :close
+    post "/agents/:agent/groups/:id/cancel", RunGroupController, :cancel
+
     # Goals: what a subagent works toward over many runs, its milestones,
     # status note and log (Norns.Goals).
     get "/agents/:agent/goals", GoalController, :index

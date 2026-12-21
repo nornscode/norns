@@ -125,6 +125,7 @@ defmodule Norns.Runs.RunWebhooks do
       subagent_id: run.subagent_id,
       conversation_id: run.conversation_id,
       trigger_type: run.trigger_type,
+      group_id: Map.get(run, :group_id),
       status: status(type)
     }
 

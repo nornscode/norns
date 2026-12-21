@@ -29,6 +29,32 @@ defmodule NornsWeb.JSON do
     }
   end
 
+  def run_group(group, opts \\ []) do
+    base = %{
+      id: group.id,
+      agent_id: group.agent_id,
+      name: group.name,
+      status: group.status,
+      budget_usd: group.budget_usd && Decimal.to_string(group.budget_usd, :normal),
+      metadata: group.metadata || %{},
+      created_by: group.created_by,
+      closed_at: group.closed_at,
+      inserted_at: group.inserted_at
+    }
+
+    if Keyword.get(opts, :detail, false) do
+      %{usd: spent, unpriced: unpriced} = Norns.Runs.Groups.spend(group)
+
+      Map.merge(base, %{
+        runs: Norns.Runs.Groups.counts(group),
+        spent_usd: spent |> Decimal.round(4) |> Decimal.to_string(:normal),
+        unpriced: unpriced
+      })
+    else
+      base
+    end
+  end
+
   def run(run) do
     %{
       id: run.id,
@@ -43,6 +69,7 @@ defmodule NornsWeb.JSON do
       definition_version: run.definition_version,
       depth: run.depth,
       gard_id: run.gard_id,
+      group_id: run.group_id,
       status: run.status,
       trigger_type: run.trigger_type,
       input: run.input,

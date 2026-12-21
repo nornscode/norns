@@ -95,7 +95,7 @@ defmodule Norns.Subagents.Process do
   def send_message(pid, content, opts \\ []) when not is_nil(content) do
     lineage =
       opts
-      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy])
+      |> Keyword.take([:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
       |> Keyword.put_new(:depth, 0)
 
     GenServer.call(pid, {:send_message, content, lineage}, 10_000)
@@ -435,6 +435,9 @@ defmodule Norns.Subagents.Process do
 
       over = goal_over_budget(state) ->
         {:noreply, fail_goal_over_budget(state, over)}
+
+      over = group_over_budget(state) ->
+        {:noreply, fail_group_over_budget(state, over)}
 
       refusal = limits_refusal(state) ->
         {:noreply, fail_refused(state, refusal)}
@@ -2834,6 +2837,34 @@ defmodule Norns.Subagents.Process do
     state
   end
 
+  # The run's group against its budget (`Norns.Runs.Groups`), over the
+  # group's whole life.
+  defp group_over_budget(%{run: %{group_id: group_id}}) when is_integer(group_id) do
+    case Norns.Runs.Groups.check_budget(group_id) do
+      {:over, over} -> over
+      :ok -> nil
+    end
+  end
+
+  defp group_over_budget(_state), do: nil
+
+  # The run fails and the group stops taking runs. Other runs in the group
+  # fail at their own next LLM call; the service that owns the group decides
+  # what to do next (raise the budget, or give up).
+  defp fail_group_over_budget(state, over) do
+    error = Errors.classify({:policy, :budget_exceeded, Norns.Runs.Groups.budget_message(over)})
+
+    details = %{
+      group_id: over.group.id,
+      budget_usd: Decimal.to_string(over.budget, :normal),
+      spent_usd: Decimal.to_string(Decimal.round(over.spent, 4), :normal)
+    }
+
+    state = complete_with_error(state, %{error | details: details}, "terminal")
+    Task.start(fn -> Norns.Runs.Groups.mark_over_budget(over) end)
+    state
+  end
+
   # How many steps in a row, ending with the latest, asked for the same tool
   # calls with the same arguments. A run that keeps doing exactly the same
   # thing is stuck; it fails at `loop_guard_repeats/0` instead of spending
@@ -3206,7 +3237,8 @@ defmodule Norns.Subagents.Process do
         gard_id: gard_id,
         origin: Keyword.get(opts, :origin, %{}),
         origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"]),
-        caller: caller_for(Keyword.get(opts, :origin, %{}))
+        caller: caller_for(Keyword.get(opts, :origin, %{})),
+        group_id: Keyword.get(opts, :group_id)
       })
 
     append(run, Events.run_started())

@@ -1,8 +1,39 @@
 # Decision Log
 
-Last updated: 2026-12-18
+Last updated: 2026-12-21
 
 ## Product Decisions
+
+### What belongs in core: lifecycle, not choreography (2026-12-20)
+
+Core is the runtime. It owns what has to hold however the agents reason:
+the lifecycle of runs (the event log, crash recovery, waking on triggers,
+schedules and front doors), identity and policy (Agents, verified callers,
+grants, pause, spend caps), and the primitives agents coordinate through
+(`launch_agent`, `ask_agent`, `ask_human`, goals as data, outcomes,
+history). How agents work together (roles, planners and executors, debate,
+how a goal is split into tasks, swarm boards) lives above core: in SDK
+libraries, in tool packs and their workers, or in agents running on Norns.
+
+The test for a new core feature: does it have to hold when nobody is
+watching and no worker is up (a cap, a cancel, a durable wait), and would
+more than one coordination style use it? If yes, core. If it is one way of
+coordinating, it is built on Norns, not in it.
+
+Swarms were the first case. The proposed swarm board (items, leases, joins,
+checker) moved out of core into a separate service. Core gained only run
+groups with a spend cap (below), which any batch, import or swarm needs.
+
+### Run groups (built 2026-12-21)
+
+A run group is a set of runs in one Agent that can be listed, capped and
+cancelled together (`Norns.Runs.Groups`, `docs/run-groups.md`). A run joins
+one when its message names `group_id`, and its children join with it. The
+group's `budget_usd` is checked before every LLM call of every run in it,
+from the same usage and prices as the Agent caps; at or over it the run
+fails `budget_exceeded` and the group stops taking runs, without pausing the
+Agent. Cancelling a group cancels its runs under way. The cap is in core
+because a service outside it can only react after the money is spent.
 
 ### Code mode: programs call tools through core (built 2026-12-18)
 
