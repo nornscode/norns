@@ -31,6 +31,7 @@ defmodule Norns.Runtime.Events do
   def retry(attrs), do: build("retry", attrs)
   def user_message(attrs), do: build("user_message", attrs)
   def context_compacted(attrs), do: build("context_compacted", attrs)
+  def context_rolled_over(attrs), do: build("context_rolled_over", attrs)
   def run_superseded(attrs), do: build("run_superseded", attrs)
   def supersede_failed(attrs), do: build("supersede_failed", attrs)
 

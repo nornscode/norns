@@ -73,6 +73,13 @@ narrows it to one Agent's goals.
   starts a new conversation (`goal-<id>-<n>`) instead of the trigger's, so
   no conversation grows for weeks. Replies still go where the run's origin
   says. People's messages are not affected.
+- `rollover_at` (default 30,000; 0 is never): when any run of the subagent
+  starts and the history it would carry is estimated at this many tokens or
+  more, it starts over: the goal and its status note carry the state, plus
+  the last few messages from a user turn. The run log gets
+  `context_rolled_over`; older turns stay searchable with the history
+  tools. This is what keeps a standing thread (`fresh_runs: false`) cheap:
+  without it, every step of every run re-reads weeks of history.
 - `budget_usd` is checked before each LLM call of a goal run, over the
   goal's whole life. The log gets a `budget` entry at 50% and 80%. At 100%
   the run fails with `budget_exceeded` and the goal pauses.
@@ -96,8 +103,9 @@ against the goal's budget and shows on the goal page.
 
 Give the lead `fresh_runs: false` and a `context_policy` with compaction so
 its conversation is the goal's ongoing thread: workers' results, the weekly
-review and the person's replies all land there, and compaction keeps it
-small.
+review and the person's replies all land there. Compaction keeps a long
+run small; `rollover_at` keeps the thread from growing across runs, so the
+status note must hold everything the lead needs.
 
 ## Checks and check-ins
 

@@ -7,6 +7,11 @@ defmodule Norns.Goals.Goal do
   target and which way is better) and `metric_value` its latest reading.
   `fresh_runs` (default true): scheduled and event runs start a new
   conversation rather than carrying on the trigger's (`Norns.Triggers`).
+  `rollover_at` (default 30,000; 0 is never): when a run starts in the
+  subagent's conversation and the history it would carry is estimated at
+  this many tokens or more, the run starts over from the goal and its note,
+  keeping only the last few messages (`Norns.Subagents.Process`). Weeks of
+  history otherwise ride along on every step of every run.
 
   `status_note` is the short note the subagent keeps on where things stand;
   every version is kept as a `note` entry.
@@ -31,6 +36,7 @@ defmodule Norns.Goals.Goal do
     field :deadline, :utc_datetime_usec
     field :budget_usd, :decimal
     field :fresh_runs, :boolean, default: true
+    field :rollover_at, :integer, default: 30_000
     field :review_cron, :string
     field :review_timezone, :string
     field :public_token, :string
@@ -59,7 +65,7 @@ defmodule Norns.Goals.Goal do
   @doc "Whether runs still work on the goal (active or paused)."
   def open?(%__MODULE__{status: status}), do: status in @open
 
-  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :status, :status_note, :checker_subagent_id, :review_cron, :review_timezone, :public_tools]
+  @fields [:title, :target, :done_when, :metric, :deadline, :budget_usd, :fresh_runs, :rollover_at, :status, :status_note, :checker_subagent_id, :review_cron, :review_timezone, :public_tools]
 
   def create_changeset(goal, attrs) do
     goal
@@ -100,6 +106,7 @@ defmodule Norns.Goals.Goal do
     |> validate_length(:title, max: 200)
     |> validate_inclusion(:status, @statuses)
     |> validate_number(:budget_usd, greater_than: 0)
+    |> validate_number(:rollover_at, greater_than_or_equal_to: 0)
     |> validate_change(:metric, &validate_metric/2)
     |> validate_change(:review_cron, fn :review_cron, cron ->
       case Oban.Cron.Expression.parse(cron) do

@@ -3219,6 +3219,7 @@ defmodule Norns.Subagents.Process do
     context = Keyword.get(opts, :context)
     gard_id = Keyword.get(opts, :gard_id)
     state = load_conversation_state(state)
+    {state, rollover} = maybe_roll_over(state)
     messages = messages_for_new_run(state, content, context)
 
     input = %{"user_message" => content}
@@ -3247,6 +3248,7 @@ defmodule Norns.Subagents.Process do
       })
 
     append(run, Events.run_started())
+    if rollover, do: append(run, Events.context_rolled_over(rollover))
     {:ok, run} = Runs.update_run(run, %{status: "running"})
 
     # Token counts are per run: the process outlives its runs, so a
@@ -3392,6 +3394,52 @@ defmodule Norns.Subagents.Process do
       %{state | conversation: conversation, messages: Messages.normalize(conversation.messages), summary: conversation.summary}
     end
   end
+
+  # -- Rollover --
+  #
+  # A subagent working on a goal keeps one standing conversation for weeks:
+  # its timer, its children's results and its owner's replies all land there.
+  # Compaction folds history inside a run; it does not stop a thread from
+  # carrying weeks of it into every step of every run. So when a run starts
+  # and the history it would carry is estimated at the goal's `rollover_at`
+  # tokens or more, the run starts over: the goal and its status note (in
+  # the envelope) carry what matters, plus the last few messages, from a
+  # user turn, so a reply to a question still has the question. The older
+  # turns stay in the run log, where the history tools find them.
+  @rollover_keep 6
+
+  defp maybe_roll_over(%{messages: messages} = state) when messages != [] do
+    with %{rollover_at: at} when is_integer(at) and at > 0 <- Norns.Goals.active_goal(state.subagent_id),
+         tokens when tokens >= at <- Conversations.estimate_tokens(messages) + summary_tokens(state.summary) do
+      kept = rollover_tail(messages)
+      dropped = length(messages) - length(kept)
+      state = persist_conversation_messages(%{state | messages: kept, summary: nil})
+      {state, %{"dropped" => dropped, "kept" => length(kept), "tokens" => tokens, "rollover_at" => at}}
+    else
+      _ -> {state, nil}
+    end
+  end
+
+  defp maybe_roll_over(state), do: {state, nil}
+
+  defp summary_tokens(nil), do: 0
+  defp summary_tokens(summary), do: summary |> Jason.encode!() |> byte_size() |> div(4)
+
+  # The last @rollover_keep messages, starting at a person's (or a
+  # trigger's) turn: never a tool result whose call was dropped.
+  defp rollover_tail(messages) do
+    start = max(length(messages) - @rollover_keep, 0)
+
+    messages
+    |> Enum.drop(start)
+    |> Enum.drop_while(&(not plain_user_turn?(&1)))
+  end
+
+  defp plain_user_turn?(%{role: "user", content: content}) when is_binary(content), do: true
+  defp plain_user_turn?(%{role: "user", content: content}) when is_list(content),
+    do: not Enum.any?(content, &match?(%{"type" => "tool_result"}, &1))
+  defp plain_user_turn?(%{role: "user"}), do: true
+  defp plain_user_turn?(_), do: false
 
   defp messages_for_new_run(%{messages: messages}, content, context) do
     context_messages = Messages.from_context(context)
