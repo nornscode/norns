@@ -586,6 +586,9 @@ defmodule Norns.Subagents.Process do
     {goal_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.goal_names() end)
 
+    {publish_blocks, remaining} =
+      Enum.split_with(remaining, fn block -> block["name"] in Norns.Tools.Builtins.event_names() end)
+
     {launch_subagent_blocks, remaining} =
       Enum.split_with(remaining, fn block -> block["name"] == "launch_agent" end)
 
@@ -606,6 +609,9 @@ defmodule Norns.Subagents.Process do
     # goal_read / goal_update / milestone_complete read and write the goal
     goal_results = resolve_goals(state, goal_blocks, log_calls?)
 
+    # publish writes to the event bus
+    publish_results = resolve_publish(state, publish_blocks, log_calls?)
+
     find_results = resolve_find_tools(state, find_blocks, log_calls?)
 
     # Resolve launch_subagent — may produce immediate error results or async pending tasks
@@ -625,7 +631,7 @@ defmodule Norns.Subagents.Process do
     denied_results = denied_results ++ resolve_conflicted_tools(state, conflicted_blocks, log_calls?)
 
     sync_results =
-      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ goal_results ++ find_results ++
+      denied_results ++ list_subagents_results ++ inspect_results ++ schedule_results ++ goal_results ++ publish_results ++ find_results ++
         launch_results ++
         ask_agent_results
 
@@ -1074,6 +1080,37 @@ defmodule Norns.Subagents.Process do
 
         {:error, reason} ->
           make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
+      end
+    end)
+  end
+
+  # publish (Norns.Events): an event from this subagent's Agent. Recorded
+  # with the run and call id, so a call re-run after a crash publishes once.
+  defp resolve_publish(state, blocks, log_calls?) do
+    Enum.map(blocks, fn block ->
+      name = block["name"]
+      args = block["arguments"] || %{}
+
+      if log_calls? do
+        append(state.run, Events.tool_call(%{
+          "tool_call_id" => block["id"],
+          "name" => name,
+          "arguments" => args,
+          "step" => state.step
+        }))
+      end
+
+      subagent = state.subagent || Subagents.get_subagent!(state.subagent_id)
+
+      result =
+        case Norns.Agents.get_agent(state.account_id, subagent.agent_id) do
+          nil -> {:error, "this subagent has no Agent to publish as"}
+          agent -> Norns.Events.tool_publish(agent, state.run && state.run.id, block["id"], args)
+        end
+
+      case result do
+        {:ok, data} -> make_system_result(state, block, name, name, data, "", false)
+        {:error, reason} -> make_system_result(state, block, name, "#{name}_error", %{"error" => reason}, "", true)
       end
     end)
   end

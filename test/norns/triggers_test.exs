@@ -392,7 +392,7 @@ defmodule Norns.TriggersTest do
       {:ok, run_id} = Registry.send_message(account.id, subagent.id, "Book me home", conversation_key: "chat")
       assert_receive {:waiting_for_user, _}, 5000
 
-      assert {:ok, %{fired: [], skipped: [%{trigger_id: id, reason: "busy"}]}} =
+      assert {:ok, %{fired: [], skipped: [], queued: [%{trigger_id: id, reason: "busy"}], event_id: event_id}} =
                Triggers.fire_event(account.id, "location.zone_changed", %{"to" => "Europe/London"})
 
       assert id == trigger.id
@@ -402,6 +402,16 @@ defmodule Norns.TriggersTest do
       assert_receive {:completed, _}, 5000
       {:ok, pid} = Registry.lookup(account.id, subagent.id, "chat")
       assert %{status: :idle} = Norns.Subagents.Process.get_state(pid)
+
+      # The event waited, and arrives once the conversation is free.
+      [delivery] = Norns.Repo.all(Norns.Events.Delivery)
+      assert delivery.event_id == event_id and delivery.status == "pending"
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "London, got it."}], stop_reason: "end_turn"}])
+      assert :ok = Norns.Events.retry(delivery.id)
+      assert_receive {:completed, _}, 5000
+      delivery = Norns.Repo.reload(delivery)
+      assert delivery.status == "delivered" and delivery.run_id
+      assert Runs.get_run!(delivery.run_id).input["user_message"] =~ "Europe/London"
     end
   end
 end

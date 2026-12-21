@@ -62,4 +62,21 @@ defmodule NornsWeb.EventControllerTest do
     conn = post(build_conn(), "/api/v2/events", %{"event" => "a.b"})
     assert conn.status == 401
   end
+
+  test "lists the latest events with their deliveries", %{conn: conn, account: account, subagent: subagent} do
+    {:ok, trigger} =
+      Triggers.create_trigger(%{account_id: account.id, subagent_id: subagent.id, name: "deploys", kind: "event", event: "deploy.done", message: "Deployed."})
+
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}])
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+    {:ok, %{event_id: id}} = Triggers.fire_event(account.id, "deploy.done", %{"sha" => "abc"})
+    await_run_completion(subagent.id)
+    {:ok, _} = Triggers.fire_event(account.id, "nobody.listens", %{})
+
+    assert %{"data" => [%{"event" => "nobody.listens", "deliveries" => []}, %{"id" => ^id, "event" => "deploy.done", "source" => "api", "payload" => %{"sha" => "abc"}, "deliveries" => [d]}]} =
+             conn |> get("/api/v2/events") |> json_response(200)
+
+    assert d["trigger_id"] == trigger.id and d["status"] == "delivered" and d["run_id"]
+    assert %{"data" => [%{"event" => "deploy.done"}]} = conn |> get("/api/v2/events?event=deploy.done") |> json_response(200)
+  end
 end

@@ -9,6 +9,10 @@ defmodule Norns.Agents.Grants do
   once as `no_grant` and nothing reaches the target. Grants are within one
   account for now.
 
+  The door `"events"` is every Agent's without declaring it: a grant at it
+  lets `from` subscribe to the events `to` publishes (`Norns.Events`), and
+  asks nothing.
+
   A grant says who may ask and where. What the door answers is up to the door
   subagent's own tools and caller rules: its run's caller is the asking
   subagent (kind `agent`, via `ask`), acting for whoever the asking run acted
@@ -20,6 +24,18 @@ defmodule Norns.Agents.Grants do
   alias Norns.Repo
   alias Norns.Agents
   alias Norns.Agents.{Agent, Definition, Grant}
+
+  @events_door "events"
+
+  @doc "The door a grant names to let an Agent subscribe to another's events."
+  def events_door, do: @events_door
+
+  @doc "Whether Agent `subscriber_id` holds a live grant to receive the events Agent `publisher_id` publishes."
+  def events_granted?(publisher_id, subscriber_id, now \\ DateTime.utc_now()) do
+    from(g in Grant, where: g.to_agent_id == ^publisher_id and g.from_agent_id == ^subscriber_id and g.door == @events_door)
+    |> Repo.all()
+    |> Enum.any?(&(not Grant.expired?(&1, now)))
+  end
 
   @doc "Grants that let other Agents ask `agent`, with `from_agent` loaded."
   def list_incoming(%Agent{id: id}) do
@@ -51,8 +67,8 @@ defmodule Norns.Agents.Grants do
       from_agent.id == to.id ->
         {:error, %{from: ["an agent can't be granted access to itself"]}}
 
-      not is_binary(door) or door not in doors ->
-        hint = if doors == [], do: "it declares none", else: "it declares #{Enum.join(doors, ", ")}"
+      not is_binary(door) or (door not in doors and door != @events_door) ->
+        hint = if doors == [], do: "it declares none (\"events\" lets it subscribe to its events)", else: "it declares #{Enum.join(doors, ", ")}, and \"events\""
         {:error, %{door: ["#{inspect(door)} is not a door of #{to.slug}; #{hint}"]}}
 
       true ->
@@ -105,7 +121,7 @@ defmodule Norns.Agents.Grants do
   end
 
   defp live_grants(to_id, from_id, now) do
-    Repo.all(from g in Grant, where: g.to_agent_id == ^to_id and g.from_agent_id == ^from_id, order_by: g.door)
+    Repo.all(from g in Grant, where: g.to_agent_id == ^to_id and g.from_agent_id == ^from_id and g.door != @events_door, order_by: g.door)
     |> Enum.reject(&Grant.expired?(&1, now))
   end
 

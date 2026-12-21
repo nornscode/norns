@@ -681,7 +681,7 @@ defmodule Norns.Goals do
   end
 
   @doc """
-  Fires the `goal.report` event (`Norns.Triggers.fire_event/3`) for a new
+  Publishes the `goal.report` event (`Norns.Events`, from core) for a new
   progress report, so another Agent in the account (a personal assistant
   that talks to the owner) can pass it on. Its payload: `goal_id`, `title`,
   `agent` (slug), `agent_name`, `report`, `metric` (name, value, target,
@@ -704,7 +704,7 @@ defmodule Norns.Goals do
       }
       |> put_some("metric", report_metric(goal))
 
-    Norns.Triggers.fire_event(goal.account_id, "goal.report", payload)
+    Norns.Events.publish(goal.account_id, "goal.report", payload, source: "core")
   rescue
     e ->
       require Logger

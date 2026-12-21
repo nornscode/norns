@@ -20,6 +20,7 @@ defmodule NornsWeb.MCP.Tools do
     ConnectionController,
     ConversationController,
     CredentialController,
+    EventController,
     GoalController,
     HookController,
     RunController,
@@ -392,6 +393,37 @@ defmodule NornsWeb.MCP.Tools do
         annotations: write([]),
         method: :post,
         route: {TriggerController, :fire, ["trigger_id"]}
+      },
+      %{
+        name: "list_events",
+        title: "List events",
+        description:
+          "The latest events on the account's event bus, newest first: name, payload, who published it (an Agent's publish, Norns, or the API) and each delivery to an event trigger (delivered with its run, or waiting for a busy subagent).",
+        inputSchema:
+          schema(%{
+            event: %{type: "string", description: "Only events with this name."},
+            limit: %{type: "integer", minimum: 1, maximum: 200, description: "Default 50."}
+          }),
+        annotations: @read,
+        method: :get,
+        route: {EventController, :index, []}
+      },
+      %{
+        name: "publish_event",
+        title: "Publish event",
+        description:
+          "Publish a named event with a JSON payload to the account's event triggers subscribed to it. Each starts a run, or waits if its subagent is busy.",
+        inputSchema:
+          schema(
+            %{
+              event: %{type: "string", description: "Lowercase letters, digits and _ . : -, e.g. deploy.finished"},
+              payload: %{type: "object"}
+            },
+            ["event"]
+          ),
+        annotations: write([]),
+        method: :post,
+        route: {EventController, :create, []}
       },
       %{
         name: "list_tools",
