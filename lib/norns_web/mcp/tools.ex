@@ -30,6 +30,12 @@ defmodule NornsWeb.MCP.Tools do
     WorkerController
   }
 
+  @goal_rollover %{
+    type: "integer",
+    description:
+      "Default 30000: once the history a run would carry reaches this many estimated tokens, the run starts over from the goal and its note, keeping the last few messages. 0 never does."
+  }
+
   @goal_metric %{
     type: "object",
     description: "Optional number to move: {name, unit, target, direction: up|down, kind, start, hold_days, period}. kind is the goal's shape: reach (get up to target), reduce (bring down to target), hold (reach target, then keep it hold_days days in a row), within (stay inside the target limit day after day), rate (target per period, week or month; each reading is the period's count so far); left out, it is hold with hold_days, reduce when direction is down, else reach. start: where it stood when the goal began; the chart counts from it and draws the pace line from it to the target by the deadline.",
@@ -734,6 +740,7 @@ defmodule NornsWeb.MCP.Tools do
               deadline: %{type: "string", description: "ISO 8601."},
               budget_usd: %{type: "number", description: "Total LLM spend allowed for the goal; over it, the goal pauses."},
               fresh_runs: %{type: "boolean", description: "Default true: each scheduled or event run starts a new conversation, carrying only the goal and its note."},
+              rollover_at: @goal_rollover,
               checker: %{type: "string", description: "A subagent of the same Agent that judges each milestone before it counts."},
               review_cron: %{type: "string", description: "When the subagent reviews the goal, e.g. \"0 9 * * 1\" for Mondays at 9."},
               review_timezone: %{type: "string", description: "IANA time zone for review_cron. Default UTC."},
@@ -772,6 +779,7 @@ defmodule NornsWeb.MCP.Tools do
               deadline: %{type: "string"},
               budget_usd: %{type: "number"},
               fresh_runs: %{type: "boolean"},
+              rollover_at: @goal_rollover,
               checker: %{type: "string", description: "Subagent name or id; empty string removes it."},
               public: %{type: "boolean", description: "Turn the goal's public read-only page on or off. Its link is public_path."},
               public_tools: %{type: "array", items: %{type: "string"}, description: "Tools whose arguments and results the public page shows."},

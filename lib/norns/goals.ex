@@ -467,7 +467,7 @@ defmodule Norns.Goals do
          {:ok, checker} <- resolve_checker(account_id, subagent, attrs) do
       goal_attrs =
         attrs
-        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs status_note review_cron review_timezone public_tools))
+        |> Map.take(~w(title target done_when metric deadline budget_usd fresh_runs rollover_at status_note review_cron review_timezone public_tools))
         |> Map.merge(%{
           "account_id" => account_id,
           "agent_id" => subagent.agent_id,
@@ -506,7 +506,7 @@ defmodule Norns.Goals do
   """
   def update_goal(%Goal{} = goal, attrs, by \\ nil) when is_map(attrs) do
     attrs = stringify(attrs)
-    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs status status_note review_cron review_timezone public_tools))
+    fields = Map.take(attrs, ~w(title target done_when metric deadline budget_usd fresh_runs rollover_at status status_note review_cron review_timezone public_tools))
 
     with {:ok, added} <- parse_milestones(Map.get(attrs, "add_milestones", [])),
          {:ok, dropped} <- parse_ids(Map.get(attrs, "drop_milestones", [])),
@@ -1257,6 +1257,7 @@ defmodule Norns.Goals do
       "deadline" => iso(goal.deadline),
       "days_left" => if(stable?, do: nil, else: days_left(goal.deadline)),
       "fresh_runs" => goal.fresh_runs,
+      "rollover_at" => goal.rollover_at,
       "milestones" => milestones |> Enum.reject(&(&1.status == "dropped")) |> Enum.map(&describe_milestone/1)
     }
     |> put_some("metric", describe_metric(goal))

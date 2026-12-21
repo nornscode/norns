@@ -265,7 +265,8 @@ defmodule Norns.Conversations do
     end
   end
 
-  defp estimate_tokens(messages) do
+  @doc "A rough token count for `messages`: their encoded size over four."
+  def estimate_tokens(messages) do
     messages
     |> Enum.map(&message_size/1)
     |> Enum.sum()

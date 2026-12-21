@@ -98,6 +98,7 @@ defmodule Norns.Runtime.EventValidator do
       "tool_result" -> [schema_version_validator(), required_string("tool_call_id"), required_string("name"), required_content("content"), required_boolean("is_error"), required_integer("step"), optional_string("idempotency_key"), optional_string("kind"), optional_map("data")]
       "checkpoint_saved" -> [schema_version_validator(), optional_list("messages"), required_integer("step"), optional_integer("message_count"), content("summary")]
       "context_compacted" -> [schema_version_validator(), required_integer("step"), required_integer("dropped"), required_integer("kept"), required_content("summary"), optional_map("usage"), optional_string("model")]
+      "context_rolled_over" -> [schema_version_validator(), required_integer("dropped"), required_integer("kept"), required_integer("tokens"), required_integer("rollover_at")]
       "run_failed" -> [schema_version_validator(), required_content("error"), required_string("error_class"), required_string("error_code"), required_string("retry_decision")]
       "run_completed" -> [schema_version_validator(), required_content("output")]
       "run_superseded" -> [schema_version_validator(), required_string("input_policy"), required_integer("step"), optional_integer("superseded_by_run_id")]
