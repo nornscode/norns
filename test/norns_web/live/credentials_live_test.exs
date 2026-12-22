@@ -15,7 +15,7 @@ defmodule NornsWeb.CredentialsLiveTest do
     {:ok, run} = Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "external"})
 
     {:ok, _} =
-      Credentials.create_credential(%{"account_id" => account.id, "name" => "github", "hosts" => ["api.github.com"]}, "ghp_secret")
+      Credentials.create_credential(%{"account_id" => account.id, "name" => "github", "shared_with" => [subagent.agent_id], "hosts" => ["api.github.com"]}, "ghp_secret")
 
     {:ok, _} =
       Runs.append_event(run, %{
@@ -32,7 +32,7 @@ defmodule NornsWeb.CredentialsLiveTest do
 
     html =
       view
-      |> form(~s(form[phx-submit="create"]), %{"name" => "stripe", "hosts" => "api.stripe.com", "secret" => "sk_test"})
+      |> form(~s(form[phx-submit="create"]), %{"name" => "stripe", "agent_id" => "all", "hosts" => "api.stripe.com", "secret" => "sk_test"})
       |> render_submit()
 
     assert html =~ "stripe"
@@ -41,6 +41,21 @@ defmodule NornsWeb.CredentialsLiveTest do
     id = Credentials.get_credential(account.id, "stripe").id
     view |> element(~s(button[phx-value-id="#{id}"])) |> render_click()
     assert Credentials.get_credential(account.id, "stripe") == nil
+  end
+
+  test "shares a credential with an Agent that was blocked", %{conn: conn, account: account} do
+    subagent = create_subagent(account, %{name: "coder", model_config: %{"tools" => %{"credentials" => ["github"]}}})
+
+    {:ok, credential} =
+      Credentials.create_credential(%{"account_id" => account.id, "name" => "github", "hosts" => ["api.github.com"]}, "x")
+
+    {:ok, view, html} = live(conn, "/credentials")
+    assert html =~ "no agent yet"
+    assert html =~ "blocked for coder"
+
+    html = view |> form("#share-form-#{credential.id}", %{"agents" => [to_string(subagent.agent_id)]}) |> render_submit()
+    assert html =~ "used by coder"
+    assert Credentials.get_credential(account.id, "github").shared_with == [subagent.agent_id]
   end
 
   test "shows personal sign-ins and revokes one", %{conn: conn, account: account} do

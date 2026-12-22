@@ -41,6 +41,7 @@ defmodule Norns.Subagents.ProcessOAuthTest do
       Norns.Credentials.create_credential(%{
         "account_id" => account.id,
         "name" => "gmail",
+        "every_agent" => true,
         "oauth_provider" => "google",
         "hosts" => ["gmail.googleapis.com"]
       })

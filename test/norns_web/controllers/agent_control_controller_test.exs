@@ -55,7 +55,7 @@ defmodule NornsWeb.AgentControlControllerTest do
   test "name an Agent's own model key", %{conn: conn, account: account, agent: agent} do
     {:ok, _} =
       Norns.Credentials.create_credential(
-        %{"account_id" => account.id, "name" => "anthropic-key", "hosts" => ["api.anthropic.com"]},
+        %{"account_id" => account.id, "name" => "anthropic-key", "agent_id" => agent.id, "hosts" => ["api.anthropic.com"]},
         "sk-ant-real"
       )
 

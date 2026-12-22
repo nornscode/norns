@@ -74,8 +74,8 @@ defmodule Norns.Agents.ModelKeys do
   @doc """
   Set an Agent's model keys. `keys` maps providers to credential names;
   a nil or blank name removes that provider's key. Each credential must
-  exist in the account, be usable by this Agent (its own, or the
-  account's), and list the provider's host.
+  exist in the account, be usable by this Agent (its own, or shared
+  with it), and list the provider's host.
   """
   def put(%Agent{} = agent, keys) when is_map(keys) do
     keys = Map.new(keys, fn {k, v} -> {to_string(k), blank(v)} end)
@@ -123,7 +123,7 @@ defmodule Norns.Agents.ModelKeys do
       %Credential{kind: "github_app"} -> {:error, "#{name} is a GitHub App key"}
       credential ->
         cond do
-          not Credentials.usable_by?(credential, agent.id) -> {:error, "#{name} belongs to another Agent"}
+          not Credentials.usable_by?(credential, agent.id) -> {:error, "#{name} is not shared with this Agent"}
           host not in credential.hosts -> {:error, "#{name} may not be sent to #{host}; add that host to it"}
           true -> :ok
         end

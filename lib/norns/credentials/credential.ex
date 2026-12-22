@@ -7,8 +7,9 @@ defmodule Norns.Credentials.Credential do
   stored secret: the gateway uses the run's caller's own token from that
   provider. `hosts` are the only hosts the secret is ever sent to.
 
-  `agent_id` narrows which Agent's subagents may use it; nil lets any Agent
-  of the Account.
+  Only the Agents it is for may use it, whatever a definition names: its own
+  Agent (`agent_id`), the Agents it is shared with (`shared_with`, ids), or
+  with `every_agent` all of the Account's, later ones included.
 
   `person` makes it one person's own (a run caller id, e.g.
   `"builder-app:42"`): it is used only on runs acting for that person, and
@@ -33,6 +34,8 @@ defmodule Norns.Credentials.Credential do
     field(:hosts, {:array, :string}, default: [])
     field(:last_used_at, :utc_datetime_usec)
     field(:person, :string)
+    field(:shared_with, {:array, :integer}, default: [])
+    field(:every_agent, :boolean, default: false)
 
     belongs_to(:account, Norns.Accounts.Account)
     belongs_to(:agent, Norns.Agents.Agent)
@@ -46,7 +49,9 @@ defmodule Norns.Credentials.Credential do
 
   def changeset(credential, attrs) do
     credential
-    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts, :kind, :person])
+    |> cast(attrs, [:account_id, :agent_id, :name, :oauth_provider, :hosts, :kind, :person, :shared_with, :every_agent])
+    |> update_change(:shared_with, &Enum.uniq/1)
+    |> validate_person_sharing()
     |> validate_length(:person, min: 1, max: 200)
     |> validate_inclusion(:kind, @kinds)
     |> default_github_hosts()
@@ -67,6 +72,13 @@ defmodule Norns.Credentials.Credential do
     |> unique_constraint([:account_id, :name], name: :credentials_account_id_name_index, message: "is already a credential in this account")
     |> unique_constraint([:account_id, :name], name: :credentials_account_id_name_person_index, error_key: :name, message: "is already one of this person's credentials")
     |> foreign_key_constraint(:agent_id)
+  end
+
+  # Any Agent could name it for a person who never chose that Agent.
+  defp validate_person_sharing(changeset) do
+    if get_field(changeset, :person) && get_field(changeset, :every_agent),
+      do: add_error(changeset, :agents, "a person's credential is for named agents, not all"),
+      else: changeset
   end
 
   # A GitHub App's tokens only ever go to GitHub's API.
