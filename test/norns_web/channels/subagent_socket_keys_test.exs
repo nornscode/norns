@@ -57,6 +57,20 @@ defmodule NornsWeb.SubagentSocketKeysTest do
     assert {:error, %{reason: "not found"}} = subscribe_and_join(socket, SubagentChannel, "agent:#{other.id}")
   end
 
+  test "revoking the key ends what it has open", %{account: account, subagent: subagent, app_key: key} do
+    {:ok, socket} = connect(SubagentSocket, %{"token" => key.token})
+    {:ok, _, joined} = subscribe_and_join(socket, SubagentChannel, "agent:#{subagent.id}")
+    Process.unlink(joined.channel_pid)
+    ref = Process.monitor(joined.channel_pid)
+
+    :ok = Accounts.revoke_api_key(account.id, key.name)
+    assert_push "key_revoked", %{}
+    assert_receive {:DOWN, ^ref, :process, _, :normal}
+
+    assert {:error, %{reason: "key_revoked"}} =
+             subscribe_and_join(socket, SubagentChannel, "agent:#{subagent.id}")
+  end
+
   test "a worker key still can't open the subagent socket", %{account: account} do
     {:ok, gard} = Norns.Gards.create_gard(%{account_id: account.id, name: "g"})
 

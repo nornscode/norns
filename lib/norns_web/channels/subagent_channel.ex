@@ -11,9 +11,16 @@ defmodule NornsWeb.SubagentChannel do
         _ -> Map.get(socket.assigns, :agents, :all)
       end
 
+    # The socket may outlive its key; listen first so no revoke is missed.
+    key = socket.assigns[:api_key]
+    if key, do: Phoenix.PubSub.subscribe(Norns.PubSub, Norns.Accounts.api_key_topic(key))
+
     # The subagent must be this account's, and in the key's agents.
-    case Subagents.fetch_subagent(socket.assigns.account_id, subagent_id_str, agents) do
-      {:ok, subagent} -> {:ok, socket |> assign(:subagent_id, subagent.id) |> assign(:agent_id, subagent.agent_id)}
+    with true <- is_nil(key) or Norns.Accounts.api_key_live?(key),
+         {:ok, subagent} <- Subagents.fetch_subagent(socket.assigns.account_id, subagent_id_str, agents) do
+      {:ok, socket |> assign(:subagent_id, subagent.id) |> assign(:agent_id, subagent.agent_id)}
+    else
+      false -> {:error, %{reason: "key_revoked"}}
       {:error, :not_found} -> {:error, %{reason: "not found"}}
     end
   end
@@ -58,6 +65,11 @@ defmodule NornsWeb.SubagentChannel do
 
   # Forward PubSub broadcasts from the subagent process to the WebSocket client
   @impl true
+  def handle_info({:api_key_revoked, _key_id}, socket) do
+    push(socket, "key_revoked", %{})
+    {:stop, :normal, socket}
+  end
+
   def handle_info({event, payload}, socket) when is_atom(event) do
     push(socket, Atom.to_string(event), payload)
     {:noreply, socket}

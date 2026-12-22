@@ -69,13 +69,9 @@ defmodule Norns.Workers.ServerlessWorker do
 
   defp validate_url(changeset) do
     validate_change(changeset, :wake_url, fn :wake_url, url ->
-      case URI.new(url) do
-        {:ok, %URI{scheme: scheme, host: host}}
-        when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-          []
-
-        _ ->
-          [wake_url: "must be an http(s) URL"]
+      case Norns.Outbound.check_url(url) do
+        :ok -> []
+        {:error, message} -> [wake_url: message]
       end
     end)
   end

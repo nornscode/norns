@@ -58,6 +58,8 @@ defmodule Norns.Workers.Wake do
         url: worker.wake_url,
         body: body,
         headers: headers,
+        adapter: Norns.Outbound,
+        redirect: false,
         receive_timeout: @hold_ms,
         retry: &retry?/2,
         max_retries: 3,

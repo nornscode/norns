@@ -68,13 +68,9 @@ defmodule Norns.Runs.RunWebhook do
 
   defp validate_url(changeset) do
     validate_change(changeset, :url, fn :url, url ->
-      case URI.new(url) do
-        {:ok, %URI{scheme: scheme, host: host}}
-        when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-          []
-
-        _ ->
-          [url: "must be an http(s) URL"]
+      case Norns.Outbound.check_url(url) do
+        :ok -> []
+        {:error, message} -> [url: message]
       end
     end)
   end

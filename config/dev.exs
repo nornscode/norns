@@ -1,5 +1,8 @@
 import Config
 
+# Receivers in development are usually on this machine.
+config :norns, :private_url_hosts, ["*"]
+
 # Runtime values are loaded from environment variables when present.
 # .env can be loaded by your shell or direnv before running mix tasks.
 database_url = System.get_env("DATABASE_URL") || "ecto://norns:norns@localhost/norns_dev"

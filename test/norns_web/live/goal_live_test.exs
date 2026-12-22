@@ -11,7 +11,7 @@ defmodule NornsWeb.GoalLiveTest do
     account = create_account()
     subagent = create_subagent(account, %{name: "grower"})
     agent = Agents.get_agent(account.id, subagent.agent_id)
-    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    conn = log_in(conn, account)
 
     {:ok, goal} =
       Goals.create_goal(account.id, subagent, %{

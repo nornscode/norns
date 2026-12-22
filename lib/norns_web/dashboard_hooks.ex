@@ -1,8 +1,9 @@
 defmodule NornsWeb.DashboardHooks do
   @moduledoc """
-  `on_mount` for every dashboard LiveView, so an embedding app can add to it
-  without forking core's router. `config :norns, :dashboard_on_mount` names
-  the app's hooks, as a list of modules or `{module, arg}`; each is called
+  `on_mount` for every dashboard LiveView: checks the session is still signed
+  in (`NornsWeb.DashboardSession`), then runs an embedding app's hooks, so
+  the app can add to it without forking core's router. `config :norns,
+  :dashboard_on_mount` names the hooks, as a list of modules or `{module, arg}`; each is called
   like any `on_mount` and may assign, redirect, or halt.
 
   Norns Cloud uses it to check the person signed in is still a member of the
@@ -11,7 +12,7 @@ defmodule NornsWeb.DashboardHooks do
   """
 
   def on_mount(:default, params, session, socket) do
-    hooks()
+    [NornsWeb.DashboardSession | hooks()]
     |> Enum.reduce_while({:cont, socket}, fn hook, {:cont, socket} ->
       {module, arg} = normalize(hook)
 

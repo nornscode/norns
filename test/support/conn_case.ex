@@ -19,6 +19,12 @@ defmodule NornsWeb.ConnCase do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 
+  @doc "Sign a browser in to the account's dashboard, with a key of its own."
+  def log_in(conn, account) do
+    {:ok, key} = Norns.Accounts.create_admin_key(account.id, "dashboard")
+    conn |> Plug.Test.init_test_session(%{}) |> NornsWeb.DashboardSession.sign_in(key)
+  end
+
   @doc "Build an authenticated connection for an account."
   def authenticated_conn(conn, account) do
     # The account's full-power "test" key, made on first use.

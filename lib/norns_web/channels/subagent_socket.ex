@@ -13,6 +13,7 @@ defmodule NornsWeb.SubagentSocket do
         socket =
           socket
           |> assign(:account_id, account.id)
+          |> assign(:api_key, key)
           |> assign(:agents, Norns.Accounts.agents_for(key))
           |> assign(:creator, Norns.Accounts.creator_for(key))
           |> assign(:api_key_name, key_name(key))

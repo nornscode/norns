@@ -184,6 +184,8 @@ defmodule Norns.Runs.RunWebhooks do
         url: webhook.url,
         body: json,
         headers: headers,
+        adapter: Norns.Outbound,
+        redirect: false,
         receive_timeout: @receive_timeout_ms,
         retry: &retry?/2,
         max_retries: 3,
