@@ -74,8 +74,9 @@ narrows it to one Agent's goals.
   no conversation grows for weeks. Replies still go where the run's origin
   says. People's messages are not affected.
 - `rollover_at` (default 30,000; 0 is never): when any run of the subagent
-  starts and the history it would carry is estimated at this many tokens or
-  more, it starts over: the goal and its status note carry the state, plus
+  starts and the conversation's last call carried this many input tokens
+  (the whole prompt, as the provider counted it; a guess from the messages
+  when there is no count yet) or more, it starts over: the goal and its status note carry the state, plus
   the last few messages from a user turn. The run log gets
   `context_rolled_over`; older turns stay searchable with the history
   tools. This is what keeps a standing thread (`fresh_runs: false`) cheap:
