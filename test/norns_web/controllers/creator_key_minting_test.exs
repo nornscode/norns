@@ -79,4 +79,66 @@ defmodule NornsWeb.CreatorKeyMintingTest do
     assert id == key.id
     refute Accounts.api_key_live?(key)
   end
+
+  describe "limits on an app's keys" do
+    setup %{conn: conn, account: account} do
+      {:ok, builder} = Agents.create_agent(account.id, %{name: "Builder 2"})
+
+      {:ok, app} =
+        Accounts.create_api_key(account.id, %{
+          name: "capped-app",
+          scope: %{"kind" => "api", "agents" => [builder.id], "mints_creator_keys" => true, "max_minted_keys" => 2, "minted_daily_cap_usd" => 5}
+        })
+
+      %{capped: as(conn, app.token)}
+    end
+
+    test "the scope keeps the limits" , %{account: account} do
+      {:ok, key} = Accounts.create_api_key(account.id, %{name: "l", scope: %{"kind" => "api", "mints_creator_keys" => true, "max_minted_keys" => 3}})
+      assert key.scope["max_minted_keys"] == 3
+      assert {:error, _} = Accounts.create_api_key(account.id, %{name: "m", scope: %{"kind" => "api", "mints_creator_keys" => true, "max_minted_keys" => 0}})
+    end
+
+    test "it makes no more keys than max_minted_keys", %{capped: app} do
+      assert app |> post("/api/v2/creator_keys", %{name: "a"}) |> json_response(201)
+      assert app |> post("/api/v2/creator_keys", %{name: "b"}) |> json_response(201)
+      assert %{"error" => %{"name" => _}} = app |> post("/api/v2/creator_keys", %{name: "c"}) |> json_response(422)
+    end
+
+    test "every key gets the daily cap, and can't go past it", %{capped: app} do
+      %{"data" => %{"spend_caps" => %{"daily_usd" => "5"}}} = app |> post("/api/v2/creator_keys", %{name: "a"}) |> json_response(201)
+
+      assert %{"error" => %{"spend_caps" => _}} =
+               app |> post("/api/v2/creator_keys", %{name: "b", spend_caps: %{daily_usd: 50}}) |> json_response(422)
+
+      assert %{"data" => %{"spend_caps" => %{"daily_usd" => "2", "hourly_usd" => "0.5"}, "spend" => %{"daily" => _}}} =
+               app |> patch("/api/v2/creator_keys/a", %{spend_caps: %{daily_usd: 2, hourly_usd: 0.5}}) |> json_response(200)
+
+      assert %{"error" => %{"spend_caps" => _}} =
+               app |> patch("/api/v2/creator_keys/a", %{spend_caps: %{daily_usd: nil}}) |> json_response(422)
+    end
+  end
+
+  describe "a person's cap covers all their Agents" do
+    test "spend on one Agent counts toward a new one", %{app: app, conn: conn, account: account} do
+      %{"data" => %{"token" => token}} =
+        app |> post("/api/v2/creator_keys", %{name: "user-9", spend_caps: %{daily_usd: 1}}) |> json_response(201)
+
+      user = as(conn, token)
+      %{"data" => %{"id" => first}} = user |> post("/api/v2/agents", %{name: "First"}) |> json_response(201)
+      %{"data" => %{"id" => second}} = user |> post("/api/v2/agents", %{name: "Second"}) |> json_response(201)
+
+      subagent = create_subagent(account, %{agent_id: first})
+      {:ok, run} = Norns.Runs.create_run(%{account_id: account.id, subagent_id: subagent.id, trigger_type: "message"})
+
+      {:ok, _} =
+        Norns.Runs.append_event(run, %{
+          event_type: "llm_response",
+          source: "worker",
+          payload: %{"step" => 1, "model" => "claude-sonnet-5-5", "usage" => %{"input_tokens" => 100_000, "output_tokens" => 100_000}}
+        })
+
+      assert {:over, %{scope: :key, window: :daily}} = Norns.Agents.Control.check_budget(account.id, second)
+    end
+  end
 end
