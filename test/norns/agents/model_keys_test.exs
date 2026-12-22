@@ -58,7 +58,7 @@ defmodule Norns.Agents.ModelKeysTest do
     assert {:error, [msg]} = ModelKeys.put(ctx.pls, %{"anthropic" => "wrong-host"})
     assert msg =~ "api.anthropic.com"
     assert {:error, [msg]} = ModelKeys.put(ctx.pls, %{"anthropic" => "others"})
-    assert msg =~ "another Agent"
+    assert msg =~ "not shared"
 
     assert {:ok, agent} = ModelKeys.put(ctx.pls, %{"anthropic" => "pls-anthropic"})
     assert agent.model_keys == %{"anthropic" => "pls-anthropic"}

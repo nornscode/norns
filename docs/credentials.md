@@ -20,10 +20,16 @@ POST /api/v2/credentials
 ```
 
 The secret is encrypted at rest with the Connections vault (`NORNS_VAULT_KEY`)
-and never returned. `hosts` are the only hosts it is ever sent to. `agent`
-keeps it to one Agent; without it any Agent of the Account may use it.
-`PATCH` with `secret` rotates it, with `hosts` changes the list; `DELETE`
-removes it. Each takes effect on the next request.
+and never returned. `hosts` are the only hosts it is ever sent to.
+`PATCH` with `secret` rotates it, with `hosts` or `agents` changes who gets
+it; `DELETE` removes it. Each takes effect on the next request.
+
+Only the Agents a credential is for can use it. Naming one in a definition
+gets nothing by itself, since whoever writes a definition may not be who
+holds the secret. `agent` makes it one Agent's. To share it, a key over every
+agent sends `agents`: a list (`["pls", "steward"]`), or `"all"` for every
+Agent, later ones included. One of the two is required. A person's own
+credential (`person`) can be shared with named Agents, never with `"all"`.
 
 `{"name": "google", "oauth_provider": "google", "hosts": [...]}` stores no
 secret: the gateway uses the run's caller's own OAuth token from that

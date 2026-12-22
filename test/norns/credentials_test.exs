@@ -34,21 +34,23 @@ defmodule Norns.CredentialsTest do
   test "stand-ins only for the credentials the task's Agent may use", ctx do
     {:ok, _} = create(ctx.account, %{"name" => "mine", "agent_id" => ctx.pls.id})
     {:ok, _} = create(ctx.account, %{"name" => "theirs", "agent_id" => ctx.other.id})
-    {:ok, _} = create(ctx.account, %{"name" => "shared"})
+    {:ok, _} = create(ctx.account, %{"name" => "shared", "shared_with" => [ctx.pls.id]})
+    {:ok, _} = create(ctx.account, %{"name" => "everyone", "every_agent" => true})
+    {:ok, _} = create(ctx.account, %{"name" => "nobody"})
 
     stand_ins =
-      Credentials.stand_ins(ctx.account.id, ctx.pls.id, ["mine", "theirs", "shared", "missing"], %{
+      Credentials.stand_ins(ctx.account.id, ctx.pls.id, ["mine", "theirs", "shared", "everyone", "nobody", "missing"], %{
         run_id: 1,
         task_id: "t"
       })
 
-    assert Map.keys(stand_ins) |> Enum.sort() == ["mine", "shared"]
+    assert Map.keys(stand_ins) |> Enum.sort() == ["everyone", "mine", "shared"]
     assert Enum.all?(Map.values(stand_ins), &String.starts_with?(&1, "nst_"))
     refute Enum.any?(Map.values(stand_ins), &(&1 =~ "s3cret"))
   end
 
   test "resolve checks the host on every call", ctx do
-    {:ok, _} = create(ctx.account, %{"name" => "gh", "hosts" => ["api.github.com"]})
+    {:ok, _} = create(ctx.account, %{"name" => "gh", "agent_id" => ctx.pls.id, "hosts" => ["api.github.com"]})
     %{"gh" => token} = Credentials.stand_ins(ctx.account.id, ctx.pls.id, ["gh"], %{run_id: 1, task_id: "t"})
 
     assert {:ok, "s3cret", _, %{"t" => "t"}} = Credentials.resolve(token, "api.github.com")

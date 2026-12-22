@@ -3,6 +3,9 @@ defmodule NornsWeb.CredentialController do
   Credentials: secrets tools use through the gateway without seeing them
   (`Norns.Credentials`). The secret is write-only: a create or update may set
   it under `secret`; responses say only whether one is set.
+
+  `agent` makes it one Agent's. `agents` (a key over every agent only) shares
+  it: a list of ids or slugs, or `"all"` for every Agent, later ones included.
   """
 
   use NornsWeb, :controller
@@ -29,11 +32,13 @@ defmodule NornsWeb.CredentialController do
 
   def create(conn, params) do
     with {:ok, person} <- credential_person(conn, params),
-         {:ok, agent_id} <- credential_agent(conn, params, person) do
+         {:ok, sharing} <- sharing(conn, params),
+         {:ok, agent_id} <- credential_agent(conn, params, sharing) do
       attrs =
         params
         |> Map.take(["name", "hosts", "oauth_provider", "kind", "app_id"])
         |> Map.merge(%{"account_id" => conn.assigns.current_account.id, "agent_id" => agent_id, "person" => person})
+        |> Map.merge(sharing)
 
       case Credentials.create_credential(attrs, params["secret"]) do
         {:ok, credential} -> conn |> put_status(201) |> json(%{data: credential_json(credential)})
@@ -48,8 +53,8 @@ defmodule NornsWeb.CredentialController do
       {:error, :bad_person} ->
         conn |> put_status(422) |> json(%{error: %{person: ["must be a non-empty string"]}})
 
-      {:error, message} ->
-        conn |> put_status(422) |> json(%{error: %{agent: [message]}})
+      error ->
+        agents_error(conn, error)
     end
   end
 
@@ -57,13 +62,19 @@ defmodule NornsWeb.CredentialController do
     with {:ok, credential} <- fetch(conn, id), do: json(conn, %{data: credential_json(credential)})
   end
 
-  @doc "Change `hosts`, or rotate the secret with a new `secret`. Takes effect on the next call."
+  @doc "Change `hosts` or `agents`, or rotate the secret with a new `secret`. Takes effect on the next call."
   def update(conn, %{"id" => id} = params) do
-    with {:ok, credential} <- fetch(conn, id) do
-      case Credentials.update_credential(credential, Map.take(params, ["hosts", "app_id"]), params["secret"]) do
+    with {:ok, credential} <- fetch(conn, id),
+         {:sharing, {:ok, sharing}} <- {:sharing, sharing(conn, params)} do
+      attrs = params |> Map.take(["hosts", "app_id"]) |> Map.merge(sharing)
+
+      case Credentials.update_credential(credential, attrs, params["secret"]) do
         {:ok, credential} -> json(conn, %{data: credential_json(credential)})
         {:error, changeset} -> conn |> put_status(422) |> json(%{error: format_errors(changeset)})
       end
+    else
+      {:sharing, error} -> agents_error(conn, error)
+      error -> error
     end
   end
 
@@ -126,20 +137,61 @@ defmodule NornsWeb.CredentialController do
   # The key-name prefix of the people an app's key acts for, or nil.
   defp people_prefix(conn), do: if(conn.assigns[:acts_for_people], do: "#{conn.assigns.api_key_name}:")
 
-  # A key over every agent may leave the agent out: any Agent may then use
-  # the credential. So may an app's key for one of its people: the
-  # credential only serves runs acting for them. Any other credential of a
-  # narrower key belongs to one of its agents.
-  defp credential_agent(conn, params, person) do
-    named? =
-      Map.get(params, "agent") not in [nil, ""] or Map.get(params, "agent_id") not in [nil, ""]
+  # Who else may use it, from `agents`: `%{}` when left out.
+  defp sharing(conn, params) do
+    account_id = conn.assigns.current_account.id
 
-    if (NornsWeb.AgentScope.agents(conn) == :all or (person != nil and conn.assigns[:acts_for_people] == true)) and not named? do
-      {:ok, nil}
-    else
-      with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params), do: {:ok, agent.id}
+    case Map.fetch(params, "agents") do
+      :error ->
+        {:ok, %{}}
+
+      {:ok, agents} ->
+        cond do
+          NornsWeb.AgentScope.agents(conn) != :all -> {:error, :sharing_not_allowed}
+          agents == "all" -> {:ok, %{"every_agent" => true, "shared_with" => []}}
+          is_list(agents) -> shared_with(account_id, agents)
+          true -> {:error, :bad_agents, "must be a list of agents, or \"all\""}
+        end
     end
   end
+
+  defp shared_with(account_id, refs) do
+    found = Enum.map(refs, &Norns.Agents.resolve(account_id, &1))
+
+    case Enum.find_index(found, &is_nil/1) do
+      nil -> {:ok, %{"every_agent" => false, "shared_with" => Enum.map(found, & &1.id)}}
+      at -> {:error, :bad_agents, "no agent #{inspect(Enum.at(refs, at))}"}
+    end
+  end
+
+  # The one Agent it belongs to. A shared credential needs none; any other
+  # must say, so that no credential is open to every Agent by accident.
+  defp credential_agent(conn, params, sharing) do
+    named? = Enum.any?(["agent", "agent_id"], &(Map.get(params, &1) not in [nil, ""]))
+
+    cond do
+      not named? and sharing != %{} ->
+        {:ok, nil}
+
+      not named? and NornsWeb.AgentScope.agents(conn) == :all ->
+        {:error, "is required: name the agent that may use it, or share it with `agents` (a list, or \"all\")"}
+
+      true ->
+        with {:ok, agent} <- NornsWeb.AgentScope.agent_for_create(conn, params), do: {:ok, agent.id}
+    end
+  end
+
+  defp agents_error(conn, {:error, :sharing_not_allowed}) do
+    conn
+    |> put_status(403)
+    |> json(%{error: "forbidden", reason: "sharing a credential between agents takes a key over every agent"})
+  end
+
+  defp agents_error(conn, {:error, :bad_agents, message}),
+    do: conn |> put_status(422) |> json(%{error: %{agents: [message]}})
+
+  defp agents_error(conn, {:error, message}) when is_binary(message),
+    do: conn |> put_status(422) |> json(%{error: %{agent: [message]}})
 
   # By id or name within the key's agents; an app's key also reaches its
   # people's credentials, by id.
@@ -167,6 +219,7 @@ defmodule NornsWeb.CredentialController do
       name: c.name,
       kind: Credential.kind(c),
       agent_id: c.agent_id,
+      agents: if(c.every_agent, do: "all", else: Enum.uniq(List.wrap(c.agent_id) ++ c.shared_with)),
       person: c.person,
       hosts: c.hosts,
       oauth_provider: c.oauth_provider,

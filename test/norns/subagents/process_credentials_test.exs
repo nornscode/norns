@@ -21,7 +21,7 @@ defmodule Norns.Subagents.ProcessCredentialsTest do
 
     {:ok, _} =
       Credentials.create_credential(
-        %{"account_id" => account.id, "name" => "github", "hosts" => ["api.github.com"]},
+        %{"account_id" => account.id, "name" => "github", "every_agent" => true, "hosts" => ["api.github.com"]},
         "ghp_real_secret"
       )
 

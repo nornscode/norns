@@ -88,7 +88,7 @@ defmodule Norns.Credentials do
   end
 
   @doc """
-  Change hosts or agent, or rotate the secret (a non-nil `secret`). A GitHub
+  Change hosts or which Agents may use it, or rotate the secret (a non-nil `secret`). A GitHub
   App's key keeps its `app_id` unless `attrs` names a new one.
   """
   def update_credential(%Credential{} = credential, attrs, secret \\ nil) do
@@ -160,8 +160,13 @@ defmodule Norns.Credentials do
     end
   end
 
-  def usable_by?(%Credential{agent_id: nil}, _agent_id), do: true
-  def usable_by?(%Credential{agent_id: id}, agent_id), do: id == agent_id
+  @doc """
+  Whether `agent_id`'s subagents may use the credential: it is that Agent's,
+  shared with it, or for every Agent. Naming it in a definition is not enough.
+  """
+  def usable_by?(%Credential{every_agent: true}, _agent_id), do: true
+  def usable_by?(%Credential{}, nil), do: false
+  def usable_by?(%Credential{agent_id: id, shared_with: ids}, agent_id), do: id == agent_id or agent_id in ids
 
   # ------------------------------------------------------------ stand-ins
 
@@ -329,6 +334,7 @@ defmodule Norns.Credentials do
          %Credential{} = credential <- Repo.get(Credential, claims["c"]) || {:error, :unknown_credential},
          true <- credential.account_id == claims["a"] || {:error, :unknown_credential},
          true <- credential.person in [nil, claims["p"]] || {:error, :unknown_credential},
+         true <- usable_by?(credential, claims["g"]) || {:error, :unknown_credential},
          true <- host in credential.hosts || {:error, :host_not_allowed},
          {:ok, secret} <- secret(credential, claims, opts) do
       {:ok, secret, credential, claims}
@@ -455,8 +461,8 @@ defmodule Norns.Credentials do
 
   @doc """
   Which live subagents of the account name each credential:
-  `%{name => [{subagent name, agent_id}]}`. A subagent of another Agent than
-  the credential's gets no stand-in for it; `usable_by?/2` tells them apart.
+  `%{name => [{subagent name, agent_id}]}`. A subagent of an Agent the
+  credential is not for gets no stand-in; `usable_by?/2` tells them apart.
   """
   def users(account_id) do
     from(s in Norns.Subagents.Subagent,

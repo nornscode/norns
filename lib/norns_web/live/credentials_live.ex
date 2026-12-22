@@ -35,7 +35,8 @@ defmodule NornsWeb.CredentialsLive do
 
     attrs = %{
       "account_id" => socket.assigns.account.id,
-      "agent_id" => blank_to_nil(params["agent_id"]),
+      "agent_id" => if(params["agent_id"] != "all", do: blank_to_nil(params["agent_id"])),
+      "every_agent" => params["agent_id"] == "all",
       "name" => String.trim(params["name"] || ""),
       "hosts" => if(kind == "github_app", do: [], else: hosts),
       "kind" => kind,
@@ -50,6 +51,19 @@ defmodule NornsWeb.CredentialsLive do
 
   def handle_event("kind", params, socket),
     do: {:noreply, assign(socket, form_kind: if(params["kind"] == "github_app", do: "github_app", else: "secret"))}
+
+  def handle_event("share", %{"credential" => id} = params, socket) do
+    known = MapSet.new(socket.assigns.agents, &to_string(&1.id))
+    ids = params["agents"] |> List.wrap() |> Enum.filter(&(&1 in known))
+
+    with %Credential{} = credential <- Credentials.get_credential(socket.assigns.account.id, id),
+         {:ok, _} <- Credentials.update_credential(credential, %{"shared_with" => ids, "every_agent" => params["every"] == "true"}) do
+      {:noreply, socket |> put_flash(:info, "Saved") |> load()}
+    else
+      nil -> {:noreply, load(socket)}
+      {:error, changeset} -> {:noreply, put_flash(socket, :error, errors(changeset))}
+    end
+  end
 
   def handle_event("delete", %{"id" => id}, socket) do
     case Credentials.get_credential(socket.assigns.account.id, id) do
@@ -113,7 +127,7 @@ defmodule NornsWeb.CredentialsLive do
               <span class="font-mono text-sm text-gray-900 dark:text-white font-medium"><%= c.name %></span>
               <span class="text-xs text-gray-500 border border-gray-300 dark:border-gray-700 rounded px-1.5"><%= kind_label(c) %></span>
               <span class="text-xs text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900 rounded px-1.5">
-                <%= if c.agent_id, do: @agent_names[c.agent_id] || "agent #{c.agent_id}", else: "every agent" %>
+                <%= shared_label(c, @agent_names) %>
               </span>
               <span :if={c.person} class="font-mono text-xs text-gray-500 border border-gray-300 dark:border-gray-700 rounded px-1.5">
                 only for <%= c.person %>
@@ -132,10 +146,23 @@ defmodule NornsWeb.CredentialsLive do
               <%= if ok != [] do %>used by <%= Enum.map_join(ok, ", ", &elem(&1, 0)) %><% end %>
               <%= if blocked != [] do %>
                 <span class="text-orange-600 dark:text-orange-400">
-                  <%= if ok != [], do: "· " %>blocked for <%= Enum.map_join(blocked, ", ", &elem(&1, 0)) %> (other Agent)
+                  <%= if ok != [], do: "· " %>blocked for <%= Enum.map_join(blocked, ", ", &elem(&1, 0)) %> (not shared with <%= blocked |> Enum.map(&(@agent_names[elem(&1, 1)] || "its Agent")) |> Enum.uniq() |> Enum.join(", ") %>)
                 </span>
               <% end %>
             </div>
+            <details id={"share-#{c.id}"} class="mt-1 text-xs text-gray-500">
+              <summary class="cursor-pointer hover:text-gray-700 dark:hover:text-gray-300 w-fit">Share</summary>
+              <form id={"share-form-#{c.id}"} phx-submit="share" class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <input type="hidden" name="credential" value={c.id} />
+                <label :for={agent <- @agents} :if={agent.id != c.agent_id} class="inline-flex items-center gap-1.5">
+                  <input type="checkbox" name="agents[]" value={agent.id} checked={agent.id in c.shared_with} /><%= agent.slug %>
+                </label>
+                <label :if={is_nil(c.person)} class="inline-flex items-center gap-1.5">
+                  <input type="checkbox" name="every" value="true" checked={c.every_agent} />every agent, new ones too
+                </label>
+                <button type="submit" class="text-xs border border-gray-300 dark:border-gray-700 rounded px-2 py-1 text-gray-700 dark:text-gray-300">Save</button>
+              </form>
+            </details>
           </div>
         <% end %>
       </div>
@@ -268,12 +295,13 @@ defmodule NornsWeb.CredentialsLive do
           </div>
           <div>
             <label class="text-xs text-gray-500 block mb-1">Agent</label>
-            <select name="agent_id"
+            <select name="agent_id" required
               class="bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white">
-              <option value="">every agent</option>
+              <option value="">choose</option>
               <%= for agent <- @agents do %>
                 <option value={agent.id}><%= agent.slug %></option>
               <% end %>
+              <option value="all">every agent, new ones too</option>
             </select>
           </div>
         </div>
@@ -313,6 +341,15 @@ defmodule NornsWeb.CredentialsLive do
       </form>
     <% end %>
     """
+  end
+
+  defp shared_label(%Credential{every_agent: true}, _names), do: "every agent"
+
+  defp shared_label(%Credential{} = c, names) do
+    case Enum.uniq(List.wrap(c.agent_id) ++ c.shared_with) do
+      [] -> "no agent yet"
+      ids -> Enum.map_join(ids, ", ", &(names[&1] || "agent #{&1}"))
+    end
   end
 
   defp agent_label(_agents, nil), do: "every Agent"

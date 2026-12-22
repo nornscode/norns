@@ -174,6 +174,7 @@ defmodule NornsWeb.GatewayControllerTest do
       Credentials.create_credential(%{
         "account_id" => ctx.account.id,
         "name" => "google",
+        "agent_id" => ctx.pls.id,
         "oauth_provider" => "google",
         "hosts" => ["www.googleapis.com"]
       })
@@ -197,6 +198,7 @@ defmodule NornsWeb.GatewayControllerTest do
       Credentials.create_credential(%{
         "account_id" => ctx.account.id,
         "name" => "google",
+        "agent_id" => ctx.pls.id,
         "oauth_provider" => "google",
         "hosts" => ["www.googleapis.com"]
       })
@@ -273,6 +275,7 @@ defmodule NornsWeb.GatewayControllerTest do
       Credentials.create_credential(%{
         "account_id" => ctx.account.id,
         "name" => "google",
+        "agent_id" => ctx.pls.id,
         "oauth_provider" => "google",
         "hosts" => ["www.googleapis.com"]
       })

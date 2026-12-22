@@ -19,7 +19,7 @@ defmodule Norns.PersonCredentialsTest do
     {:ok, plain} = Accounts.create_api_key(account.id, %{name: "plain", scope: %{"kind" => "api", "agents" => [builder.id]}})
 
     {:ok, shared} =
-      Credentials.create_credential(%{"account_id" => account.id, "name" => "brave", "hosts" => ["api.search.brave.com"]}, "account-key")
+      Credentials.create_credential(%{"account_id" => account.id, "name" => "brave", "every_agent" => true, "hosts" => ["api.search.brave.com"]}, "account-key")
 
     %{account: account, builder: builder, news: news, shared: shared, app: as(conn, app.token), plain: as(conn, plain.token)}
   end
@@ -34,29 +34,44 @@ defmodule Norns.PersonCredentialsTest do
   end
 
   test "the app adds a user's own key; their runs use it, everyone else's use the account's", ctx do
-    %{"data" => %{"person" => "app:42", "agent_id" => nil}} =
+    builder_id = ctx.builder.id
+
+    %{"data" => %{"person" => "app:42", "agents" => [^builder_id]}} =
       ctx.app
       |> post("/api/v2/credentials", %{name: "brave", person: "42", hosts: ["api.search.brave.com"], secret: "dana-key"})
       |> json_response(201)
 
-    mine = Credentials.stand_ins(ctx.account.id, ctx.news.id, ["brave"], person_task("app:42"))
+    mine = Credentials.stand_ins(ctx.account.id, ctx.builder.id, ["brave"], person_task("app:42"))
     assert secret_for(mine, "brave") == "dana-key"
 
-    theirs = Credentials.stand_ins(ctx.account.id, ctx.news.id, ["brave"], person_task("app:7"))
+    theirs = Credentials.stand_ins(ctx.account.id, ctx.builder.id, ["brave"], person_task("app:7"))
     assert secret_for(theirs, "brave") == "account-key"
 
-    nobody = Credentials.stand_ins(ctx.account.id, ctx.news.id, ["brave"], %{run_id: 1, task_id: "t"})
+    nobody = Credentials.stand_ins(ctx.account.id, ctx.builder.id, ["brave"], %{run_id: 1, task_id: "t"})
     assert secret_for(nobody, "brave") == "account-key"
 
     # A run that owns its subagent through a person owner uses theirs too.
-    owned = Credentials.stand_ins(ctx.account.id, ctx.news.id, ["brave"], %{run_id: 1, task_id: "t", owners: ["person:app:42"]})
+    owned = Credentials.stand_ins(ctx.account.id, ctx.builder.id, ["brave"], %{run_id: 1, task_id: "t", owners: ["person:app:42"]})
     assert secret_for(owned, "brave") == "dana-key"
+  end
+
+  test "a person's key is not for an Agent it wasn't shared with, even one that names them its owner", ctx do
+    ctx.app
+    |> post("/api/v2/credentials", %{name: "brave", person: "42", hosts: ["api.search.brave.com"], secret: "dana-key"})
+    |> json_response(201)
+
+    theirs = Credentials.stand_ins(ctx.account.id, ctx.news.id, ["brave"], %{run_id: 1, task_id: "t", owners: ["person:app:42"]})
+    assert secret_for(theirs, "brave") == "account-key"
+
+    attrs = %{"account_id" => ctx.account.id, "name" => "x", "person" => "app:42", "hosts" => ["a.com"], "every_agent" => true}
+    assert {:error, changeset} = Credentials.create_credential(attrs, "k")
+    assert Keyword.has_key?(changeset.errors, :agents)
   end
 
   test "a person's credential alone is enough", ctx do
     {:ok, _} =
       Credentials.create_credential(
-        %{"account_id" => ctx.account.id, "name" => "norns-build", "person" => "app:42", "hosts" => ["cloud.nornscode.com"]},
+        %{"account_id" => ctx.account.id, "name" => "norns-build", "person" => "app:42", "agent_id" => ctx.builder.id, "hosts" => ["cloud.nornscode.com"]},
         "nrn_dana"
       )
 
@@ -67,7 +82,7 @@ defmodule Norns.PersonCredentialsTest do
   test "a stand-in made for one person can't use another's credential", ctx do
     {:ok, dana} =
       Credentials.create_credential(
-        %{"account_id" => ctx.account.id, "name" => "brave", "person" => "app:42", "hosts" => ["api.search.brave.com"]},
+        %{"account_id" => ctx.account.id, "name" => "brave", "person" => "app:42", "agent_id" => ctx.news.id, "hosts" => ["api.search.brave.com"]},
         "dana-key"
       )
 
