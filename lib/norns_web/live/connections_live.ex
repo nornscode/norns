@@ -128,6 +128,19 @@ defmodule NornsWeb.ConnectionsLive do
     end
   end
 
+  def handle_event("set_config", params, %{assigns: %{connection: connection}} = socket) do
+    given = Map.new(params["config"] || %{}, fn {k, v} -> {k, String.trim(v)} end)
+    config = (connection.config || %{}) |> Map.merge(given) |> Map.reject(fn {_k, v} -> v == "" end)
+
+    case Connections.update_connection(connection, %{"config" => config}) do
+      {:ok, connection} ->
+        {:noreply, socket |> assign(connection: connection, form_error: nil) |> load_show()}
+
+      _ ->
+        {:noreply, assign(socket, form_error: "Could not save those settings.")}
+    end
+  end
+
   def handle_event("set_agent", params, %{assigns: %{connection: connection}} = socket) do
     agent_id = if params["agent_id"] in [nil, ""], do: nil, else: params["agent_id"]
 
@@ -391,6 +404,7 @@ defmodule NornsWeb.ConnectionsLive do
               <.link navigate={"/runs/#{m.run_id}"} class="text-xs text-blue-700 dark:text-blue-500 hover:underline shrink-0">run #<%= m.run_id %></.link>
             <% end %>
             <span class="text-xs text-gray-500 shrink-0"><%= Calendar.strftime(m.inserted_at, "%b %d %H:%M") %></span>
+            <p :if={m.status in ["refused", "failed"] and m.detail} class="w-full text-xs text-gray-500"><%= m.detail %></p>
           </div>
         <% end %>
       </div>
@@ -398,7 +412,20 @@ defmodule NornsWeb.ConnectionsLive do
 
     <h2 class="section-title">Settings</h2>
     <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded p-4 space-y-3 text-sm">
-      <p class="text-xs text-gray-500">
+      <%= if (fields = @entry["config"] || []) != [] do %>
+        <form id="config" phx-submit="set_config" class="space-y-3">
+          <%= for field <- fields do %>
+            <div>
+              <label class="text-xs text-gray-500 block mb-1"><%= field %></label>
+              <input type="text" name={"config[#{field}]"} value={@connection.config[field]}
+                class="w-full max-w-md bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+              <%= if hint = @entry["hints"][field] do %><p class="text-xs text-gray-500 mt-1"><%= hint %></p><% end %>
+            </div>
+          <% end %>
+          <button type="submit" class="text-xs border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white px-3 py-2 rounded">Save</button>
+        </form>
+      <% end %>
+      <p :if={@secret_fields ++ @connection.secret_names != []} class="text-xs text-gray-500">
         Secrets set: <%= if @connection.secret_names == [], do: "none", else: Enum.join(@connection.secret_names, ", ") %>.
         They are encrypted and never shown again; enter a new value to replace one.
       </p>
@@ -413,7 +440,7 @@ defmodule NornsWeb.ConnectionsLive do
         <button type="submit" class="text-xs border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white px-3 py-2 rounded">Save</button>
       </form>
       <%= if @form_error do %><p class="text-xs text-red-600"><%= @form_error %></p><% end %>
-      <form phx-submit="rotate" class="flex flex-wrap items-end gap-3">
+      <form :if={@secret_fields ++ @connection.secret_names != []} phx-submit="rotate" class="flex flex-wrap items-end gap-3">
         <%= for name <- Enum.uniq(@secret_fields ++ @connection.secret_names) do %>
           <div>
             <label class="text-xs text-gray-500 block mb-1"><%= name %></label>
@@ -521,10 +548,11 @@ defmodule NornsWeb.ConnectionsLive do
                   <label class="text-xs text-gray-500 block mb-1"><%= field %></label>
                   <input type="text" name={"config[#{field}]"}
                     class="w-full bg-white dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded px-3 py-1.5 text-sm text-gray-900 dark:text-white" />
+                  <%= if hint = entry["hints"][field] do %><p class="text-xs text-gray-500 mt-1"><%= hint %></p><% end %>
                 </div>
               <% end %>
               <%= if @connect_hosted do %>
-                <p class="text-xs text-gray-500">Setup steps and secrets are on the next page.</p>
+                <p class="text-xs text-gray-500"><%= if entry["secrets"] in [nil, []], do: "The next page shows how to reach it.", else: "Setup steps and secrets are on the next page." %></p>
               <% end %>
               <%= for field <- if(@connect_hosted, do: [], else: entry["secrets"] || []) do %>
                 <div>
@@ -610,6 +638,8 @@ defmodule NornsWeb.ConnectionsLive do
   defp message_class(_), do: "text-gray-500"
 
   defp who(%{direction: "out", detail: kind}), do: "→ #{kind}"
+
+  defp who(%{address: %{"subject" => _, "chat" => chat}}), do: chat
 
   defp who(%{address: %{"sender" => %{"name" => name}} = address}) when is_binary(name),
     do: "#{name}#{where(address)}"
