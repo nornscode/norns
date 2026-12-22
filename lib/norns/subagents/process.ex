@@ -1829,7 +1829,7 @@ defmodule Norns.Subagents.Process do
       case result do
         {:ok, content, :duplicate} -> {false, content, %{}, true}
         {:ok, content} -> {false, content, %{}, false}
-        {:error, reason} -> {true, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
+        {:error, reason} -> {true, tool_error_content(block, reason), %{}, false}
         {:paused, _} -> {true, "A tool that is not run_code answered paused.", %{}, false}
         other -> {true, inspect(other), %{}, false}
       end
@@ -1842,6 +1842,7 @@ defmodule Norns.Subagents.Process do
       block["name"],
       cond do
         duplicate? -> "duplicate"
+        result == {:error, :timeout} -> "timeout"
         is_error? -> "error"
         true -> "ok"
       end,
@@ -1865,6 +1866,15 @@ defmodule Norns.Subagents.Process do
 
     {:noreply, rearm_tool_timer(%{state | pending_tool_tasks: %{pending | tasks: tasks}})}
   end
+
+  # `:timeout` is what a call that sat in the queue with no worker to take it
+  # ends in, from here or from the queue's own sweep.
+  defp tool_error_content(tc, :timeout) do
+    "No connected worker offers #{tc["name"]} right now. The call waited #{div(@task_timeout_ms, 60_000)} minutes " <>
+      "and was not carried out. Carry on without it; calling it again now would wait as long."
+  end
+
+  defp tool_error_content(_tc, reason), do: if(Content.valid?(reason), do: reason, else: inspect(reason))
 
   defp append_inner_result(state, block, content, is_error?, extra) do
     append(
@@ -2193,7 +2203,7 @@ defmodule Norns.Subagents.Process do
             {:error, {:kind, kind, data, content}} -> {:error, content, %{"kind" => kind, "data" => data}, false}
             {:ok, content, :duplicate} -> {:ok, content, %{}, true}
             {:ok, content} -> {:ok, content, %{}, false}
-            {:error, reason} -> {:error, if(Content.valid?(reason), do: reason, else: inspect(reason)), %{}, false}
+            {:error, reason} -> {:error, tool_error_content(tc, reason), %{}, false}
           end
 
         tool_msg = %{
@@ -2216,6 +2226,7 @@ defmodule Norns.Subagents.Process do
           tc["name"],
           cond do
             duplicate? -> "duplicate"
+            result == {:error, :timeout} -> "timeout"
             status == :error -> "error"
             true -> "ok"
           end,
@@ -2324,9 +2335,23 @@ defmodule Norns.Subagents.Process do
         {:noreply, %{state | task_timer: Process.send_after(self(), {:task_timeout, :tools}, @task_timeout_ms)}}
 
       true ->
-        Logger.warning("Tool task timed out after #{@task_timeout_ms}ms")
-        record_tool_timeouts(state)
-        {:noreply, complete_with_error(state, "Tool task timed out — worker may have disconnected")}
+        # Taking the calls off the queue first: whatever happens to the run
+        # now, a worker that arrives later must not carry them out.
+        untaken = MapSet.new(Norns.Workers.TaskQueue.take(state.account_id, self()), & &1.task_id)
+        waiting = Map.keys(state.pending_tool_tasks.tasks)
+
+        if waiting != [] and Enum.all?(waiting, &(&1 in untaken)) do
+          # No worker took any of these calls (a laptop that is asleep), so
+          # nothing ran and nothing is in doubt: each is an ordinary failed
+          # call the model can work around, not the end of the run.
+          Logger.warning("No worker took #{length(waiting)} tool call(s) within #{@task_timeout_ms}ms; telling the model")
+          Enum.each(waiting, &send(self(), {:task_result, &1, {:error, :timeout}}))
+          {:noreply, %{state | task_timer: nil}}
+        else
+          Logger.warning("Tool task timed out after #{@task_timeout_ms}ms")
+          record_tool_timeouts(state)
+          {:noreply, complete_with_error(state, "Tool task timed out — worker may have disconnected")}
+        end
     end
   end
 
