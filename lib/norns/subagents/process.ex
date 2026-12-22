@@ -188,6 +188,11 @@ defmodule Norns.Subagents.Process do
       # task in flight, if any.
       summary: nil,
       last_input_tokens: nil,
+      # The input tokens of the last LLM call made in this conversation (the
+      # whole prompt), kept on the conversation as its `token_estimate` so a
+      # goal's rollover (`maybe_roll_over/1`) judges by what the provider
+      # counted rather than a guess from the messages.
+      context_tokens: nil,
       pending_compaction: nil,
       # Messages taken in while the run worked (`:interject`), oldest first,
       # waiting for the next LLM call or the next run.
@@ -2161,7 +2166,7 @@ defmodule Norns.Subagents.Process do
         }
 
         state =
-          %{state | retry_count: 0, last_input_tokens: response.usage["input_tokens"]}
+          %{state | retry_count: 0, last_input_tokens: response.usage["input_tokens"], context_tokens: response.usage["input_tokens"]}
           |> add_usage(response.usage["input_tokens"], response.usage["output_tokens"])
 
         handle_llm_response(state, response)
@@ -2658,7 +2663,7 @@ defmodule Norns.Subagents.Process do
     payload = if served.own_key, do: Map.put(payload, "own_key", true), else: payload
     append(state.run, Events.context_compacted(payload))
 
-    state = %{state | messages: kept, summary: summary, last_input_tokens: nil}
+    state = %{state | messages: kept, summary: summary, last_input_tokens: nil, context_tokens: nil}
 
     # A checkpoint right away, whatever the policy, so the summary is in the
     # log twice: here and on `context_compacted`. A marker like every other
@@ -3467,10 +3472,10 @@ defmodule Norns.Subagents.Process do
 
   defp maybe_roll_over(%{messages: messages} = state) when messages != [] do
     with %{rollover_at: at} when is_integer(at) and at > 0 <- Norns.Goals.active_goal(state.subagent_id),
-         tokens when tokens >= at <- Conversations.estimate_tokens(messages) + summary_tokens(state.summary) do
-      kept = rollover_tail(messages)
-      dropped = length(messages) - length(kept)
-      state = persist_conversation_messages(%{state | messages: kept, summary: nil})
+         tokens when tokens >= at <- context_size(state),
+         kept = rollover_tail(messages),
+         dropped when dropped > 0 or state.summary != nil <- length(messages) - length(kept) do
+      state = persist_conversation_messages(%{state | messages: kept, summary: nil, context_tokens: nil})
       {state, %{"dropped" => dropped, "kept" => length(kept), "tokens" => tokens, "rollover_at" => at}}
     else
       _ -> {state, nil}
@@ -3478,6 +3483,15 @@ defmodule Norns.Subagents.Process do
   end
 
   defp maybe_roll_over(state), do: {state, nil}
+
+  # What the next call would carry: the provider's count for the last call in
+  # this conversation (system prompt, tools and summary included), or a guess
+  # from the messages when there is none, whichever is larger. The guess
+  # alone runs low: the 12-22 vuln-lead thread guessed 10k and sent 76k.
+  defp context_size(state) do
+    counted = state.context_tokens || (state.conversation && state.conversation.token_estimate) || 0
+    max(counted, Conversations.estimate_tokens(state.messages) + summary_tokens(state.summary))
+  end
 
   defp summary_tokens(nil), do: 0
   defp summary_tokens(summary), do: summary |> Jason.encode!() |> byte_size() |> div(4)
@@ -3507,11 +3521,9 @@ defmodule Norns.Subagents.Process do
        when not is_nil(conversation) do
     messages = stamp_run_id(state.messages, state.run && state.run.id)
 
-    {:ok, conversation} =
-      Conversations.update_conversation(conversation, %{
-        messages: messages,
-        summary: Content.to_column(state.summary)
-      })
+    attrs = %{messages: messages, summary: Content.to_column(state.summary)}
+    attrs = if state.context_tokens, do: Map.put(attrs, :token_estimate, state.context_tokens), else: attrs
+    {:ok, conversation} = Conversations.update_conversation(conversation, attrs)
 
     # Kept in state too: a conversation-mode process stays alive between
     # runs, and an unstamped list here would be restamped by the next run.

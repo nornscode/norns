@@ -8,8 +8,8 @@ defmodule Norns.Goals.Goal do
   `fresh_runs` (default true): scheduled and event runs start a new
   conversation rather than carrying on the trigger's (`Norns.Triggers`).
   `rollover_at` (default 30,000; 0 is never): when a run starts in the
-  subagent's conversation and the history it would carry is estimated at
-  this many tokens or more, the run starts over from the goal and its note,
+  subagent's conversation and its last call carried this many input tokens
+  or more (the provider's count, else a guess from the messages), the run starts over from the goal and its note,
   keeping only the last few messages (`Norns.Subagents.Process`). Weeks of
   history otherwise ride along on every step of every run.
 

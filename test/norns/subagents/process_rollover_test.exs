@@ -102,6 +102,38 @@ defmodule Norns.Subagents.ProcessRolloverTest do
     assert events(run2, "context_rolled_over") == []
   end
 
+  test "judges by the provider's count of the last call, not only the guess", %{account: account, subagent: subagent} do
+    goal(account, subagent, 2_000)
+    seed_history(account, subagent)
+    LLM.set_responses([Map.put(text("First."), :usage, %{input_tokens: 2_500, output_tokens: 5})])
+    {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+    run1 = run_to_completion(pid, subagent, "hi")
+    # The messages guess well under 2,000 tokens.
+    assert events(run1, "context_rolled_over") == []
+
+    {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, account.id, "default")
+    assert conversation.token_estimate == 2_500
+
+    # A fresh process (a deploy) reads the count off the conversation: the
+    # last call carried 2,500 (prompt, tools, summary), so this run starts over.
+    GenServer.stop(pid)
+    {:ok, pid2} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+    LLM.set_responses([text("Second.")])
+    run2 = run_to_completion(pid2, subagent, "again")
+    assert [rolled] = events(run2, "context_rolled_over")
+    assert %{"tokens" => 2_500, "kept" => 6, "dropped" => 8} = rolled.payload
+  end
+
+  test "nothing to drop, no rollover", %{account: account, subagent: subagent} do
+    goal(account, subagent, 300)
+    LLM.set_responses([Map.put(text("First."), :usage, %{input_tokens: 500, output_tokens: 5})])
+    {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+    _ = run_to_completion(pid, subagent, "hi")
+    LLM.set_responses([text("Second.")])
+    run2 = run_to_completion(pid, subagent, "again")
+    assert events(run2, "context_rolled_over") == []
+  end
+
   test "no goal, no rollover", %{account: account, subagent: subagent} do
     seed_history(account, subagent)
     LLM.set_responses([text("Done.")])
