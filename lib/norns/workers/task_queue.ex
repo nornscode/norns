@@ -44,8 +44,14 @@ defmodule Norns.Workers.TaskQueue do
   its run calls this, so a tool call queued for a worker that is not here
   yet is not carried out when the worker arrives. Returns how many went.
   """
-  def drop(account_id, from_pid) do
-    GenServer.call(__MODULE__, {:drop, account_id, from_pid})
+  def drop(account_id, from_pid), do: account_id |> take(from_pid) |> length()
+
+  @doc """
+  Remove and return every task `from_pid` is waiting on. What comes back was
+  never handed to a worker, and now never will be.
+  """
+  def take(account_id, from_pid) do
+    GenServer.call(__MODULE__, {:take, account_id, from_pid})
   end
 
   # -- Callbacks --
@@ -93,11 +99,11 @@ defmodule Norns.Workers.TaskQueue do
     {:reply, Enum.filter(matching, &owner_alive?/1), state}
   end
 
-  def handle_call({:drop, account_id, from_pid}, _from, state) do
+  def handle_call({:take, account_id, from_pid}, _from, state) do
     queue = Map.get(state.queues, account_id, [])
-    {dropped, remaining} = Enum.split_with(queue, &(Map.get(&1, :from_pid) == from_pid))
+    {taken, remaining} = Enum.split_with(queue, &(Map.get(&1, :from_pid) == from_pid))
     state = put_in(state.queues[account_id], remaining)
-    {:reply, length(dropped), state}
+    {:reply, taken, state}
   end
 
   # A shared worker takes only runs of the Agents it names, never a task

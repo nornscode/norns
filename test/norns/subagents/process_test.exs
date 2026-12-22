@@ -4,6 +4,7 @@ defmodule Norns.Subagents.ProcessTest do
   alias Norns.{Subagents, Conversations, Runs}
   alias Norns.Subagents.Process, as: SubagentProcess
   alias Norns.TestWorker.LLM
+  alias Norns.Workers.TaskQueue
 
   setup do
     account = create_account()
@@ -868,6 +869,47 @@ defmodule Norns.Subagents.ProcessTest do
       tool_message = Enum.find(messages, &(&1["role"] == "tool"))
       assert tool_message, "expected reloaded tool result message to be present"
       assert tool_message["tool_call_id"] == "call_1"
+    end
+  end
+
+  # Run 2467: a scheduled run called a tool of the owner's laptop, which was
+  # asleep. Nothing had run, but the whole run failed.
+  describe "a tool call no worker takes" do
+    setup do
+      account = create_account()
+      %{account: account, subagent: create_subagent(account)}
+    end
+
+    test "goes back to the model as an error when the timer fires, and the run finishes", ctx do
+      %{account: account, subagent: subagent} = ctx
+
+      LLM.set_responses([
+        %{
+          content: [%{"type" => "tool_use", "id" => "call_1", "name" => "laptop_photos", "input" => %{}}],
+          stop_reason: "tool_use"
+        },
+        %{content: [%{"type" => "text", "text" => "The laptop is away."}], stop_reason: "end_turn"}
+      ])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      subscribe_and_send(pid, subagent.id, "photos")
+      wait_for(:tool_call)
+      assert SubagentProcess.get_state(pid).status == :awaiting_tools
+      assert [%{tool_name: "laptop_photos"}] = TaskQueue.peek(account.id)
+
+      send(pid, {:task_timeout, :tools})
+      wait_for(:completed)
+
+      run = Runs.get_run!(SubagentProcess.get_state(pid).run_id)
+      assert run.status == "completed"
+      assert run.output == "The laptop is away."
+
+      result = run.id |> Runs.list_events() |> Enum.find(&(&1.event_type == "tool_result"))
+      assert result.payload["is_error"]
+      assert result.payload["content"] =~ "No connected worker offers laptop_photos"
+
+      # The laptop waking later must not carry it out.
+      assert [] = TaskQueue.peek(account.id)
     end
   end
 

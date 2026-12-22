@@ -430,7 +430,7 @@ The tenant's map keys moved into `api_keys` so they can be revoked, and a
 - LLM tasks: `dispatch_llm_task` → worker calls LLM API → returns neutral response.
 - Tool tasks: `dispatch_task` → worker executes function → returns result.
 - Agent is never blocked — always responds to status queries, stop, messages.
-- TaskQueue holds tasks when no worker is connected, flushes on reconnect.
+- TaskQueue holds tasks when no worker is connected, flushes on reconnect. A call no worker takes within the 5-minute step timeout goes back to the model as an error result and is taken off the queue, so the run carries on (since 2026-12-22; it used to fail the run). A call a worker did take and never answered still fails the run, since it may have happened.
 
 ### Linear storage, delta dispatch (decided 2026-10-16)
 
