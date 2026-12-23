@@ -211,11 +211,13 @@ defmodule Norns.TestWorker.Format do
       content_blocks
       |> Enum.filter(&(&1["type"] == "tool_use"))
       |> Enum.map(fn block ->
-        %{
+        # `extra`: fields a worker adds to a call beyond id, name and
+        # arguments, so a test can send what a careless or hostile one might.
+        Map.merge(block["extra"] || %{}, %{
           "id" => block["id"],
           "name" => block["name"],
           "arguments" => block["input"]
-        }
+        })
       end)
 
     finish_reason =

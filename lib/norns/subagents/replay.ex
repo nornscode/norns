@@ -27,6 +27,21 @@ defmodule Norns.Subagents.Replay do
   alias Norns.Runs
   alias Norns.Runtime.Content
 
+  # Fields only replay puts on a pending tool call, each read from an event
+  # core wrote itself: the dispatch a `tool_call` recorded (key, gard, pack),
+  # the child a `subagent_launched` started, when a `waiting_for_timer` wait
+  # began. Dispatch acts on them (reattach, route, key), so a call as a model
+  # or worker sent it must never carry them: `from_model/1` drops them.
+  @replay_fields ~w(idempotency_key dispatch_gard dispatch_pack child_run_id ask deadline_at wait_started_at)
+
+  @doc """
+  A tool call as the model's response carried it, without the fields only
+  replay may set. Dispatch takes a model's calls through this; replay builds
+  its pending calls from it, then adds what core's own events recorded.
+  """
+  def from_model(%{} = tool_call), do: Map.drop(tool_call, @replay_fields)
+  def from_model(tool_call), do: tool_call
+
   @doc "Rebuild subagent state from the event log for a given run."
   def rebuild_state(run_id, base_state) do
     run = Runs.get_run!(run_id)
@@ -212,7 +227,7 @@ defmodule Norns.Subagents.Replay do
             %{role: "assistant", content: content}
           end
 
-        {msgs ++ [assistant_msg], event.payload["step"] || current_step, tool_calls, summary}
+        {msgs ++ [assistant_msg], event.payload["step"] || current_step, Enum.map(tool_calls, &from_model/1), summary}
 
       # A call a code-mode program made (`Norns.Tools.Code`): the program's
       # business, not the model's. Its `run_code` call stays pending until
@@ -245,14 +260,14 @@ defmodule Norns.Subagents.Replay do
       # and the gard it went to. Carried onto the pending call so a resumed
       # dispatch sends the same key the same way, whatever the catalog says
       # (or, before the worker is back, does not say) at the time.
-      "tool_call" ->
+      "tool_call" when event.source == "system" ->
         {msgs, current_step, track_dispatch(pending_calls, event.payload), summary}
 
       "tool_duplicate" ->
         {msgs, current_step,
          remove_pending_tool_call(pending_calls, event.payload["tool_call_id"]), summary}
 
-      "subagent_launched" ->
+      "subagent_launched" when event.source == "system" ->
         {msgs, current_step, track_subagent_launch(pending_calls, event.payload), summary}
 
       # The folded prefix is gone; the summary stands in for it.
@@ -264,7 +279,7 @@ defmodule Norns.Subagents.Replay do
       # only for what is left rather than the whole duration again. A run
       # resumed every few hours would otherwise never come due. First wins:
       # each resume logs the pause again.
-      "waiting_for_timer" ->
+      "waiting_for_timer" when event.source == "system" ->
         {msgs, current_step, track_wait_start(pending_calls, event), summary}
 
       # The question is re-derived from the still-pending tool call, so the
@@ -315,13 +330,12 @@ defmodule Norns.Subagents.Replay do
   end
 
   defp track_dispatch(pending_calls, %{"tool_call_id" => tool_call_id} = payload) do
-    recorded = Map.take(payload, ["idempotency_key", "gard"])
-
     Enum.map(pending_calls, fn
       %{"id" => ^tool_call_id} = tc ->
         tc
-        |> Messages.maybe_put("idempotency_key", recorded["idempotency_key"])
-        |> then(&if(Map.has_key?(recorded, "gard"), do: Map.put(&1, "dispatch_gard", recorded["gard"]), else: &1))
+        |> Messages.maybe_put("idempotency_key", string_or_nil(payload["idempotency_key"]))
+        |> then(&if(Map.has_key?(payload, "gard"), do: Map.put(&1, "dispatch_gard", integer_or_nil(payload["gard"])), else: &1))
+        |> Messages.maybe_put("dispatch_pack", string_or_nil(payload["pack"]))
 
       tc ->
         tc
@@ -329,6 +343,12 @@ defmodule Norns.Subagents.Replay do
   end
 
   defp track_dispatch(pending_calls, _payload), do: pending_calls
+
+  defp string_or_nil(value) when is_binary(value), do: value
+  defp string_or_nil(_value), do: nil
+
+  defp integer_or_nil(value) when is_integer(value), do: value
+  defp integer_or_nil(_value), do: nil
 
   defp remove_pending_tool_call(pending_calls, tool_call_id) do
     Enum.reject(pending_calls, fn tc -> tc["id"] == tool_call_id end)

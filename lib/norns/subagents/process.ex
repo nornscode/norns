@@ -469,8 +469,10 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # A model's calls, fresh from its response: only replay may add the
+  # fields dispatch acts on beyond the call itself (`Replay.from_model/1`).
   def handle_continue({:execute_tools, tool_use_blocks}, state) do
-    dispatch_tool_execution(state, tool_use_blocks, true)
+    dispatch_tool_execution(state, Enum.map(tool_use_blocks, &Replay.from_model/1), true)
   end
 
   def handle_continue({:resume_tools, tool_use_blocks}, state) do
@@ -568,7 +570,7 @@ defmodule Norns.Subagents.Process do
     # model can name a tool it was never offered, or the policy can have
     # changed mid-conversation. This runs before built-ins are intercepted
     # so a withheld built-in is denied rather than executed.
-    packs = tool_packs(state)
+    packs = tool_packs(state, tool_use_blocks)
 
     # find_tools exists only for a subagent that loads tools on demand;
     # anywhere else the name falls through to the policy like any other.
@@ -713,8 +715,11 @@ defmodule Norns.Subagents.Process do
             "step" => state.step,
             "side_effect" => Map.get(idempotency, :side_effect?, false),
             "idempotency_key" => Map.get(idempotency, :idempotency_key),
-            # Where the call is sent, so a resume sends it there again.
-            "gard" => tool_gard(offered, tc, state)
+            # Where the call is sent and the pack it was allowed by, so a
+            # resume sends it there again and judges it by that pack while
+            # its worker is not back.
+            "gard" => tool_gard(offered, tc, state),
+            "pack" => tool_pack(offered, tc["name"])
           })
         )
 
@@ -762,7 +767,7 @@ defmodule Norns.Subagents.Process do
   # Send one tool call to the worker that serves it, with the settings of
   # its pack and stand-ins for the credentials it may use.
   defp dispatch_worker_call(state, offered, tc, idempotency_key) do
-    settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]))
+    settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]) || tc["dispatch_pack"])
 
     credentials =
       Norns.Credentials.stand_ins(
@@ -964,11 +969,20 @@ defmodule Norns.Subagents.Process do
   # empty when its policy names no pack, so the common case looks nothing up.
   # The pack comes from the worker serving the tool now, the same list the
   # offer was built from.
-  defp tool_packs(state) do
+  #
+  # A call resumed before its worker is back is in no worker's pack yet; it
+  # is judged by the pack its first dispatch recorded (`dispatch_pack`, see
+  # Replay) under the policy as it stands now, so a pack the subagent may
+  # use still lets it through and one it no longer may still refuses it. A
+  # worker that is here decides.
+  defp tool_packs(state, blocks \\ []) do
     if ToolPolicy.uses_packs?(state.subagent_def.tool_policy) do
+      recorded = for %{"name" => name, "dispatch_pack" => pack} <- blocks, into: %{}, do: {name, pack}
+
       state.account_id
       |> Catalog.for_account(extra: state.subagent_def.tools, gard: state.gard_id, agent: subagent_agent(state))
       |> Map.new(&{&1.name, Map.get(&1, :pack)})
+      |> then(&Map.merge(recorded, &1))
     else
       %{}
     end

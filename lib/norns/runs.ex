@@ -373,14 +373,16 @@ defmodule Norns.Runs do
     |> where([e], fragment("?->>'parent_tool_call_id' = ?", e.payload, ^parent_tool_call_id))
     |> order_by([e], asc: e.sequence)
     |> Repo.all()
-    |> Enum.reduce(%{}, fn %{event_type: type, payload: p}, acc ->
+    |> Enum.reduce(%{}, fn %{event_type: type, payload: p} = event, acc ->
       seq = p["seq"]
 
       case type do
         "tool_call" ->
           entry =
             %{"seq" => seq, "tool_call_id" => p["tool_call_id"], "name" => p["name"], "arguments" => p["arguments"] || %{}}
-            |> Map.merge(Map.take(p, ["idempotency_key", "gard"]))
+            # Only a dispatch core recorded itself names the key and gard a
+            # re-sent call goes out with.
+            |> Map.merge(if(event.source == "system", do: Map.take(p, ["idempotency_key", "gard"]), else: %{}))
 
           Map.put_new(acc, seq, entry)
 

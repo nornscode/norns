@@ -35,15 +35,17 @@ run resumed onto an ended log (rows left by the old code, or an orphan
 cancel that lost the race) is settled from the log: row and conversation
 are written to match the end, the end is announced once, and nothing is
 dispatched. The child notice and broadcasts still follow the commit, so a
-crash right after it can lose them.
+crash right after it can lose them (`docs/terminal-writes.md`).
 
 A resumed tool call now carries the idempotency key and the gard its
 `tool_call` event recorded, instead of working them out again from the
 catalog. Core restarting before its workers left the catalog empty, so
 the call went out with no key, or queued for the run's gard when it had
 gone to an account-wide worker. Both cases led to the effect running twice.
-`tool_call` events record `gard` for this. Older events without it fall
-back to the old routing.
+`tool_call` events record `gard` and `pack` for this, and a call whose
+worker is not back is judged by its recorded pack. Only core's own events
+supply these fields; a model's call has them stripped. Older events
+without them fall back to the old routing.
 
 ### Run groups (built 2026-12-21)
 

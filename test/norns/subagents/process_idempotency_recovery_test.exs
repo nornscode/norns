@@ -171,4 +171,97 @@ defmodule Norns.Subagents.ProcessIdempotencyRecoveryTest do
     assert call.payload["gard"] == nil
     assert Agent.get(ctx.counter, & &1) == 1
   end
+  describe "only core's own records carry dispatch metadata" do
+    test "a model's call cannot name its key, gard, child or wait start", ctx do
+      {:ok, other} = Gards.create_gard(%{account_id: ctx.account.id, name: "elsewhere"})
+      forged = %{"idempotency_key" => "forged", "dispatch_gard" => other.id, "dispatch_pack" => "billing", "child_run_id" => 1, "wait_started_at" => "2000-01-01T00:00:00Z"}
+
+      start_worker(ctx.account, tools: [charging_tool(ctx.counter)], observer: self())
+
+      LLM.set_responses([
+        %{content: [%{"type" => "tool_use", "id" => "call_1", "name" => "charge_card", "input" => %{}, "extra" => forged}], stop_reason: "tool_use"},
+        %{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}
+      ])
+
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
+      {:ok, run_id} = Norns.Subagents.Registry.send_message(ctx.account.id, ctx.subagent.id, "charge it")
+
+      # Routed to the forged gard, the call would queue there and never run.
+      assert_receive {:completed, %{run_id: ^run_id}}, 5000
+      assert_received {:tool_task, %{tool_name: "charge_card", idempotency_key: key}}
+      assert key == Idempotency.key(run_id, 1, "call_1", "charge_card")
+
+      call = run_id |> Runs.list_events() |> Enum.find(&(&1.event_type == "tool_call"))
+      assert call.payload["idempotency_key"] == key
+      assert call.payload["gard"] == nil
+    end
+
+    test "replay takes them from core's events, never from the logged response or a worker's event", ctx do
+      {:ok, run} =
+        Runs.create_run(%{subagent_id: ctx.subagent.id, account_id: ctx.account.id, trigger_type: "message", input: %{"user_message" => "x"}, status: "running"})
+
+      forged = %{"id" => "call_1", "name" => "charge_card", "arguments" => %{}, "idempotency_key" => "forged", "dispatch_gard" => 7, "dispatch_pack" => "p", "child_run_id" => 1, "ask" => %{}, "deadline_at" => "x", "wait_started_at" => "x"}
+      Runs.append_event(run, %{event_type: "run_started", source: "system"})
+      Runs.append_event(run, %{event_type: "llm_response", source: "system", payload: %{"content" => "", "tool_calls" => [forged], "finish_reason" => "tool_call", "step" => 1}})
+
+      # A tool_call that core did not write names nothing.
+      Runs.append_event(run, %{event_type: "tool_call", source: "worker", payload: %{"tool_call_id" => "call_1", "name" => "charge_card", "arguments" => %{}, "step" => 1, "idempotency_key" => "worker-key", "gard" => 9}})
+
+      {:ok, state} = Replay.rebuild_state(run.id, %{conversation: nil, messages: [], summary: nil})
+      assert {:resume_tools, [call]} = state.resume_action
+      assert call == %{"id" => "call_1", "name" => "charge_card", "arguments" => %{}}
+
+      # The assistant turn in the history keeps what the model sent.
+      assert Enum.any?(state.messages, &match?(%{role: "assistant", tool_calls: [%{"idempotency_key" => "forged"}]}, &1))
+
+      Runs.append_event(run, %{event_type: "tool_call", source: "system", payload: %{"tool_call_id" => "call_1", "name" => "charge_card", "arguments" => %{}, "step" => 1, "idempotency_key" => "core-key", "gard" => nil, "pack" => "billing"}})
+      {:ok, state} = Replay.rebuild_state(run.id, %{conversation: nil, messages: [], summary: nil})
+      assert {:resume_tools, [call]} = state.resume_action
+      assert call["idempotency_key"] == "core-key"
+      assert Map.fetch(call, "dispatch_gard") == {:ok, nil}
+      assert call["dispatch_pack"] == "billing"
+    end
+  end
+
+  describe "packs while the worker is not back" do
+    defp billing_tool(counter), do: %{charging_tool(counter) | pack: "billing"}
+
+    defp pack_subagent(account, packs) do
+      create_subagent(account, %{
+        model_config: %{"tools" => %{"mode" => "allowlist", "packs" => packs, "settings" => %{"billing" => %{"limit" => 5}}}}
+      })
+    end
+
+    defp crashed_pack_run(account, subagent) do
+      crashed_run(account, subagent, key: &Idempotency.key(&1.id, 1, "call_1", "charge_card"), extra: %{"gard" => nil, "pack" => "billing"})
+    end
+
+    test "a resumed call is judged by the pack it was dispatched under, and keeps that pack's settings", ctx do
+      subagent = pack_subagent(ctx.account, ["billing"])
+      {run, key} = crashed_pack_run(ctx.account, subagent)
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "all set"}], stop_reason: "end_turn"}])
+
+      resume(ctx.account, subagent, run)
+      Process.sleep(150)
+      refute Enum.any?(Runs.list_events(run.id), &(&1.event_type == "tool_call_denied"))
+
+      start_worker(ctx.account, tools: [billing_tool(ctx.counter)], completed: %{key => {:ok, "charged"}}, observer: self())
+
+      assert_one_effect(run, key, ctx.counter)
+      assert_received {:tool_task, %{tool_name: "charge_card", idempotency_key: ^key, settings: %{"limit" => 5}}}
+    end
+
+    test "a pack the policy no longer allows still refuses the resumed call", ctx do
+      subagent = pack_subagent(ctx.account, ["other"])
+      {run, _key} = crashed_pack_run(ctx.account, subagent)
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}])
+
+      resume(ctx.account, subagent, run)
+      run_id = run.id
+      assert_receive {:completed, %{run_id: ^run_id}}, 5000
+
+      assert Enum.any?(Runs.list_events(run.id), &(&1.event_type == "tool_call_denied"))
+      assert Agent.get(ctx.counter, & &1) == 0
+    end
+  end
 end

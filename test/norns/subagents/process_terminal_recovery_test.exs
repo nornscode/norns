@@ -200,6 +200,50 @@ defmodule Norns.Subagents.ProcessTerminalRecoveryTest do
     assert Runs.get_run!(run.id).status == "completed"
   end
 
+  test "a superseded log under a running row is reconciled, and the conversation left to the successor", ctx do
+    {successor, _} = finished_in_log(ctx.account, ctx.subagent, completed_event())
+
+    {run, conversation} =
+      finished_in_log(ctx.account, ctx.subagent, %{
+        event_type: "run_superseded",
+        source: "system",
+        payload: %{"input_policy" => "steer", "step" => 1, "superseded_by_run_id" => successor.id}
+      })
+
+    {:ok, _} = Conversations.update_conversation(conversation, %{messages: [%{"role" => "user", "content" => "the successor's"}]})
+    recover_twice(ctx.subagent)
+
+    assert count(run.id, "llm_request") == 1
+    assert count(run.id, "run_superseded") == 1
+    assert count(run.id, "run_completed") + count(run.id, "run_failed") == 0
+    assert LLM.calls() == []
+
+    run = Runs.get_run!(run.id)
+    assert run.status == "superseded"
+    assert run.superseded_by_run_id == successor.id
+    assert Enum.map(Conversations.get_conversation!(conversation.id).messages, & &1["content"]) == ["the successor's"]
+  end
+
+  test "a conversation written as part of a run's end rolls back with it", ctx do
+    {:ok, conversation} = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "rollback")
+
+    {:ok, run} =
+      Runs.create_run(%{subagent_id: ctx.subagent.id, account_id: ctx.account.id, conversation_id: conversation.id, trigger_type: "message", input: %{}, status: "running"})
+
+    {:ok, event} = Norns.Runtime.Events.run_completed(%{"output" => "done"})
+
+    assert_raise RuntimeError, fn ->
+      Runs.end_run(run, event, %{status: "completed"}, fn _run ->
+        {:ok, _} = Conversations.update_conversation(conversation, %{messages: [%{"role" => "assistant", "content" => "done"}]})
+        raise "the write after it failed"
+      end)
+    end
+
+    assert Conversations.get_conversation!(conversation.id).messages == []
+    assert count(run.id, "run_completed") == 0
+    assert Runs.get_run!(run.id).status == "running"
+  end
+
   test "a live run's end is one write: event, row and conversation agree", ctx do
     LLM.set_responses([%{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}])
     Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
