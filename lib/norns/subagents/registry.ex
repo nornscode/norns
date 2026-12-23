@@ -10,7 +10,9 @@ defmodule Norns.Subagents.Registry do
     child_opts =
       Keyword.merge(opts, subagent_id: subagent_id, account_id: account_id, conversation_key: conversation_key)
 
-    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    with :ok <- owned(account_id, subagent_id) do
+      DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    end
   end
 
   def start_conversation(subagent_id, account_id, conversation_key, opts \\ []) do
@@ -29,19 +31,23 @@ defmodule Norns.Subagents.Registry do
         conversation_key: conversation_key
       )
 
-    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    with :ok <- owned(account_id, subagent_id) do
+      DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    end
   end
 
   @doc """
   Send a message to a running subagent. `{:error, :agent_paused}` while its
   Agent is paused (`Norns.Agents.Control`): nothing new starts then.
+  `{:error, :not_found}` when `account_id` does not own the subagent.
   With `:group_id`, the run joins that run group (`Norns.Runs.Groups`);
   `{:error, :group_closed}` when the group takes no new runs.
   """
   def send_message(account_id, subagent_id, content, opts \\ []) do
     conversation_key = Keyword.get(opts, :conversation_key) || "run_#{System.unique_integer([:positive])}"
 
-    with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
+    with :ok <- owned(account_id, subagent_id),
+         nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
          :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
          {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
       SubagentProcess.send_message(
@@ -174,4 +180,14 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
+  # Every process runs as one account's subagent: a caller (a hook, a
+  # trigger, recovery) whose account does not own it starts nothing, so a
+  # bad row cannot borrow one account's workers for another's subagent.
+  defp owned(account_id, subagent_id) do
+    import Ecto.Query, only: [from: 2]
+
+    if Norns.Repo.exists?(from s in Norns.Subagents.Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id),
+      do: :ok,
+      else: {:error, :not_found}
+  end
 end

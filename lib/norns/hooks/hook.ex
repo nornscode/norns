@@ -61,6 +61,7 @@ defmodule Norns.Hooks.Hook do
     |> unique_constraint([:account_id, :name])
     |> unique_constraint(:token_hash)
     |> foreign_key_constraint(:subagent_id)
+    |> foreign_key_constraint(:subagent_id, name: :hooks_subagent_account_fkey, message: "does not exist")
   end
 
   defp validate_secret_present(changeset) do

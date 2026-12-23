@@ -242,17 +242,24 @@ defmodule Norns.Triggers do
   """
   def fire(%Trigger{} = trigger) do
     cond do
+      not owned?(trigger) -> {:error, :not_found}
       not Repo.exists?(from(t in Trigger, where: t.id == ^trigger.id) |> live()) -> {:error, :subagent_archived}
       trigger.kind == "event" -> start_run(trigger, render_message(trigger, trigger.event, %{}))
       true -> start_run(trigger, trigger.message)
     end
   end
 
-  # Only triggers of a live subagent in a live Agent.
+  # Whether the trigger's account owns its subagent. The changesets make
+  # sure of it; a row written around them must still never fire.
+  defp owned?(%Trigger{account_id: account_id, subagent_id: subagent_id}) do
+    Repo.exists?(from s in Norns.Subagents.Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id)
+  end
+
+  # Only triggers of a live subagent in a live Agent, of the trigger's own account.
   defp live(query) do
     from t in query,
       join: s in Norns.Subagents.Subagent,
-      on: s.id == t.subagent_id,
+      on: s.id == t.subagent_id and s.account_id == t.account_id,
       join: a in Norns.Agents.Agent,
       on: a.id == s.agent_id,
       where: is_nil(s.archived_at) and is_nil(a.archived_at)

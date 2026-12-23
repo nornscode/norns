@@ -158,6 +158,12 @@ defmodule Norns.Events do
           finish(delivery, "dropped", %{last_error: "trigger gone"})
           :dropped
 
+        # Who may receive it is asked again: a grant revoked or expired
+        # while the delivery waited stops it.
+        not still_receives?(event, trigger) ->
+          finish(delivery, "dropped", %{last_error: "not granted"})
+          :dropped
+
         DateTime.diff(DateTime.utc_now(), event.inserted_at) > 86_400 ->
           finish(delivery, "dropped", %{last_error: "still waiting after a day"})
           :dropped
@@ -221,6 +227,14 @@ defmodule Norns.Events do
   defp may_receive?("agent", %Agent{id: id}, id), do: true
   defp may_receive?("agent", %Agent{} = publisher, agent_id), do: Norns.Agents.Grants.events_granted?(publisher.id, agent_id)
   defp may_receive?(_source, _agent, _agent_id), do: true
+
+  defp still_receives?(%Event{} = event, %Trigger{} = trigger) do
+    subscriber = Repo.one(from s in Norns.Subagents.Subagent, where: s.id == ^trigger.subagent_id, select: s.agent_id)
+    publisher = event.agent_id && Repo.get(Agent, event.agent_id)
+
+    trigger.account_id == event.account_id and
+      (event.source != "agent" or (publisher != nil and may_receive?("agent", publisher, subscriber)))
+  end
 
   defp attempt(delivery, trigger, event, opts \\ []) do
     case Triggers.deliver_event(trigger, event.name, event.payload) do

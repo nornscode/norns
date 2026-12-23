@@ -17,13 +17,15 @@ defmodule Norns.Subagents do
   @doc """
   Changeset check for anything that points at a subagent (hooks, triggers):
   the subagent must belong to the changeset's account. The foreign key alone
-  only proves the subagent exists — in any account.
+  only proves the subagent exists — in any account. Checked whenever either
+  side changes, so an update cannot move the row into another account.
   """
   def validate_subagent_in_account(%Ecto.Changeset{} = changeset) do
     account_id = Ecto.Changeset.get_field(changeset, :account_id)
-    subagent_id = Ecto.Changeset.get_change(changeset, :subagent_id)
+    subagent_id = Ecto.Changeset.get_field(changeset, :subagent_id)
+    changed? = Enum.any?([:account_id, :subagent_id], &Map.has_key?(changeset.changes, &1))
 
-    if is_nil(subagent_id) or is_nil(account_id) or
+    if not changed? or is_nil(subagent_id) or is_nil(account_id) or
          Repo.exists?(from a in Subagent, where: a.id == ^subagent_id and a.account_id == ^account_id) do
       changeset
     else

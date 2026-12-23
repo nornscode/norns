@@ -1,0 +1,220 @@
+defmodule Norns.OwnershipTest do
+  @moduledoc """
+  Account and Agent ownership of hooks and triggers at creation, dispatch
+  and recovery (docs/reliability.md, guarantee 6). Rows whose account does
+  not own their subagent are written directly, the way older data or a
+  stray write could leave them; nothing may dispatch on them.
+  """
+
+  use Norns.DataCase, async: false
+
+  alias Norns.{Agents, Events, Hooks, Runs, Triggers}
+  alias Norns.Agents.{Definition, Grants}
+  alias Norns.Events.{Delivery, Event}
+  alias Norns.Hooks.Hook
+  alias Norns.Subagents.Registry
+  alias Norns.Triggers.Trigger
+  alias Norns.TestWorker.LLM
+
+  setup do
+    account = create_account()
+    elsewhere = create_account()
+    %{account: account, own: create_subagent(account), victim: create_subagent(elsewhere), elsewhere: elsewhere}
+  end
+
+  # Older data, or a write around the changesets, can hold a row whose account
+  # does not own its subagent. Postgres refuses such a write now; deferring the
+  # check inside the test's own (rolled back) transaction writes one anyway.
+  defp allow_legacy_rows do
+    Repo.query!("SET CONSTRAINTS hooks_subagent_account_fkey, triggers_subagent_account_fkey DEFERRED")
+  end
+
+  defp minute, do: %{DateTime.utc_now() | second: 0, microsecond: {0, 6}}
+
+  defp text(t), do: %{content: [%{"type" => "text", "text" => t}], stop_reason: "end_turn"}
+
+  defp mismatched_trigger(account, victim, attrs \\ %{}) do
+    allow_legacy_rows()
+
+    Repo.insert!(
+      struct(
+        %Trigger{account_id: account.id, subagent_id: victim.id, name: "legacy-#{System.unique_integer([:positive])}", cron: "* * * * *", message: "go"},
+        attrs
+      )
+    )
+  end
+
+  defp errors_on(cs), do: Ecto.Changeset.traverse_errors(cs, fn {msg, _} -> msg end)
+
+  defp runs_in(subagent), do: Runs.list_runs(subagent.id)
+
+  describe "creation and update" do
+    test "a hook or trigger cannot be moved into another account by update", %{account: account, own: own, elsewhere: elsewhere} do
+      {:ok, hook} = Hooks.create_hook(%{account_id: account.id, subagent_id: own.id, name: "h"})
+      assert {:error, cs} = Hooks.update_hook(hook, %{account_id: elsewhere.id})
+      assert %{subagent_id: _} = errors_on(cs)
+
+      {:ok, trigger} = Triggers.create_trigger(%{account_id: account.id, subagent_id: own.id, name: "t", cron: "* * * * *", message: "go"})
+      assert {:error, cs} = Triggers.update_trigger(trigger, %{account_id: elsewhere.id})
+      assert %{subagent_id: _} = errors_on(cs)
+
+      assert Repo.reload!(hook).account_id == account.id
+      assert Repo.reload!(trigger).account_id == account.id
+    end
+
+    test "a trigger cannot be pointed at another account's subagent", %{account: account, own: own, victim: victim} do
+      assert {:error, cs} = Triggers.create_trigger(%{account_id: account.id, subagent_id: victim.id, name: "t", cron: "* * * * *", message: "go"})
+      assert %{subagent_id: ["does not exist"]} = errors_on(cs)
+
+      {:ok, trigger} = Triggers.create_trigger(%{account_id: account.id, subagent_id: own.id, name: "t2", cron: "* * * * *", message: "go"})
+      assert {:error, cs} = Triggers.update_trigger(trigger, %{subagent_id: victim.id})
+      assert %{subagent_id: ["does not exist"]} = errors_on(cs)
+    end
+
+    test "Postgres refuses a row whose account does not own its subagent", %{account: account, victim: victim} do
+      assert_raise Ecto.ConstraintError, ~r/triggers_subagent_account_fkey/, fn ->
+        Repo.insert!(%Trigger{account_id: account.id, subagent_id: victim.id, name: "t", cron: "* * * * *", message: "go"})
+      end
+    end
+
+    test "the same owner still updates freely", %{account: account, own: own} do
+      {:ok, hook} = Hooks.create_hook(%{account_id: account.id, subagent_id: own.id, name: "h"})
+      assert {:ok, %{name: "renamed"}} = Hooks.update_hook(hook, %{account_id: account.id, name: "renamed"})
+    end
+  end
+
+  describe "dispatch from a row whose account does not own its subagent" do
+    test "the scheduler fires neither a schedule nor a one-time trigger", %{account: account, victim: victim} do
+      schedule = mismatched_trigger(account, victim)
+      once = mismatched_trigger(account, victim, %{kind: "once", cron: nil, fire_at: DateTime.add(DateTime.utc_now(), -60)})
+
+      assert {0, _} = Triggers.fire_due(minute())
+      assert runs_in(victim) == []
+      assert Repo.reload!(schedule).last_fired_at == nil
+      assert Repo.reload!(once).last_fired_at == nil
+    end
+
+    test "firing by hand refuses it", %{account: account, victim: victim} do
+      trigger = mismatched_trigger(account, victim)
+      assert {:error, :not_found} = Triggers.fire(trigger)
+      assert runs_in(victim) == []
+    end
+
+    test "an event in the row's account does not reach it", %{account: account, victim: victim, elsewhere: elsewhere} do
+      mismatched_trigger(account, victim, %{kind: "event", cron: nil, event: "deploy.done"})
+
+      assert {:ok, %{fired: [], queued: [], skipped: []}} = Events.publish(account.id, "deploy.done", %{}, source: "api")
+      assert {:ok, %{fired: [], queued: [], skipped: []}} = Events.publish(elsewhere.id, "deploy.done", %{}, source: "api")
+      assert runs_in(victim) == []
+    end
+
+    test "a waiting delivery on it is dropped, not delivered", %{account: account, victim: victim} do
+      trigger = mismatched_trigger(account, victim, %{kind: "event", cron: nil, event: "deploy.done"})
+      {:ok, event} = Repo.insert(%Event{account_id: account.id, name: "deploy.done", source: "api", payload: %{}})
+      {:ok, delivery} = Repo.insert(%Delivery{event_id: event.id, trigger_id: trigger.id})
+
+      assert :dropped = Events.retry(delivery.id)
+      assert Repo.reload!(delivery).status == "dropped"
+      assert runs_in(victim) == []
+    end
+
+    test "a hook delivery is refused and nothing is held", %{account: account, victim: victim} do
+      allow_legacy_rows()
+    hook = Repo.insert!(%Hook{account_id: account.id, subagent_id: victim.id, name: "legacy", token: "legacy-#{System.unique_integer([:positive])}"})
+
+      assert {:error, :not_found} = Hooks.handle_delivery(hook.token, %{"text" => "hi"}, "{}", [])
+      assert runs_in(victim) == []
+      assert Repo.aggregate("held_messages", :count) == 0
+    end
+
+    test "a hook delivery to a paused Agent in the other account is not held for it", %{account: account, victim: victim} do
+      agent = Agents.get_agent(victim.account_id, victim.agent_id)
+      {:ok, _} = Agents.Control.pause(agent)
+      allow_legacy_rows()
+    hook = Repo.insert!(%Hook{account_id: account.id, subagent_id: victim.id, name: "legacy", token: "legacy-#{System.unique_integer([:positive])}"})
+
+      assert {:error, :not_found} = Hooks.handle_delivery(hook.token, %{"text" => "hi"}, "{}", [])
+      assert Repo.aggregate("held_messages", :count) == 0
+    end
+
+    test "the registry starts no process for an account that does not own the subagent", %{account: account, victim: victim} do
+      assert {:error, :not_found} = Registry.send_message(account.id, victim.id, "hi")
+      refute Registry.alive?(account.id, victim.id, "default")
+      assert runs_in(victim) == []
+    end
+
+    test "recovery resumes no run under an account that does not own its subagent", %{account: account, victim: victim} do
+      {:ok, run} = Runs.create_run(%{account_id: victim.account_id, subagent_id: victim.id, trigger_type: "message", status: "running"})
+      assert {:error, :not_found} = Registry.resume_subagent(run.id, victim.id, account.id, conversation_key: "k")
+      refute Registry.alive?(account.id, victim.id, "k")
+    end
+  end
+
+  describe "same owner" do
+    test "a schedule, a hook and an event still start runs", %{account: account, own: own} do
+      LLM.set_responses([text("a"), text("b"), text("c")])
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{own.id}")
+
+      {:ok, _} = Triggers.create_trigger(%{account_id: account.id, subagent_id: own.id, name: "s", cron: "* * * * *", message: "tick"})
+      assert {1, 0} = Triggers.fire_due(minute())
+      assert_receive {:completed, _}, 5000
+
+      {:ok, hook} = Hooks.create_hook(%{account_id: account.id, subagent_id: own.id, name: "h"})
+      assert {:ok, run_id} = Hooks.handle_delivery(hook.token, %{"text" => "hi"}, "{}", [])
+      assert is_integer(run_id)
+      assert_receive {:completed, _}, 5000
+
+      {:ok, _} = Triggers.create_trigger(%{account_id: account.id, subagent_id: own.id, name: "e", kind: "event", event: "x.y", message: "ev"})
+      assert {:ok, %{fired: [_]}} = Events.publish(account.id, "x.y", %{}, source: "api")
+      assert_receive {:completed, _}, 5000
+
+      assert length(runs_in(own)) == 3
+    end
+  end
+
+  describe "events between Agents" do
+    setup %{account: account} do
+      n = System.unique_integer([:positive])
+      {:ok, steward} = Agents.create_agent(account.id, %{name: "Steward", slug: "steward-#{n}"})
+      {:ok, pls} = Agents.create_agent(account.id, %{name: "pls", slug: "pls-#{n}"})
+      {:ok, _} = Definition.push(account.id, steward, %{"subagents" => [%{"name" => "lead-#{n}", "system_prompt" => "Lead."}]})
+      {:ok, _} = Definition.push(account.id, pls, %{"subagents" => [%{"name" => "manager-#{n}", "system_prompt" => "Manage."}]})
+      manager = Norns.Subagents.get_subagent_by_name(account.id, "manager-#{n}")
+
+      {:ok, trigger} =
+        Triggers.create_trigger(%{account_id: account.id, subagent_id: manager.id, name: "t-#{n}", kind: "event", event: "#{steward.slug}.done", message: "ev"})
+
+      %{steward: steward, pls: pls, manager: manager, trigger: trigger}
+    end
+
+    defp waiting_delivery(account, steward, trigger) do
+      {:ok, event} = Repo.insert(%Event{account_id: account.id, name: trigger.event, source: "agent", agent_id: steward.id, payload: %{}})
+      {:ok, delivery} = Repo.insert(%Delivery{event_id: event.id, trigger_id: trigger.id})
+      delivery
+    end
+
+    test "a waiting delivery is dropped once the publisher's grant is revoked", ctx do
+      %{account: account, steward: steward, pls: pls, manager: manager, trigger: trigger} = ctx
+      {:ok, grant} = Grants.create(steward, pls.slug, "events")
+      delivery = waiting_delivery(account, steward, trigger)
+
+      {:ok, _} = Grants.revoke(steward, grant.id)
+      assert :dropped = Events.retry(delivery.id)
+      assert Repo.reload!(delivery).status == "dropped"
+      assert runs_in(manager) == []
+    end
+
+    test "a waiting delivery still goes through while the grant holds", ctx do
+      %{account: account, steward: steward, pls: pls, manager: manager, trigger: trigger} = ctx
+      {:ok, _} = Grants.create(steward, pls.slug, "events")
+      delivery = waiting_delivery(account, steward, trigger)
+      LLM.set_responses([text("seen")])
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{manager.id}")
+
+      assert :ok = Events.retry(delivery.id)
+      assert_receive {:completed, _}, 5000
+      assert Repo.reload!(delivery).status == "delivered"
+      assert [_] = runs_in(manager)
+    end
+  end
+end
