@@ -10,9 +10,7 @@ defmodule Norns.Subagents.Registry do
     child_opts =
       Keyword.merge(opts, subagent_id: subagent_id, account_id: account_id, conversation_key: conversation_key)
 
-    with :ok <- owned(account_id, subagent_id) do
-      DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
-    end
+    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
   end
 
   def start_conversation(subagent_id, account_id, conversation_key, opts \\ []) do
@@ -31,9 +29,7 @@ defmodule Norns.Subagents.Registry do
         conversation_key: conversation_key
       )
 
-    with :ok <- owned(account_id, subagent_id) do
-      DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
-    end
+    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
   end
 
   @doc """
@@ -180,9 +176,9 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
-  # Every process runs as one account's subagent: a caller (a hook, a
-  # trigger, recovery) whose account does not own it starts nothing, so a
-  # bad row cannot borrow one account's workers for another's subagent.
+  # A process refuses to start for an account that does not own its subagent
+  # (`SubagentProcess.init/1`); this asks first, so a message is not held
+  # for a paused Agent of another account either.
   defp owned(account_id, subagent_id) do
     import Ecto.Query, only: [from: 2]
 

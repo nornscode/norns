@@ -13,6 +13,7 @@ defmodule Norns.OwnershipTest do
   alias Norns.Events.{Delivery, Event}
   alias Norns.Hooks.Hook
   alias Norns.Subagents.Registry
+  alias Norns.Subagents.Process, as: SubagentProcess
   alias Norns.Triggers.Trigger
   alias Norns.TestWorker.LLM
 
@@ -27,6 +28,12 @@ defmodule Norns.OwnershipTest do
   # check inside the test's own (rolled back) transaction writes one anyway.
   defp allow_legacy_rows do
     Repo.query!("SET CONSTRAINTS hooks_subagent_account_fkey, triggers_subagent_account_fkey DEFERRED")
+  end
+
+  defp legacy_hook!(account, subagent) do
+    allow_legacy_rows()
+    token = "legacy-#{System.unique_integer([:positive])}"
+    Repo.insert!(%Hook{account_id: account.id, subagent_id: subagent.id, name: "legacy", token: token, token_hash: Hook.hash(token)})
   end
 
   defp minute, do: %{DateTime.utc_now() | second: 0, microsecond: {0, 6}}
@@ -119,8 +126,7 @@ defmodule Norns.OwnershipTest do
     end
 
     test "a hook delivery is refused and nothing is held", %{account: account, victim: victim} do
-      allow_legacy_rows()
-    hook = Repo.insert!(%Hook{account_id: account.id, subagent_id: victim.id, name: "legacy", token: "legacy-#{System.unique_integer([:positive])}"})
+      hook = legacy_hook!(account, victim)
 
       assert {:error, :not_found} = Hooks.handle_delivery(hook.token, %{"text" => "hi"}, "{}", [])
       assert runs_in(victim) == []
@@ -130,8 +136,7 @@ defmodule Norns.OwnershipTest do
     test "a hook delivery to a paused Agent in the other account is not held for it", %{account: account, victim: victim} do
       agent = Agents.get_agent(victim.account_id, victim.agent_id)
       {:ok, _} = Agents.Control.pause(agent)
-      allow_legacy_rows()
-    hook = Repo.insert!(%Hook{account_id: account.id, subagent_id: victim.id, name: "legacy", token: "legacy-#{System.unique_integer([:positive])}"})
+      hook = legacy_hook!(account, victim)
 
       assert {:error, :not_found} = Hooks.handle_delivery(hook.token, %{"text" => "hi"}, "{}", [])
       assert Repo.aggregate("held_messages", :count) == 0
@@ -143,10 +148,85 @@ defmodule Norns.OwnershipTest do
       assert runs_in(victim) == []
     end
 
-    test "recovery resumes no run under an account that does not own its subagent", %{account: account, victim: victim} do
-      {:ok, run} = Runs.create_run(%{account_id: victim.account_id, subagent_id: victim.id, trigger_type: "message", status: "running"})
+  end
+
+  describe "starting and resuming a subagent process" do
+    setup %{account: account, own: own} do
+      {:ok, agent} = Agents.create_agent(account.id, %{name: "Second", slug: "second-#{System.unique_integer([:positive])}"})
+      %{sibling: create_subagent(account), other_agent: agent, own_agent_id: own.agent_id}
+    end
+
+    # A run the process would pick up from its log and ask the model about.
+    defp parked_run(subagent) do
+      {:ok, run} =
+        Runs.create_run(%{account_id: subagent.account_id, subagent_id: subagent.id, trigger_type: "message", status: "running", input: %{"user_message" => "hi"}})
+
+      {:ok, _} = Runs.append_event(run, %{event_type: "run_started", source: "system"})
+      run
+    end
+
+    # Nothing reached the model or the log, and the run is as it was.
+    defp untouched(run, events_before) do
+      Process.sleep(200)
+      assert length(Runs.list_events(run.id)) == events_before
+      assert Runs.get_run!(run.id).status == "running"
+    end
+
+    test "start_link refuses an account that does not own the subagent", %{account: account, victim: victim} do
+      assert {:error, :not_found} = SubagentProcess.start_link(subagent_id: victim.id, account_id: account.id)
+      refute Registry.alive?(account.id, victim.id, "default")
+      refute Registry.alive?(victim.account_id, victim.id, "default")
+      assert runs_in(victim) == []
+    end
+
+    test "resume refuses an account that does not own the subagent", %{account: account, victim: victim} do
+      run = parked_run(victim)
+      LLM.set_responses([text("should not run")])
+
       assert {:error, :not_found} = Registry.resume_subagent(run.id, victim.id, account.id, conversation_key: "k")
+      assert {:error, :not_found} = SubagentProcess.start_link(subagent_id: victim.id, account_id: account.id, resume_run_id: run.id)
       refute Registry.alive?(account.id, victim.id, "k")
+      untouched(run, 1)
+    end
+
+    test "resume refuses a run of another subagent in the same account", %{account: account, own: own, sibling: sibling} do
+      run = parked_run(sibling)
+      LLM.set_responses([text("should not run")])
+
+      assert {:error, :run_not_found} = Registry.resume_subagent(run.id, own.id, account.id, conversation_key: "k")
+      refute Registry.alive?(account.id, own.id, "k")
+      untouched(run, 1)
+    end
+
+    test "resume refuses a run of another account", %{account: account, own: own, victim: victim} do
+      run = parked_run(victim)
+      LLM.set_responses([text("should not run")])
+
+      assert {:error, :run_not_found} = SubagentProcess.start_link(subagent_id: own.id, account_id: account.id, resume_run_id: run.id)
+      untouched(run, 1)
+    end
+
+    test "resume refuses a run recorded under another Agent", %{account: account, own: own, other_agent: other_agent} do
+      run = parked_run(own)
+      Repo.update_all(from(r in Runs.Run, where: r.id == ^run.id), set: [agent_id: other_agent.id])
+      LLM.set_responses([text("should not run")])
+
+      assert {:error, :run_not_found} = Registry.resume_subagent(run.id, own.id, account.id, conversation_key: "k")
+      untouched(run, 1)
+    end
+
+    test "resume refuses a run that does not exist", %{account: account, own: own} do
+      assert {:error, :run_not_found} = Registry.resume_subagent(-1, own.id, account.id, conversation_key: "k")
+    end
+
+    test "the owner's own run still resumes and finishes", %{account: account, own: own} do
+      run = parked_run(own)
+      LLM.set_responses([text("done")])
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{own.id}")
+
+      assert {:ok, _pid} = Registry.resume_subagent(run.id, own.id, account.id, conversation_key: "k")
+      assert_receive {:completed, _}, 5000
+      assert Runs.get_run!(run.id).status == "completed"
     end
   end
 

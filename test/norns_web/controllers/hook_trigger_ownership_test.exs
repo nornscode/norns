@@ -47,6 +47,12 @@ defmodule NornsWeb.HookTriggerOwnershipTest do
     Repo.query!("SET CONSTRAINTS hooks_subagent_account_fkey, triggers_subagent_account_fkey DEFERRED")
   end
 
+  defp legacy_hook!(account, subagent) do
+    allow_legacy_rows()
+    token = "legacy-#{System.unique_integer([:positive])}"
+    Repo.insert!(%Hook{account_id: account.id, subagent_id: subagent.id, name: "legacy", token: token, token_hash: Hook.hash(token)})
+  end
+
   defp hook!(account, subagent) do
     {:ok, hook} = Hooks.create_hook(%{account_id: account.id, subagent_id: subagent.id, name: "h-#{System.unique_integer([:positive])}"})
     hook
@@ -188,10 +194,7 @@ defmodule NornsWeb.HookTriggerOwnershipTest do
       victim = create_subagent(elsewhere)
 
       # A row the changesets refuse today, as older data or a direct write could leave it.
-      allow_legacy_rows()
-
-      hook =
-        Repo.insert!(%Hook{account_id: account.id, subagent_id: victim.id, name: "legacy", token: "legacy-#{System.unique_integer([:positive])}"})
+      hook = legacy_hook!(account, victim)
 
       conn = conn |> put_req_header("content-type", "application/json") |> post("/api/v2/hooks/#{hook.token}", %{"text" => "hi"})
       assert json_response(conn, 404)
