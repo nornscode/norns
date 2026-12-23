@@ -218,6 +218,7 @@ defmodule NornsWeb.JSON do
     %{
       name: key.name,
       scope: key.scope,
+      spend_caps: %{hourly_usd: usd(key.hourly_cap_usd), daily_usd: usd(key.daily_cap_usd)},
       inserted_at: key.inserted_at
     }
   end

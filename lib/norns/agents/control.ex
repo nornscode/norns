@@ -206,6 +206,23 @@ defmodule Norns.Agents.Control do
     RunEvent
     |> join(:inner, [e], r in Run, on: r.id == e.run_id)
     |> where([e, r], e.account_id == ^account_id and r.account_id == ^account_id and r.agent_id == ^agent_id)
+    |> priced_since(since)
+  end
+
+  @doc """
+  What every Agent a creator key made has spent since `since`, together:
+  one person's spend, when an app gives each of its users a key.
+  """
+  def key_spend(account_id, key_id, %DateTime{} = since) do
+    RunEvent
+    |> join(:inner, [e], r in Run, on: r.id == e.run_id)
+    |> join(:inner, [e, r], a in Agent, on: a.id == r.agent_id)
+    |> where([e, r, a], e.account_id == ^account_id and r.account_id == ^account_id and a.created_by_key_id == ^key_id)
+    |> priced_since(since)
+  end
+
+  defp priced_since(query, since) do
+    query
     |> where([e], e.event_type in @llm_events and e.inserted_at >= ^since)
     |> group_by([e], fragment("?->>'model'", e.payload))
     |> select([e], {
@@ -257,25 +274,59 @@ defmodule Norns.Agents.Control do
   """
   def check_budget(account_id, agent_id) do
     case Repo.get_by(Agent, id: agent_id, account_id: account_id) do
-      %Agent{hourly_cap_usd: nil, daily_cap_usd: nil} ->
-        :ok
-
       %Agent{} = agent ->
-        agent
-        |> usage()
-        |> Enum.sort_by(&(&1.window != :daily))
-        |> Enum.find(&(Decimal.compare(&1.spent, &1.cap) != :lt))
-        |> case do
-          nil -> :ok
-          over -> {:over, over}
-        end
+        with :ok <- over(usage(agent)), do: check_key_budget(agent)
 
       nil ->
         :ok
     end
   end
 
+  # The caps of the creator key that made the Agent, over all the Agents it
+  # made: an app's user can't get round theirs by making more Agents.
+  defp check_key_budget(%Agent{created_by_key_id: nil}), do: :ok
+
+  defp check_key_budget(%Agent{created_by_key_id: key_id} = agent) do
+    case Repo.get(Norns.Accounts.ApiKey, key_id) do
+      %{hourly_cap_usd: nil, daily_cap_usd: nil} -> :ok
+      %{} = key -> key |> key_usage(agent.account_id) |> Enum.map(&Map.put(&1, :scope, :key)) |> over()
+      nil -> :ok
+    end
+  end
+
+  defp over(usage) do
+    usage
+    |> Enum.sort_by(&(&1.window != :daily))
+    |> Enum.find(&(Decimal.compare(&1.spent, &1.cap) != :lt))
+    |> case do
+      nil -> :ok
+      over -> {:over, over}
+    end
+  end
+
+  @doc """
+  A creator key's spend in each window, over every Agent it made, with its
+  caps: the same shape as `usage/2`. Every window with `all: true`.
+  """
+  def key_usage(key, account_id, opts \\ []) do
+    all? = Keyword.get(opts, :all, false)
+    windows = windows()
+
+    [hourly: key.hourly_cap_usd, daily: key.daily_cap_usd]
+    |> Enum.filter(fn {_w, cap} -> all? or not is_nil(cap) end)
+    |> Enum.map(fn {window, cap} ->
+      {from, to} = windows[window]
+      %{usd: spent, unpriced: unpriced} = key_spend(account_id, key.id, from)
+      %{window: window, spent: spent, cap: cap, unpriced: unpriced, resets_at: to}
+    end)
+  end
+
   @doc "The message a run fails with when `window` is over its cap."
+  def budget_message(%{scope: :key, window: window, spent: spent, cap: cap, resets_at: resets_at}) do
+    "Spend cap reached: the #{window_name(window)} cap for everything this person's agents run is $#{fmt(cap)}, " <>
+      "spent $#{fmt(spent)}. The Agent is paused until #{resets_at |> DateTime.truncate(:second) |> DateTime.to_iso8601()} or until someone resumes it."
+  end
+
   def budget_message(%{window: window, spent: spent, cap: cap, resets_at: resets_at}) do
     "Spend cap reached: #{window_name(window)} cap is $#{fmt(cap)}, spent $#{fmt(spent)}. " <>
       "The Agent is paused until #{resets_at |> DateTime.truncate(:second) |> DateTime.to_iso8601()} or until someone resumes it."

@@ -237,7 +237,7 @@ defmodule NornsWeb.Router do
   scope "/api/v2", NornsWeb do
     pipe_through :api
 
-    resources "/creator_keys", CreatorKeyController, only: [:create, :index, :delete], param: "name"
+    resources "/creator_keys", CreatorKeyController, only: [:create, :index, :show, :update, :delete], param: "name"
     post "/creator_keys/:name/rotate", CreatorKeyController, :rotate
   end
 

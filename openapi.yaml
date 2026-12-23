@@ -1098,7 +1098,11 @@ paths:
       summary: Make a creator key for one of the app's users
       description: >-
         The new key's scope is `{kind: api, agents: created}`. Its `token`
-        is shown only in this response.
+        is shown only in this response. `spend_caps` (`hourly_usd`,
+        `daily_usd`) cap everything the Agents it makes spend together. A
+        minting key makes at most `max_minted_keys` keys (default 100), and
+        with `minted_daily_cap_usd` in its scope every key it makes gets
+        that daily cap and can't go past it.
       tags: [Agents]
       requestBody:
         required: true
@@ -1124,6 +1128,25 @@ paths:
         required: true
         schema:
           type: string
+    get:
+      operationId: getCreatorKey
+      summary: A creator key this key made, with this hour's and today's spend
+      tags: [Agents]
+      responses:
+        "200":
+          description: The key, its spend_caps and spend
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateCreatorKey
+      summary: Change a creator key's spend caps
+      description: "`spend_caps: {hourly_usd, daily_usd}`; null removes one."
+      tags: [Agents]
+      responses:
+        "200":
+          description: The key, its spend_caps and spend
+        "422":
+          description: Over the minting key's minted_daily_cap_usd
     delete:
       operationId: revokeCreatorKey
       summary: Revoke a creator key this key made
