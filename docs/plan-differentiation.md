@@ -200,7 +200,7 @@ a general one. The split is:
 (Python, the SDK, sleipnir), a version manager, a package manager, and a
 persistent volume for the checkout. Nothing repository-specific.
 
-**The repository declares its own environment.** `.tool-versions` already
+**The repository declares its own environment.** `mise.toml` already
 says `elixir 1.18.4-otp-27` / `erlang 27.3.4`, and most repositories carry
 the equivalent. A Python repository's gives Python, a Node one's gives
 Node, and the image changes for none of them.
@@ -214,7 +214,7 @@ developer convenience, not a requirement of the suite, and a gard that
 assumed otherwise would be putting a container runtime inside a microVM
 to satisfy a habit.
 
-What `.tool-versions` does not cover is services. The general answer is a
+What `mise.toml` does not cover is services. The general answer is a
 repository-declared bootstrap — `.sleipnir/setup.sh`, run once on first
 boot, which does whatever that repository needs; here, install and start
 Postgres. Honouring `docker-compose.yml` directly is the obvious

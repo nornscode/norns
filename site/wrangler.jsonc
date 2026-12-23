@@ -1,5 +1,5 @@
 {
-  // Cloudflare Workers Builds: root directory `site`, build `npm run build`,
+  // Cloudflare Workers Builds: root directory `site`, build `npm ci && npm run build`,
   // deploy `npx wrangler deploy`.
   "name": "norns-docs",
   "compatibility_date": "2026-11-01",
