@@ -57,7 +57,7 @@ defmodule Norns.Hooks do
   retry), or a signature error string from `Norns.Hooks.Signature`.
   """
   def handle_delivery(token, payload, raw_body, headers) when is_binary(token) do
-    case Repo.get_by(Hook, token: token) do
+    case Repo.get_by(Hook, token_hash: Hook.hash(token)) do
       %Hook{enabled: true} = hook ->
         with :ok <- Signature.verify(hook, raw_body, headers) do
           fire(hook, payload)

@@ -6,6 +6,7 @@ defmodule Norns.Hooks.Hook do
   configuration instead of connector code.
 
   The token in the URL is the credential; it is server-generated and unique.
+  It is stored encrypted, with its hash beside it to find the hook by.
   Optional extras:
 
     * `message_path` — dot-path into the JSON payload used as the run's
@@ -25,11 +26,12 @@ defmodule Norns.Hooks.Hook do
 
   schema "hooks" do
     field :name, :string
-    field :token, :string
+    field :token, Norns.Encrypted, redact: true
+    field :token_hash, :binary, redact: true
     field :message_path, :string
     field :conversation_key_path, :string
     field :signature_type, :string, default: "none"
-    field :signing_secret, :string
+    field :signing_secret, Norns.Encrypted, redact: true
     field :enabled, :boolean, default: true
 
     belongs_to :account, Norns.Accounts.Account
@@ -57,7 +59,7 @@ defmodule Norns.Hooks.Hook do
     |> validate_secret_present()
     |> put_token()
     |> unique_constraint([:account_id, :name])
-    |> unique_constraint(:token)
+    |> unique_constraint(:token_hash)
     |> foreign_key_constraint(:subagent_id)
   end
 
@@ -72,15 +74,14 @@ defmodule Norns.Hooks.Hook do
     end
   end
 
-  # Tokens are always generated server-side — never user-supplied.
-  defp put_token(changeset) do
-    case get_field(changeset, :token) do
-      nil ->
-        token = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
-        put_change(changeset, :token, token)
+  @doc "What `token_hash` holds for a token."
+  def hash(token) when is_binary(token), do: :crypto.hash(:sha256, token)
 
-      _ ->
-        changeset
-    end
+  # Tokens are always generated server-side — never user-supplied.
+  defp put_token(%{data: %{id: nil}} = changeset) do
+    token = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+    change(changeset, token: token, token_hash: hash(token))
   end
+
+  defp put_token(changeset), do: changeset
 end

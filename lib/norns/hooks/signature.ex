@@ -28,6 +28,9 @@ defmodule Norns.Hooks.Signature do
   """
   def verify(%{signature_type: "none"}, _raw_body, _headers), do: :ok
 
+  # The secret can't be decrypted: nothing can be shown to be genuine.
+  def verify(%{signing_secret: nil}, _raw_body, _headers), do: {:error, "invalid_signature"}
+
   def verify(%{signature_type: "github", signing_secret: secret}, raw_body, headers) do
     with {:ok, header} <- fetch_header(headers, "x-hub-signature-256") do
       expected = "sha256=" <> hmac_hex(secret, raw_body)

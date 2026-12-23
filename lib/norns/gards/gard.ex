@@ -19,7 +19,9 @@ defmodule Norns.Gards.Gard do
     field :name, :string
     field :status, :string, default: "pending"
     field :template, :string
-    field :claim_token, :string
+    # Shown once, on create; only its hash is stored.
+    field :claim_token, :string, virtual: true, redact: true
+    field :claim_token_hash, :binary, redact: true
     field :metadata, :map, default: %{}
     # The agents whose runs may use this gard; NULL is every agent. Set at
     # create (`agents`: "all" or ids/slugs; default: the default agent) and
@@ -52,15 +54,12 @@ defmodule Norns.Gards.Gard do
     cast(gard, attrs, [:name, :template, :metadata])
   end
 
+  @doc "What `claim_token_hash` holds for a token."
+  def hash(token) when is_binary(token), do: :crypto.hash(:sha256, token)
+
   # Claim tokens are always generated server-side — never user-supplied.
   defp put_claim_token(changeset) do
-    case get_field(changeset, :claim_token) do
-      nil ->
-        token = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
-        put_change(changeset, :claim_token, token)
-
-      _ ->
-        changeset
-    end
+    token = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+    change(changeset, claim_token: token, claim_token_hash: hash(token))
   end
 end

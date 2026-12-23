@@ -30,7 +30,7 @@ defmodule Norns.Runs.RunWebhook do
 
   schema "run_webhooks" do
     field :url, :string
-    field :secret, :string
+    field :secret, Norns.Encrypted, redact: true
     field :events, {:array, :string}, default: @events
     field :enabled, :boolean, default: true
 
@@ -76,17 +76,8 @@ defmodule Norns.Runs.RunWebhook do
   end
 
   # Never client-supplied: the receiver gets it from the create response.
-  defp put_secret(changeset) do
-    case get_field(changeset, :secret) do
-      nil ->
-        put_change(
-          changeset,
-          :secret,
-          :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
-        )
+  defp put_secret(%{data: %{id: nil}} = changeset),
+    do: put_change(changeset, :secret, :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false))
 
-      _ ->
-        changeset
-    end
-  end
+  defp put_secret(changeset), do: changeset
 end
