@@ -76,10 +76,23 @@ defmodule Norns.Subagents.Registry do
   The answer is for `run` only: when the conversation has moved on to another
   run, it is refused with `{:error, :not_waiting}`. With `:tool_call_id` it is
   for that question only; another open question is refused with
-  `{:error, {:stale_question, open_tool_call_id}}`. A refusal logs nothing.
-  `{:ok, tool_call_id}` names the question answered.
+  `{:error, {:stale_question, open_tool_call_id}}`. Without it, it is taken
+  only while the open question is the run's first; once the run has asked
+  another, it is refused with `{:error, {:question_required,
+  open_tool_call_id}}`. A refusal logs nothing.
+
+  Returns `:ok`, as it always has; `answer_question/4` is the same call and
+  names the question it answered.
   """
   def reply_to_human(account_id, run, answer, opts \\ []) do
+    case answer_question(account_id, run, answer, opts) do
+      {:ok, _tool_call_id} -> :ok
+      error -> error
+    end
+  end
+
+  @doc "`reply_to_human/4`, returning `{:ok, tool_call_id}` for the question it answered."
+  def answer_question(account_id, run, answer, opts \\ []) do
     expect = Map.new(Keyword.take(opts, [:tool_call_id])) |> Map.put(:run_id, run.id)
 
     with true <- run.account_id == account_id || {:error, :not_found},

@@ -185,6 +185,22 @@ defmodule NornsWeb.MCPTest do
       assert_receive {:completed, _}, 5000
     end
 
+    test "reply_to_run without a question id is refused once the run has asked twice", %{conn: conn, account: account, subagent: subagent} do
+      Norns.TestWorker.LLM.set_responses([
+        %{content: [%{"type" => "tool_use", "id" => "call_q1", "name" => "ask_human", "input" => %{"question" => "One?"}}], stop_reason: "tool_use"},
+        %{content: [%{"type" => "tool_use", "id" => "call_q2", "name" => "ask_human", "input" => %{"question" => "Two?"}}], stop_reason: "tool_use"}
+      ])
+
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, run_id} = Norns.Subagents.Registry.send_message(account.id, subagent.id, "go", conversation_key: "mcp-twice")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+      assert %{"isError" => false} = call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes"})
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q2"}}, 5000
+
+      assert %{"isError" => true, "structuredContent" => %{"error" => "question_required", "waiting_for" => %{"tool_call_id" => "call_q2"}}} =
+               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes"})
+    end
+
     test "archive_subagent then restore_subagent", %{conn: conn, account: account} do
       spare = create_subagent(account, %{name: "spare"})
       assert %{"isError" => false} = call_tool(conn, "archive_subagent", %{subagent_id: spare.id})

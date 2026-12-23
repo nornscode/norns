@@ -94,7 +94,44 @@ defmodule NornsWeb.RunReplyIntegrityTest do
       assert answers == [{"call_q1", "ok"}, {"call_q2", "fine"}]
     end
 
-    test "a reply without a question id still answers the open question", ctx do
+    # Reproduced on 5857d7f: the repeat came back 202 and answered call_q2.
+    test "a retried reply with no question id does not answer the run's next question", ctx do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_q1", "Step one?"), ask("call_q2", "Step two?"), text("Done.")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "retry")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+
+      assert %{"status" => "accepted", "run_id" => ^run_id, "tool_call_id" => "call_q1"} =
+               json_response(reply(conn, run_id, %{"answer" => "yes"}), 202)
+
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q2"}}, 5000
+      before = events(run_id)
+
+      # The client's retry of that same request.
+      assert %{
+               "error" => "question_required",
+               "message" => _,
+               "waiting_for" => %{"tool_call_id" => "call_q2", "question" => "Step two?"}
+             } = json_response(reply(build_authed(ctx), run_id, %{"answer" => "yes"}), 409)
+
+      assert events(run_id) == before
+      assert Runs.get_run!(run_id).status == "waiting"
+
+      assert %{"tool_call_id" => "call_q2"} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "no", "tool_call_id" => "call_q2"}), 202)
+
+      assert_receive {:completed, _}, 5000
+
+      answers =
+        Runs.list_events(run_id)
+        |> Enum.filter(&(&1.event_type == "tool_result"))
+        |> Enum.map(&{&1.payload["tool_call_id"], &1.payload["content"]})
+
+      assert answers == [{"call_q1", "yes"}, {"call_q2", "no"}]
+    end
+
+    test "a reply without a question id still answers the run's first question", ctx do
       %{conn: conn, account: account, subagent: subagent} = ctx
       LLM.set_responses([ask("call_q1", "Go?"), text("Done.")])
 
@@ -153,6 +190,12 @@ defmodule NornsWeb.RunReplyIntegrityTest do
       assert json_response(reply(build_authed(ctx), run_id, %{"answer" => "a", "tool_call_id" => "call_q1"}), 409)
       assert events(run_id) == before
 
+      # The run's second question still needs its id after the restart.
+      assert %{"error" => "question_required"} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "a"}), 409)
+
+      assert events(run_id) == before
+
       LLM.set_responses([text("Done.")])
       assert json_response(reply(build_authed(ctx), run_id, %{"answer" => "b", "tool_call_id" => "call_q2"}), 202)
       assert_receive {:completed, _}, 5000
@@ -160,14 +203,41 @@ defmodule NornsWeb.RunReplyIntegrityTest do
     end
   end
 
+  describe "restart before the first answer" do
+    test "the first question can still be answered without its id, and with it", ctx do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_q1", "First?")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "crash-first")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+
+      {:ok, pid} = Registry.lookup(account.id, subagent.id, "crash-first")
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+
+      {:ok, _pid} = Registry.resume_subagent(run_id, subagent.id, account.id, conversation_key: "crash-first")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+
+      # Re-parking logs the question again under the same id: still one question.
+      assert Runs.question_ids(run_id) == ["call_q1"]
+
+      LLM.set_responses([text("Done.")])
+      assert %{"tool_call_id" => "call_q1"} = json_response(reply(conn, run_id, %{"answer" => "yes"}), 202)
+      assert_receive {:completed, _}, 5000
+    end
+  end
+
   describe "ordinary conversational replies" do
-    test "a plain message into a parked conversation still answers it", ctx do
+    test "a plain message into a parked conversation still answers it, second question too", ctx do
       %{account: account, subagent: subagent} = ctx
-      LLM.set_responses([ask("call_q1", "Go?"), text("Done.")])
+      LLM.set_responses([ask("call_q1", "Go?"), ask("call_q2", "Sure?"), text("Done.")])
 
       {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "chatty")
       assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
 
+      assert {:ok, ^run_id} = Registry.send_message(account.id, subagent.id, "yes", conversation_key: "chatty")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q2"}}, 5000
       assert {:ok, ^run_id} = Registry.send_message(account.id, subagent.id, "yes", conversation_key: "chatty")
       assert_receive {:completed, _}, 5000
     end

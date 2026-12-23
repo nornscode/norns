@@ -100,11 +100,20 @@ defmodule NornsWeb.RunController do
   @doc """
   Answer the question a run is parked on. `answer` is required.
   `tool_call_id` (the `waiting_for.tool_call_id` of the run, or of its
-  `run.waiting` webhook) is optional and names the question: a client that
-  may retry, or that answers from a view that could be stale, should send
-  it. A reply for a run that is not the one waiting, or for a question
-  other than the open one, is refused with 409 and changes nothing; the
-  open question, if any, comes back as `waiting_for`.
+  `run.waiting` webhook) names the question. It may be left out only while
+  the open question is the first the run asked; after that the reply must
+  name it, since a retried answer to an earlier question would otherwise
+  answer this one. Every refusal is a 409 that changes nothing:
+
+    * `{"error": "run is not waiting for input"}` — this run is not the one
+      waiting (it finished, or its conversation moved on).
+    * `{"error": "stale_question", "message", "waiting_for"}` — the named
+      question is not the open one.
+    * `{"error": "question_required", "message", "waiting_for"}` — no
+      question named, and the run has asked more than one.
+
+  `waiting_for` is the open question, as on the run. Accepted: 202
+  `{"status": "accepted", "run_id", "tool_call_id"}`, the question answered.
   """
   def reply(conn, %{"id" => id} = params) do
     account = conn.assigns.current_account
@@ -122,18 +131,20 @@ defmodule NornsWeb.RunController do
         true ->
           opts = if tool_call_id, do: [tool_call_id: tool_call_id], else: []
 
-          case Registry.reply_to_human(account.id, run, answer, opts) do
+          case Registry.answer_question(account.id, run, answer, opts) do
             {:ok, answered} ->
               conn |> put_status(202) |> json(%{status: "accepted", run_id: run.id, tool_call_id: answered})
 
             {:error, {:stale_question, _open}} ->
-              conn
-              |> put_status(409)
-              |> json(%{
-                error: "stale_question",
-                message: "that question is no longer open",
-                waiting_for: Runs.pending_question(Runs.get_run!(run.id))
-              })
+              question_conflict(conn, run, "stale_question", "that question is no longer open")
+
+            {:error, {:question_required, _open}} ->
+              question_conflict(
+                conn,
+                run,
+                "question_required",
+                "this run has asked more than one question; send the open question's tool_call_id"
+              )
 
             {:error, :not_waiting} ->
               conn |> put_status(409) |> json(%{error: "run is not waiting for input"})
@@ -146,6 +157,12 @@ defmodule NornsWeb.RunController do
           end
       end
     end
+  end
+
+  defp question_conflict(conn, run, error, message) do
+    conn
+    |> put_status(409)
+    |> json(%{error: error, message: message, waiting_for: Runs.pending_question(Runs.get_run!(run.id))})
   end
 
   @doc """

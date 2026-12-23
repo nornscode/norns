@@ -657,6 +657,11 @@ defmodule NornsWeb.RunLive do
   defp event_detail(%{event_type: "run_failed", payload: %{"error" => e}}), do: e
   defp event_detail(%{event_type: "agent_completed", payload: %{"output" => o}}), do: o || ""
   defp event_detail(%{event_type: "agent_error", payload: %{"error" => e}}), do: e
+  # The id is what an explicit reply names (`POST /runs/:id/reply`).
+  defp event_detail(%{event_type: "waiting_for_user", payload: %{"question" => q, "tool_call_id" => id}})
+       when is_binary(q) and is_binary(id),
+       do: q <> "\n\nQuestion id: `" <> id <> "`"
+
   defp event_detail(%{event_type: "waiting_for_user", payload: %{"question" => q}}), do: q
   defp event_detail(%{event_type: "user_response", payload: %{"content" => c}}), do: Content.to_text(c)
   defp event_detail(%{event_type: "outcome", payload: %{"text" => t}}) when is_binary(t), do: t

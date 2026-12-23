@@ -307,13 +307,13 @@ defmodule NornsWeb.MCP.Tools do
       %{
         name: "reply_to_run",
         title: "Reply to run",
-        description: "Answer a run that is waiting on a person (its ask_human question). Pass the question's tool_call_id (get_run's waiting_for) so the answer cannot land on a newer question.",
+        description: "Answer a run that is waiting on a person (its ask_human question). Pass the question's tool_call_id (get_run's waiting_for): it may be left out only for the run's first question.",
         inputSchema:
           schema(
             %{
               run_id: @run_id,
               answer: %{type: "string"},
-              tool_call_id: %{type: "string", description: "The question being answered: the run's waiting_for.tool_call_id. Refused if another question is open."}
+              tool_call_id: %{type: "string", description: "The question being answered: the run's waiting_for.tool_call_id. Required once the run has asked more than one question; refused if another question is open."}
             },
             ["run_id", "answer"]
           ),

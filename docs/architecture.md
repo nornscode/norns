@@ -81,10 +81,15 @@ answer it:
   targets one run explicitly — useful for programmatic clients and for agents
   with several conversations parked at once. The answer is for that run only:
   if the conversation has moved on to a later run, it is refused with 409 and
-  nothing is logged. Add `"tool_call_id"` (from `waiting_for` or the
-  `run.waiting` webhook) to name the question; another open question refuses
-  it with 409 `stale_question` and the open `waiting_for`. The 202 names the
-  `tool_call_id` it answered. A client that may retry should send it.
+  nothing is logged. `"tool_call_id"` (from `waiting_for`, the `run.waiting`
+  webhook, or the question's id on the run page) names the question. It may
+  be left out only for the run's first question; once the run has asked
+  another, a reply without it is refused with 409 `question_required`, since
+  a retried answer to the earlier question would look the same. Naming a
+  question that is not the open one is 409 `stale_question`. Both carry
+  `message` and the open `waiting_for`, and change nothing. The 202 is
+  `{"status": "accepted", "run_id", "tool_call_id"}`. MCP `reply_to_run`
+  takes the same `tool_call_id` and returns the same bodies.
 
 The run's own `status` becomes `"waiting"` while parked, and the run JSON
 carries a `waiting_for` object (`question`, `tool_call_id`, `asked_at`), so

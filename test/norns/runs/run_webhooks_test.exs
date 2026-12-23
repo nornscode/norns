@@ -166,7 +166,7 @@ defmodule Norns.Runs.RunWebhooksTest do
     assert %{"run_id" => ^run_id, "question" => "Proceed?", "trigger_type" => "message"} = Jason.decode!(body)
 
     run = Norns.Runs.get_run!(run_id)
-    {:ok, "toolu_ask"} = Norns.Subagents.Registry.reply_to_human(account.id, run, "yes")
+    :ok = Norns.Subagents.Registry.reply_to_human(account.id, run, "yes")
 
     assert_receive {:run_webhook, %{event: "run.completed", body: body}}, 5000
     assert %{"run_id" => ^run_id, "output" => "Done."} = Jason.decode!(body)

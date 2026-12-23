@@ -397,6 +397,21 @@ defmodule Norns.Runs do
 
   def pending_question(%Run{}), do: nil
 
+  @doc """
+  The distinct `tool_call_id`s of every question the run has parked on
+  (`waiting_for_user` events), in no particular order. A resumed run logs
+  its open question again under the same id, so this counts questions, not
+  parks. A reply that names no question is unambiguous only while this
+  holds one id.
+  """
+  def question_ids(run_id) do
+    RunEvent
+    |> where([e], e.run_id == ^run_id and e.event_type == "waiting_for_user")
+    |> select([e], fragment("?->>'tool_call_id'", e.payload))
+    |> distinct(true)
+    |> Repo.all()
+  end
+
   defp next_sequence(run_id) do
     RunEvent
     |> where([e], e.run_id == ^run_id)

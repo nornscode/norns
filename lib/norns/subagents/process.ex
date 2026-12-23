@@ -115,11 +115,16 @@ defmodule Norns.Subagents.Process do
       conversation is refused with `{:error, :not_waiting}`.
     * `:tool_call_id` — the question (its `waiting_for_user` event's
       `tool_call_id`). Any other open question is refused with
-      `{:error, {:stale_question, open_tool_call_id}}`.
+      `{:error, {:stale_question, open_tool_call_id}}`. Without it, the
+      answer is taken only while the open question is the first the run
+      asked; after that a repeat of an earlier answer would look the same
+      as a new one, so it is refused with
+      `{:error, {:question_required, open_tool_call_id}}`.
 
-  A refusal changes nothing. With no `expect` (the legacy two-argument
-  form) it answers whatever question is open, and replies `:ok`; with one,
-  `{:ok, tool_call_id}` names the question it answered.
+  A refusal changes nothing. With no `expect` (the two-argument form, for
+  internal callers that hold the process themselves) it answers whatever
+  question is open, and replies `:ok`; with one, `{:ok, tool_call_id}`
+  names the question it answered.
   """
   def reply_to_human(pid, answer, expect \\ nil) when is_binary(answer) or is_map(answer) do
     case expect do
@@ -341,6 +346,12 @@ defmodule Norns.Subagents.Process do
 
       is_binary(expect[:tool_call_id]) and expect.tool_call_id != pending.tool_call_id ->
         {:reply, {:error, {:stale_question, pending.tool_call_id}}, state}
+
+      # No question named, and this run has asked more than one: a retry of
+      # the answer to an earlier question would land here too. Read from
+      # the log, so it holds across a restart.
+      not is_binary(expect[:tool_call_id]) and Runs.question_ids(run_id) != [pending.tool_call_id] ->
+        {:reply, {:error, {:question_required, pending.tool_call_id}}, state}
 
       true ->
         deliver_human_answer(state, answer, {:ok, pending.tool_call_id})
