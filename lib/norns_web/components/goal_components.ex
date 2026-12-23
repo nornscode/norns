@@ -417,6 +417,35 @@ defmodule NornsWeb.GoalComponents do
     """
   end
 
+  attr :goal, :map, required: true
+  attr :entries, :list, required: true
+  attr :run_link, :any, default: nil
+
+  @doc """
+  What the subagent writes for itself: its status note and the goal's log.
+  Closed until someone opens it, since the progress report is the part
+  written for people. A live update leaves it open or closed as it was.
+  """
+  def internal_notes(assigns) do
+    ~H"""
+    <details id="goal-internal" class="mb-8" phx-mounted={Phoenix.LiveView.JS.ignore_attributes("open")}>
+      <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-700 dark:hover:text-gray-300">Agent's internal notes and log</summary>
+      <div id="goal-note" class="mt-4 mb-8">
+        <h2 class="section-title">
+          Status note <%= if @goal.note_version > 0 do %><span class="font-normal text-xs text-gray-500">v<%= @goal.note_version %></span><% end %>
+        </h2>
+        <%= if @goal.status_note do %>
+          <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @goal.status_note %></div>
+        <% else %>
+          <p class="text-xs text-gray-500">The subagent hasn't written one yet.</p>
+        <% end %>
+      </div>
+      <h2 class="section-title">Log</h2>
+      <.log entries={@entries} run_link={@run_link} />
+    </details>
+    """
+  end
+
   attr :entries, :list, required: true
   attr :run_link, :any, default: nil
 

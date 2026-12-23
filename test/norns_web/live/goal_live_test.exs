@@ -232,12 +232,12 @@ defmodule NornsWeb.GoalLiveTest do
     assert render(view) =~ "followers: 120 / 1000"
 
     {:ok, view, html} = live(conn, "/agents/#{agent.slug}/goals/#{goal.id}")
-    assert html =~ "Replies beat posts."
+    assert has_element?(view, "#goal-internal:not([open]) #goal-note", "Replies beat posts.")
     assert html =~ "Follower count is at least 1,000"
     assert has_element?(view, "#goal-milestones", "First 100")
     assert has_element?(view, "#goal-metric polyline")
     refute has_element?(view, ~s(#goal-metric rect[data-role="target-day"]))
-    assert has_element?(view, ~s(#goal-log a[href="/runs/#{run.id}"]))
+    assert has_element?(view, ~s|#goal-internal:not([open]) #goal-log a[href="/runs/#{run.id}"]|)
     assert has_element?(view, "#goal-spend", "of $150.00 budget")
 
     view |> element("#pause-goal") |> render_click()
