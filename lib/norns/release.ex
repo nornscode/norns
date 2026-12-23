@@ -25,6 +25,36 @@ defmodule Norns.Release do
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))
   end
 
+  @doc """
+  The conversations with more than one active run (`Norns.Runs.ActiveRuns`),
+  printed, and what reconciling would do. Read-only.
+
+      bin/norns eval 'Norns.Release.audit_active_runs()'
+  """
+  def audit_active_runs do
+    {:ok, _} = Application.ensure_all_started(@app)
+    plans = Norns.Runs.ActiveRuns.audit()
+    IO.puts("#{length(plans)} conversation(s) with more than one active run")
+
+    for plan <- plans do
+      runs = Enum.map_join(plan.runs, ", ", &"#{&1.id} #{&1.status}#{if &1.live?, do: " (live)"}")
+      IO.puts("  conversation #{plan.conversation_id}: #{runs}; keep #{plan.keep}, end #{inspect(plan.end)}")
+    end
+
+    plans
+  end
+
+  @doc """
+  End all but one active run per conversation. A dry run unless called as
+  `reconcile_active_runs(apply: true)`; run `audit_active_runs/0` first.
+  """
+  def reconcile_active_runs(opts \\ []) do
+    {:ok, _} = Application.ensure_all_started(@app)
+    {:ok, report} = Norns.Runs.ActiveRuns.reconcile(opts)
+    IO.puts(inspect(report, pretty: true))
+    {:ok, report}
+  end
+
   @doc "Create an account with one full API key and print the key. Returns `{:ok, account, key}`."
   def create_account(name) when is_binary(name) and name != "" do
     {:ok, _} = Application.ensure_all_started(@app)

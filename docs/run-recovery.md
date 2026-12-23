@@ -173,15 +173,78 @@ Input policies are unchanged. A message to a conversation that is working is
 still taken in, steered or refused by the same rules. The only difference is
 that the run it meets is the durable one, not a fresh idle process.
 
-## Order of work, after durable transitions land
+## Built so far (wave 1: database and reconciliation)
 
-1. Release task, migration and changeset constraint (A). These touch no
-   process code.
-2. B and the steer reorder in `process.ex`. Rebase on durable transitions.
-3. C, coordinated with guarantee 1.
-4. D, with the watcher and the sweep. Then remove `:known_defect` from each test as
-   it turns green. Add a node-restart variant that records recovery time
-   (guarantee 3's second half).
+* `Norns.Runs.ActiveRuns` contains the duplicate audit, the reconcile, the
+  index SQL and `conflict?/1`. `audit/0` is read-only. `reconcile/1` is a dry
+  run unless called with `apply: true`. It also accepts `plans:` from an
+  earlier audit, so an operator applies exactly what they reviewed. The run
+  it keeps is chosen in this order: the run a live process holds, then the
+  newest `running` or `waiting` run, then the newest run. `pending` runs
+  count as active. Each other run is ended with a `run_failed` event (code
+  `orphaned_duplicate`, recording `kept_run_id`), written in one transaction
+  with its row under the run's append lock. It notifies only in-node
+  listeners: no webhooks and no connection replies.
+* Guards, re-checked before each write:
+  * A run whose row is already terminal is skipped as `:already_ended`.
+  * A run held by a live process, or by one that does not answer, is
+    skipped as `:live_owner`. This check runs outside the lock, because the
+    holder may itself be waiting on that lock.
+  * A run whose log already ended under an active row gets its row brought
+    in line, with no second event (`:row_aligned`).
+  * Applying a second time changes nothing.
+* `Norns.Release.audit_active_runs/0` and `reconcile_active_runs/1` are the
+  operator entry points.
+* `Run.changeset/2` has a `unique_constraint` on the index. It is inert until
+  the index exists.
+* The migration is in `priv/repo/staged_migrations/`, outside the migrations
+  path, so neither `mix ecto.migrate` nor `Release.migrate/0` runs it. It
+  refuses to run while duplicates remain, drops an invalid index left by a
+  failed concurrent build, and builds the index `CONCURRENTLY`.
+* Tests are in `test/norns/runs/active_runs_test.exs` and run on disposable
+  fixtures. Tests that need the index build it inside their own sandbox
+  transaction.
+
+**Why the index is staged.** I built the index on the local test database
+and ran the full suite against it. Three steer tests in
+`process_steer_test.exs` crash with a `MatchError` in `start_run/3`, because
+the successor insert hits the constraint. The other failures were the
+ActiveRuns fixtures, which need duplicates to exist. The index was dropped
+again afterwards.
+
+**Terminal-write contract.** The durable-transitions worktree has
+`Runs.end_run/4` uncommitted. It appends the event and updates the row in one
+transaction under the append lock, refuses a second end with
+`{:error, :ended}`, and handles a row-only write with `event: nil` using
+`terminal_attrs/1`. Reconcile mirrors that contract in private functions.
+Once `end_run/4` and `terminal_event/1` are on main, those functions should
+be replaced with calls to them.
+
+## Deployment order
+
+1. **This change: ActiveRuns, release tasks, changeset constraint.** No
+   schema change and no behaviour change. It can ship on its own.
+2. **Audit.** Run `bin/norns eval 'Norns.Release.audit_active_runs()'` and
+   review the output. It is read-only. Then run the dry-run reconcile.
+3. **Prerequisites in `process.ex`** (after durable transitions):
+   * Steer writes the old run's `superseded` status before it inserts the
+     successor, in one transaction, then sets `superseded_by_run_id`.
+   * `start_run/3` answers `{:error, :busy}` when `ActiveRuns.conflict?/1`
+     is true, instead of crashing on `{:ok, run} =`.
+   * The steer tests pass with the index built.
+   * `Runs.end_run/4` lands. Resume settles a run whose log has ended, which
+     covers a process resuming a run between reconcile's live-owner check
+     and its write.
+4. **Reconcile.** Run `reconcile_active_runs(apply: true)` and repeat it
+   until it reports nothing to do. Run it in the same deploy window as step 5,
+   because the runtime can create new duplicates until the index exists.
+5. **Index.** Move the staged migration into `priv/repo/migrations/` with a
+   fresh timestamp and deploy. The migration refuses to run if step 4 left
+   any duplicates.
+6. **Next stage.** Have the process adopt the conversation's active run (B),
+   address runs by ID (C, with guarantee 1), and add the recovery watcher
+   and sweep (D). As each fix lands, remove `:known_defect` from the tests
+   it makes pass. Add a node-restart test that records recovery time.
 
 ## Risks and open questions
 
@@ -193,6 +256,9 @@ that the run it meets is the durable one, not a fresh idle process.
   `conversation_id` to `"default"`, which can collide with a real `"default"`
   conversation. Legacy rows only, but recovery could pair the wrong run and
   process.
+* **Window between reconcile and index.** The runtime can create a new
+  duplicate after step 4. The migration then refuses to run, so the deploy
+  fails safe, but steps 4 and 5 still need to be close together.
 * **Backstop limits.** A constraint violation in `start_run` becomes `:busy`,
   so a caller that retried forever would now see `409` where it used to get a
   duplicate run. That is intended, but API clients should know.
