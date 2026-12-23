@@ -8,8 +8,9 @@ defmodule Norns.Subagents.ProcessAccountingTest do
   A paid call must be recorded somewhere, and never on a run that did not
   make it.
 
-  Tests tagged `:open_defect` assert the contract and fail on the baseline
-  (`ca78c86`). They are excluded by default; run them with
+  Tests tagged `:open_defect` assert the contract and still fail: their
+  fixes belong to other guarantees (process death to recovery, account
+  checks to tenant isolation). They are excluded by default; run them with
   `mix test --only open_defect`.
   """
   use Norns.DataCase, async: false
@@ -58,6 +59,28 @@ defmodule Norns.Subagents.ProcessAccountingTest do
     assert logged_usage(run_id) == expected, "run #{run_id} log"
   end
 
+  defp late_events(run_id) do
+    run_id
+    |> Runs.list_events()
+    |> Enum.filter(&(&1.event_type == "llm_response" and is_map_key(&1.payload, "late")))
+  end
+
+  defp spy_usage do
+    Application.put_env(:norns, :limits, __MODULE__.UsageSpy)
+    Application.put_env(:norns, __MODULE__.UsageSpy, self())
+
+    on_exit(fn ->
+      Application.delete_env(:norns, :limits)
+      Application.delete_env(:norns, __MODULE__.UsageSpy)
+    end)
+  end
+
+  # The reply's shape differs by branch (`:ok`, or `{:ok, tool_call_id}`
+  # once replies name their question); either means it was delivered.
+  defp delivered?(:ok), do: true
+  defp delivered?({:ok, _}), do: true
+  defp delivered?(_), do: false
+
   defp held_llm do
     assert_receive {:llm_held, llm}, 5000
     llm
@@ -95,14 +118,7 @@ defmodule Norns.Subagents.ProcessAccountingTest do
     end
 
     test "each run's row, events and usage reports name the subagent's account and Agent", %{account: account, subagent: subagent} do
-      test = self()
-      Application.put_env(:norns, :limits, __MODULE__.UsageSpy)
-      Application.put_env(:norns, __MODULE__.UsageSpy, test)
-
-      on_exit(fn ->
-        Application.delete_env(:norns, :limits)
-        Application.delete_env(:norns, __MODULE__.UsageSpy)
-      end)
+      spy_usage()
 
       LLM.set_responses([text("a", u(1, 1)), text("b", u(2, 2))])
       {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
@@ -160,11 +176,9 @@ defmodule Norns.Subagents.ProcessAccountingTest do
       assert Runs.get_run!(first).status == "failed"
     end
 
-    # Supersede records a call that comes back after the run stopped wanting
-    # it (`abandoned_llm`); cancel drops the same call on the floor. The
-    # provider was paid either way.
-    @tag :open_defect
-    test "a cancelled run records the usage of an LLM call that comes back after the cancel", %{account: account, subagent: subagent} do
+    # The provider was paid for a call that comes back after the cancel.
+    test "a cancelled run records, once, the usage of an LLM call that comes back after the cancel", %{account: account, subagent: subagent} do
+      spy_usage()
       LLM.set_responses([{:hold, self()}])
 
       {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
@@ -173,16 +187,19 @@ defmodule Norns.Subagents.ProcessAccountingTest do
       :ok = SubagentProcess.cancel(pid, run_id)
 
       send(llm, {:release, text("late", u(10, 1))})
-      Process.sleep(300)
+      assert_receive {:usage_reported, %{run_id: ^run_id, usage: %{"input_tokens" => 10}}}, 2000
+      refute_receive {:usage_reported, _}, 200
 
       assert_run_owns_its_usage(run_id, {10, 1})
+      assert [%{payload: %{"late" => "cancelled"}}] = late_events(run_id)
+      run = Runs.get_run!(run_id)
+      assert run.status == "failed"
+      assert run.output == nil
     end
 
-    # The task-timeout clause hands the error to `handle_llm_error` while the
-    # state is still `:awaiting_llm` with the timed-out task pending, so the
-    # `{:retry_llm, _}` it schedules matches no clause that acts. The run
-    # stays `running` with no timer until the first call answers, if ever.
-    @tag :open_defect
+    # Before the fix the timeout handed the error on while the state was
+    # still `:awaiting_llm` with the task pending, so the scheduled retry
+    # matched no clause that acts and the run sat `running` with no timer.
     test "an LLM call that times out under retry_last_step is retried", %{account: account} do
       subagent = create_subagent(account, %{model_config: %{"on_failure" => "retry_last_step"}})
       Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
@@ -199,15 +216,14 @@ defmodule Norns.Subagents.ProcessAccountingTest do
       assert length(LLM.calls()) == 2
     end
 
-    # Once retried, the first call may still finish; its answer then finds no
-    # pending task and is ignored, though the provider was paid.
-    @tag :open_defect
-    test "a timed-out LLM call that answers after its retry is still counted on its run", %{account: account} do
+    # Once retried, the first call may still finish. Its usage is the run's;
+    # its answer is not: the retry's stands.
+    test "a timed-out LLM call that answers after its retry is counted once and changes nothing else", %{account: account} do
       subagent = create_subagent(account, %{model_config: %{"on_failure" => "retry_last_step"}})
       Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
       LLM.set_responses([{:hold, self()}, text("retried", u(30, 3))])
 
-      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, conversation_key: "t")
       {:ok, run_id} = SubagentProcess.send_message(pid, "one")
       llm = held_llm()
 
@@ -218,9 +234,47 @@ defmodule Norns.Subagents.ProcessAccountingTest do
       Process.sleep(300)
 
       assert_run_owns_its_usage(run_id, {40, 4})
+      assert [%{payload: %{"late" => "timed_out", "step" => 1}}] = late_events(run_id)
+      run = Runs.get_run!(run_id)
+      assert {run.status, run.output} == {"completed", "retried"}
+
+      said = Norns.Conversations.get_conversation!(SubagentProcess.get_state(pid).conversation_id).messages
+      refute Enum.any?(said, &(&1["content"] == "late"))
     end
 
-    test "a timed-out LLM call under on_failure stop fails the run, and its late answer never lands on the next run",
+    # The late answer lands while the retry is still out, so it goes through
+    # the process's counters; the run's next call must not overwrite it, and
+    # a replay must neither drop its usage nor take it into the history.
+    test "a late answer logged on a run still working survives the next call and a replay", %{account: account} do
+      subagent = create_subagent(account, %{model_config: %{"on_failure" => "retry_last_step"}})
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      LLM.set_responses([{:hold, self()}, {:hold, self()}, text("final", u(30, 3))])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "r")
+      first = held_llm()
+      {:ok, pid} = Registry.lookup(account.id, subagent.id, "r")
+
+      send(pid, {:task_timeout, :sys.get_state(pid).pending_llm_task})
+      _second = held_llm()
+
+      send(first, {:release, text("late", u(10, 1))})
+      Process.sleep(200)
+      assert_run_owns_its_usage(run_id, {10, 1})
+      assert Runs.get_run!(run_id).status == "running"
+
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, _}, 1000
+
+      {:ok, _} = Registry.resume_subagent(run_id, subagent.id, account.id, conversation_key: "r")
+      assert_receive {:completed, %{run_id: ^run_id, output: "final"}}, 5000
+
+      assert_run_owns_its_usage(run_id, {40, 4})
+      resumed_call = List.last(LLM.calls())
+      refute inspect(resumed_call.messages) =~ "late"
+    end
+
+    test "a timed-out LLM call under on_failure stop fails the run, and its late answer is counted on it, not the next run",
          %{account: account, subagent: subagent} do
       LLM.set_responses([{:hold, self()}, text("next", u(50, 5))])
 
@@ -236,6 +290,7 @@ defmodule Norns.Subagents.ProcessAccountingTest do
       Process.sleep(200)
 
       assert_run_owns_its_usage(second, {50, 5})
+      assert_run_owns_its_usage(first, {10, 1})
       assert Runs.get_run!(first).status == "failed"
     end
   end
@@ -340,7 +395,7 @@ defmodule Norns.Subagents.ProcessAccountingTest do
 
       Process.sleep(500)
       run = Runs.get_run!(run_id)
-      assert :ok = Registry.reply_to_human(account.id, run, "yes")
+      assert delivered?(Registry.reply_to_human(account.id, run, "yes"))
       assert_receive {:completed, %{run_id: ^run_id}}, 5000
       assert_run_owns_its_usage(run_id, {11, 11})
     end

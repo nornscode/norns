@@ -428,6 +428,14 @@ history), an LLM call in flight is abandoned and its usage logged when it
 returns (paid for once, delivered never). A debounce window turns a burst
 into one run. See `docs/architecture.md`.
 
+2026-12-23: a cancel and an LLM task timeout abandon a call in flight the
+same way. The late answer is logged on its run as an `llm_response` marked
+`late` (`cancelled`, `timed_out`, `superseded`). It counts toward cost and
+the run's token columns once, and replay leaves it out of the history. A
+timeout now clears the pending call before the error is handled, so
+`retry_last_step` actually retries instead of leaving the run `running`
+with no timer.
+
 ### Realms and realm-scoped keys (decided 2026-12-08)
 
 A tenant was the only isolation boundary, so every new agent shared

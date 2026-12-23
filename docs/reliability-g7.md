@@ -1,7 +1,8 @@
-# Guarantee 7: accounting belongs to the run (stage one)
+# Guarantee 7: accounting belongs to the run
 
-Baseline `ca78c86`, contract `docs/reliability.md` (review-norns-asta). Stage
-one is tests and analysis; no runtime code is changed here.
+Contract `docs/reliability.md` (review-norns-asta). Stage one (tests and
+analysis) measured `ca78c86`. Wave 1, on `e18bd2d`, fixes defects 1–3 below.
+Defects 4 and 5 and idle eviction are left to their owners.
 
 Tests: `test/norns/subagents/process_accounting_test.exs`. Tests tagged
 `:open_defect` assert the contract and fail on the baseline. They are
@@ -22,7 +23,11 @@ and a parked run answered after a quiet period. Row, events and
 `Limits.record_usage` all carry the subagent's account and Agent across
 reuse.
 
-## Open defects (reproduced on ca78c86, seeds 0, 1 and 2)
+## Defects (reproduced on ca78c86, seeds 0, 1 and 2)
+
+Status after wave 1: 1, 2 and 3 are fixed and their tests are ordinary CI
+tests. 4 belongs to recovery and 5 to tenant isolation; both are still
+tagged `:open_defect`.
 
 1. **Cancel drops a late LLM answer.** `{:cancel, run_id}` clears
    `pending_llm_task` without adding it to `abandoned_llm`, so the paid
@@ -107,12 +112,15 @@ Run rows: 10,000 completed, 5 waiting, none stray.
 - **Clear transient state on finish.** `finish_run` nils the pending
   fields, so quiescence is a check on state and not an inference.
 
-Accounting fixes, each small:
+Accounting fixes:
 
-- Cancel and the LLM-timeout clause put the in-flight task into
-  `abandoned_llm` (with run id and step). The timeout clause also sets
-  `status: :running, pending_llm_task: nil` before `handle_llm_error`.
-  This fixes defects 1, 2 and 3.
+- Done in wave 1. Cancel and both timeout clauses (LLM and compaction) put
+  the in-flight task into `abandoned_llm` as `{run id, step, reason}`. The
+  LLM timeout also sets `status: :running, pending_llm_task: nil` before
+  `handle_llm_error`. A late answer is logged as `llm_response` with
+  `"late" => reason`, and replay skips it. When the run is still the
+  process's own, its usage goes through `add_usage`, so the run's next
+  call doesn't overwrite it.
 - Make columns equal the log by construction. `Runs.append_event`
   increments `runs.input_tokens/output_tokens` inside its transaction for
   `llm_response` and `context_compacted`, and the process stops writing

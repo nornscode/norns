@@ -75,6 +75,11 @@ defmodule IdleProbe do
     end
   end
 
+  # `:ok` on older cores, `{:ok, tool_call_id}` once replies name their question.
+  def delivered?(:ok), do: true
+  def delivered?({:ok, _}), do: true
+  def delivered?(_), do: false
+
   def ask(i) do
     %{
       content: [%{"type" => "tool_use", "id" => "ask_#{i}", "name" => "ask_human", "input" => %{"question" => "ok #{i}?"}}],
@@ -142,7 +147,7 @@ defmodule IdleProbe do
       Enum.count(parked, fn run_id ->
         LLM.set_responses([%{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}])
 
-        Registry.reply_to_human(account.id, Norns.Runs.get_run!(run_id), "yes") == :ok and
+        delivered?(Registry.reply_to_human(account.id, Norns.Runs.get_run!(run_id), "yes")) and
           collect(:completed, 1, System.monotonic_time(:millisecond) + 5000) == :ok
       end)
 
