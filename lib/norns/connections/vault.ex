@@ -1,10 +1,11 @@
 defmodule Norns.Connections.Vault do
   @moduledoc """
-  Encrypts a connection's secrets at rest: AES-256-GCM, with a key from
+  Encrypts secrets at rest: AES-256-GCM, with a key from
   `NORNS_VAULT_KEY` (any string; hashed to 32 bytes) or, when that is not
   set, derived from the endpoint's `secret_key_base`. The stored value is
   `v1 | iv | tag | ciphertext`. Changing the key makes stored secrets
-  unreadable; the connection then reports an error until they are set again.
+  unreadable; a connection then reports an error until they are set again.
+  `Norns.Encrypted` keeps a single string this way in any schema.
   """
 
   @aad "norns.connections.v1"

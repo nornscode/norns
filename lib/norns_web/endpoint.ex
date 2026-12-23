@@ -24,7 +24,7 @@ defmodule NornsWeb.Endpoint do
     gzip: false,
     only: NornsWeb.static_paths()
 
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: {NornsWeb.RequestLog, :level, []}
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :json],
