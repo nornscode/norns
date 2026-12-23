@@ -338,4 +338,46 @@ defmodule Norns.Subagents.ProcessCodeModeTest do
     refute_received {:tool_task, %{tool_name: "mail_search"}}
     assert_received {:tool_task, %{tool_name: "mail_read"}}
   end
+
+  test "an inner call still out when core went down goes again with the key it was logged with", %{account: account} do
+    start_code_worker(account)
+    subagent = code_subagent(account)
+    steps = [[%{"call" => "mail_read", "args" => %{"id" => "z"}}]]
+
+    {:ok, run} =
+      Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, trigger_type: "message", input: %{"user_message" => "go"}, status: "running"})
+
+    Runs.append_event(run, %{event_type: "run_started", source: "system"})
+    Runs.append_event(run, %{event_type: "llm_request", source: "system", payload: %{"step" => 1, "message_count" => 1}})
+
+    Runs.append_event(run, %{
+      event_type: "llm_response",
+      source: "system",
+      payload: %{"content" => "", "tool_calls" => [%{"id" => "c1", "name" => "run_code", "arguments" => %{"code" => Jason.encode!(steps)}}], "finish_reason" => "tool_call", "step" => 1}
+    })
+
+    Runs.append_event(run, %{event_type: "tool_call", source: "system", payload: %{"tool_call_id" => "c1", "name" => "run_code", "arguments" => %{}, "step" => 1}})
+
+    # Logged with a key when its worker declared it side-effecting; the
+    # worker serving it now does not, and must still be asked under that key.
+    Runs.append_event(run, %{
+      event_type: "tool_call",
+      source: "system",
+      payload: %{"tool_call_id" => "c1.1", "name" => "mail_read", "arguments" => %{"id" => "z"}, "step" => 1, "parent_tool_call_id" => "c1", "seq" => 1, "side_effect" => true, "idempotency_key" => "recorded-key"}
+    })
+
+    LLM.set_responses([done()])
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+    {:ok, _pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id, resume_run_id: run.id)
+
+    receive do
+      {:completed, _} -> :ok
+    after
+      5000 -> flunk("run did not complete")
+    end
+
+    assert_received {:tool_task, %{tool_name: "mail_read", idempotency_key: "recorded-key"}}
+    inner = Runs.list_events(run.id) |> Enum.filter(&(&1.event_type == "tool_call" and &1.payload["tool_call_id"] == "c1.1"))
+    assert length(inner) == 1
+  end
 end

@@ -241,6 +241,13 @@ defmodule Norns.Subagents.Replay do
         {msgs ++ [tool_msg], current_step,
          remove_pending_tool_call(pending_calls, event.payload["tool_call_id"]), summary}
 
+      # What the first dispatch recorded about the call: its idempotency key
+      # and the gard it went to. Carried onto the pending call so a resumed
+      # dispatch sends the same key the same way, whatever the catalog says
+      # (or, before the worker is back, does not say) at the time.
+      "tool_call" ->
+        {msgs, current_step, track_dispatch(pending_calls, event.payload), summary}
+
       "tool_duplicate" ->
         {msgs, current_step,
          remove_pending_tool_call(pending_calls, event.payload["tool_call_id"]), summary}
@@ -306,6 +313,22 @@ defmodule Norns.Subagents.Replay do
         tc
     end)
   end
+
+  defp track_dispatch(pending_calls, %{"tool_call_id" => tool_call_id} = payload) do
+    recorded = Map.take(payload, ["idempotency_key", "gard"])
+
+    Enum.map(pending_calls, fn
+      %{"id" => ^tool_call_id} = tc ->
+        tc
+        |> Messages.maybe_put("idempotency_key", recorded["idempotency_key"])
+        |> then(&if(Map.has_key?(recorded, "gard"), do: Map.put(&1, "dispatch_gard", recorded["gard"]), else: &1))
+
+      tc ->
+        tc
+    end)
+  end
+
+  defp track_dispatch(pending_calls, _payload), do: pending_calls
 
   defp remove_pending_tool_call(pending_calls, tool_call_id) do
     Enum.reject(pending_calls, fn tc -> tc["id"] == tool_call_id end)

@@ -1,0 +1,273 @@
+defmodule Norns.Subagents.ProcessTerminalRecoveryTest do
+  @moduledoc """
+  Terminal work stays terminal (docs/reliability.md, guarantee 4).
+
+  A run's end is written in two places, the log (`run_completed`,
+  `run_failed`) and the run row's status. A crash between them leaves a
+  terminal log under an active row, and boot recovery picks the row up as an
+  orphan. Recovery must take the log's word for it: reconcile the row and the
+  saved conversation without asking the model again, launching anything or
+  writing a second terminal event, however many times it runs.
+  """
+
+  use Norns.DataCase, async: false
+
+  alias Norns.Conversations
+  alias Norns.Runs
+  alias Norns.Runs.Run
+  alias Norns.Subagents.Process, as: SubagentProcess
+  alias Norns.TestWorker.LLM
+  alias Norns.Workers.ResumeSubagents
+
+  setup do
+    account = create_account()
+    subagent = create_subagent(account)
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "SHOULD NOT BE ASKED"}], stop_reason: "end_turn"}])
+    %{account: account, subagent: subagent}
+  end
+
+  # A run whose model answered and whose end is in the log, with the row
+  # left as the crash found it.
+  defp finished_in_log(account, subagent, terminal, opts \\ []) do
+    key = Keyword.get(opts, :key, "conv-#{System.unique_integer([:positive])}")
+    {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, account.id, key)
+
+    {:ok, run} =
+      Runs.create_run(
+        Map.merge(
+          %{
+            subagent_id: subagent.id,
+            account_id: account.id,
+            conversation_id: conversation.id,
+            trigger_type: "message",
+            input: %{"user_message" => "hello"},
+            status: Keyword.get(opts, :status, "running")
+          },
+          Keyword.get(opts, :attrs, %{})
+        )
+      )
+
+    Runs.append_event(run, %{event_type: "run_started", source: "system"})
+
+    Runs.append_event(run, %{
+      event_type: "llm_request",
+      source: "system",
+      payload: %{"step" => 1, "message_count" => 1, "messages" => [%{"role" => "user", "content" => "hello"}]}
+    })
+
+    Runs.append_event(run, %{
+      event_type: "llm_response",
+      source: "system",
+      payload: %{"content" => "hi there", "finish_reason" => "stop", "step" => 1, "usage" => %{"input_tokens" => 3, "output_tokens" => 2}}
+    })
+
+    {:ok, _} = Runs.append_event(run, terminal)
+    {Runs.get_run!(run.id), conversation}
+  end
+
+  defp completed_event, do: %{event_type: "run_completed", source: "system", payload: %{"output" => "hi there"}}
+
+  defp failed_event(code \\ "provider_error", message \\ "boom") do
+    %{
+      event_type: "run_failed",
+      source: "system",
+      payload: %{"error_class" => "external", "error_code" => code, "message" => message, "error" => message, "retry_decision" => "terminal"}
+    }
+  end
+
+  defp cancelled_event do
+    {:ok, event} =
+      Norns.Runs.Cancel.error()
+      |> Norns.Runtime.Errors.to_metadata()
+      |> Map.put("retry_decision", "terminal")
+      |> Norns.Runtime.Events.run_failed()
+
+    event
+  end
+
+  # Recover the way a node does after a restart, then stop the process, twice.
+  defp recover_twice(subagent) do
+    for _ <- 1..2 do
+      ResumeSubagents.resume_orphans()
+      Process.sleep(250)
+
+      for {_, pid, _, _} <- DynamicSupervisor.which_children(Norns.SubagentSupervisor) do
+        DynamicSupervisor.terminate_child(Norns.SubagentSupervisor, pid)
+      end
+    end
+
+    _ = subagent
+  end
+
+  defp assert_eventually(fun, tries \\ 50) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(20) && assert_eventually(fun, tries - 1)
+    end
+  end
+
+  defp count(run_id, type), do: run_id |> Runs.list_events() |> Enum.count(&(&1.event_type == type))
+
+  defp assert_no_repeat(run_id) do
+    assert count(run_id, "llm_request") == 1
+    assert count(run_id, "llm_response") == 1
+    assert count(run_id, "run_completed") + count(run_id, "run_failed") == 1
+    assert LLM.calls() == []
+    assert Repo.aggregate(from(r in Run, where: r.parent_run_id == ^run_id), :count) == 0
+  end
+
+  test "a completed log under a running row is reconciled, not run again", ctx do
+    {run, conversation} = finished_in_log(ctx.account, ctx.subagent, completed_event())
+
+    recover_twice(ctx.subagent)
+
+    assert_no_repeat(run.id)
+    run = Runs.get_run!(run.id)
+    assert run.status == "completed"
+    assert run.output == "hi there"
+
+    messages = Conversations.get_conversation!(conversation.id).messages
+    assert Enum.map(messages, & &1["content"]) == ["hello", "hi there"]
+    assert Enum.all?(messages, &(&1["run_id"] == run.id))
+  end
+
+  test "a failed log under a waiting row is reconciled to failed", ctx do
+    {run, _conversation} = finished_in_log(ctx.account, ctx.subagent, failed_event(), status: "waiting")
+
+    recover_twice(ctx.subagent)
+
+    assert_no_repeat(run.id)
+    run = Runs.get_run!(run.id)
+    assert run.status == "failed"
+    assert run.failure_metadata["error_code"] == "provider_error"
+    assert run.failure_metadata["message"] == "boom"
+  end
+
+  test "a cancelled log is reconciled to cancelled, and a second cancel is refused", ctx do
+    {run, _conversation} = finished_in_log(ctx.account, ctx.subagent, cancelled_event())
+
+    # Cancelling the stale row before recovery reaches it must not write a
+    # second end over the first; it settles the run from its log instead.
+    assert {:error, :finished} = Norns.Runs.Cancel.cancel(run)
+    assert_eventually(fn -> Runs.get_run!(run.id).status == "failed" end)
+    assert {:error, :finished} = Norns.Runs.Cancel.cancel(Runs.get_run!(run.id))
+
+    recover_twice(ctx.subagent)
+
+    assert_no_repeat(run.id)
+    run = Runs.get_run!(run.id)
+    assert run.status == "failed"
+    assert run.failure_metadata["error_code"] == "cancelled"
+  end
+
+  test "a cancel of a stale completed row keeps the completion", ctx do
+    {run, _conversation} = finished_in_log(ctx.account, ctx.subagent, completed_event())
+
+    assert {:error, :finished} = Norns.Runs.Cancel.cancel(run)
+    assert_eventually(fn -> Runs.get_run!(run.id).status == "completed" end)
+    assert_no_repeat(run.id)
+
+    run = Runs.get_run!(run.id)
+    assert run.status == "completed"
+    assert run.output == "hi there"
+  end
+
+  test "the end of a run is written with its row, or not at all", ctx do
+    {:ok, run} =
+      Runs.create_run(%{subagent_id: ctx.subagent.id, account_id: ctx.account.id, trigger_type: "message", input: %{}, status: "running"})
+
+    {:ok, event} = Norns.Runtime.Events.run_completed(%{"output" => "done"})
+
+    # The row update fails: the event goes with it, and recovery will resume
+    # an active row with no end in its log rather than one with an end.
+    assert {:error, %Ecto.Changeset{}} = Runs.end_run(run, event, %{status: "bogus"})
+    assert count(run.id, "run_completed") == 0
+    assert Runs.get_run!(run.id).status == "running"
+
+    # Whatever `also` writes rolls back too.
+    assert_raise RuntimeError, fn -> Runs.end_run(run, event, %{status: "completed"}, fn _ -> raise "boom" end) end
+    assert count(run.id, "run_completed") == 0
+    assert Runs.get_run!(run.id).status == "running"
+
+    assert {:ok, %Run{status: "completed"}} = Runs.end_run(run, event, %{status: "completed", output: "done"})
+    assert count(run.id, "run_completed") == 1
+
+    # The first end stands: a second is refused, row and log untouched.
+    {:ok, failed} = Norns.Runtime.Events.run_failed(failed_event().payload)
+    assert {:error, :ended} = Runs.end_run(run, failed, %{status: "failed"})
+    assert count(run.id, "run_failed") == 0
+    assert Runs.get_run!(run.id).status == "completed"
+  end
+
+  test "a live run's end is one write: event, row and conversation agree", ctx do
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "done"}], stop_reason: "end_turn"}])
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
+    {:ok, run_id} = Norns.Subagents.Registry.send_message(ctx.account.id, ctx.subagent.id, "hi", conversation_key: "live")
+    assert_receive {:completed, %{run_id: ^run_id}}, 5000
+
+    run = Runs.get_run!(run_id)
+    assert run.status == "completed"
+    assert count(run_id, "run_completed") == 1
+    completed = run_id |> Runs.list_events() |> Enum.find(&(&1.event_type == "run_completed"))
+    assert completed.payload["output"] == run.output
+    assert List.last(run.conversation.messages)["content"] == "done"
+  end
+
+  test "a parent waiting on a child whose row went stale gets the child's result once", ctx do
+    child_subagent = create_subagent(ctx.account, %{name: "child-agent"})
+
+    {:ok, parent_run} =
+      Runs.create_run(%{
+        subagent_id: ctx.subagent.id,
+        account_id: ctx.account.id,
+        trigger_type: "message",
+        input: %{"user_message" => "Delegate"},
+        status: "running"
+      })
+
+    {child_run, _} =
+      finished_in_log(ctx.account, child_subagent, completed_event(), attrs: %{parent_run_id: parent_run.id, depth: 1})
+
+    calls = [%{"id" => "call_launch", "name" => "launch_agent", "arguments" => %{"agent_name" => "child-agent", "message" => "go"}}]
+    Runs.append_event(parent_run, %{event_type: "run_started", source: "system"})
+
+    Runs.append_event(parent_run, %{
+      event_type: "llm_response",
+      source: "system",
+      payload: %{"content" => "", "tool_calls" => calls, "finish_reason" => "tool_call", "step" => 1}
+    })
+
+    Runs.append_event(parent_run, %{
+      event_type: "tool_call",
+      source: "system",
+      payload: %{"tool_call_id" => "call_launch", "name" => "launch_agent", "arguments" => hd(calls)["arguments"], "step" => 1}
+    })
+
+    Runs.append_event(parent_run, %{
+      event_type: "subagent_launched",
+      source: "system",
+      payload: %{"tool_call_id" => "call_launch", "child_agent_name" => "child-agent", "child_run_id" => to_string(child_run.id), "step" => 1}
+    })
+
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "parent done"}], stop_reason: "end_turn"}])
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
+
+    {:ok, _pid} =
+      SubagentProcess.start_link(subagent_id: ctx.subagent.id, account_id: ctx.account.id, resume_run_id: parent_run.id)
+
+    assert_receive {:completed, %{run_id: run_id}} when run_id == parent_run.id, 5000
+
+    results =
+      parent_run.id
+      |> Runs.list_events()
+      |> Enum.filter(&(&1.event_type == "tool_result" and &1.payload["tool_call_id"] == "call_launch"))
+
+    assert [result] = results
+    assert result.payload["content"] == "hi there"
+    assert Runs.get_run!(child_run.id).status == "completed"
+    assert count(child_run.id, "llm_request") == 1
+    assert count(child_run.id, "run_completed") == 1
+    assert Repo.aggregate(from(r in Run, where: r.subagent_id == ^child_subagent.id), :count) == 1
+  end
+end

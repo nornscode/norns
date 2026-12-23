@@ -293,6 +293,60 @@ defmodule Norns.Runs do
     |> Repo.all()
   end
 
+  @terminal_events ["run_completed", "run_failed", "run_superseded"]
+
+  @doc """
+  The event that ended the run, or nil while its log has none. The first
+  one wins: `end_run/4` refuses to write a second.
+  """
+  def terminal_event(run_id) do
+    RunEvent
+    |> where([e], e.run_id == ^run_id and e.event_type in @terminal_events)
+    |> order_by([e], asc: e.sequence)
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  @doc """
+  End a run: append its terminal `event` and write `attrs` to its row in one
+  transaction, and run `also` (given the updated run) inside it, so the log,
+  the row and whatever `also` writes commit together or not at all. A crash
+  before the commit leaves an active row with no end in its log, which
+  recovery resumes; never an end in the log under an active row.
+
+  `event` may be nil to write the row alone, for a row brought in line with
+  an end already logged. `{:error, :ended}` when the log already has an end
+  and `event` would be a second one. Returns `{:ok, result of also}`.
+  """
+  def end_run(%Run{} = run, event, attrs, also \\ & &1) do
+    Repo.transaction(fn ->
+      # The append lock, held to the commit, so two writers cannot both see
+      # no end and both write one.
+      Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@append_lock_class, run.id])
+
+      with :ok <- if(event && terminal_event(run.id), do: {:error, :ended}, else: :ok),
+           {:ok, _} <- if(event, do: append_event(run, event), else: {:ok, nil}),
+           {:ok, run} <- update_run(run, attrs) do
+        also.(run)
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  @doc """
+  The row fields the terminal `event` stands for: what the run's end wrote
+  to its row, read back from its log.
+  """
+  def terminal_attrs(%RunEvent{event_type: "run_completed", payload: payload}),
+    do: %{status: "completed", output: Norns.Runtime.Content.to_column(payload["output"]), failure_metadata: %{}}
+
+  def terminal_attrs(%RunEvent{event_type: "run_failed", payload: payload}),
+    do: %{status: "failed", failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())}
+
+  def terminal_attrs(%RunEvent{event_type: "run_superseded", payload: payload}),
+    do: %{status: "superseded", superseded_by_run_id: payload["superseded_by_run_id"]}
+
   def find_duplicate_side_effect(run_id, idempotency_key) when is_binary(idempotency_key) do
     RunEvent
     |> where([e], e.run_id == ^run_id)
@@ -309,7 +363,8 @@ defmodule Norns.Runs do
   The inner calls a code-mode program (`Norns.Tools.Code`) has made so far,
   read from the log: one entry per call, in `seq` order, with `name`,
   `arguments` and, once it has one, `result` and `is_error`. An entry
-  without `result` is a call still out.
+  without `result` is a call still out. An entry also carries the
+  `idempotency_key` and `gard` its dispatch recorded, when it did.
   """
   def code_journal(run_id, parent_tool_call_id) when is_binary(parent_tool_call_id) do
     RunEvent
@@ -323,7 +378,11 @@ defmodule Norns.Runs do
 
       case type do
         "tool_call" ->
-          Map.put_new(acc, seq, %{"seq" => seq, "tool_call_id" => p["tool_call_id"], "name" => p["name"], "arguments" => p["arguments"] || %{}})
+          entry =
+            %{"seq" => seq, "tool_call_id" => p["tool_call_id"], "name" => p["name"], "arguments" => p["arguments"] || %{}}
+            |> Map.merge(Map.take(p, ["idempotency_key", "gard"]))
+
+          Map.put_new(acc, seq, entry)
 
         "tool_result" ->
           Map.update(
