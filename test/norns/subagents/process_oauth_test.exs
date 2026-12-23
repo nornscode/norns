@@ -161,6 +161,23 @@ defmodule Norns.Subagents.ProcessOAuthTest do
     refute Enum.any?(Runs.list_events(run.id), &(inspect(&1.payload) =~ "access-1"))
   end
 
+  test "a sign-in finished for another run in the conversation does not resume this one", ctx do
+    call_gmail(1)
+    run_id = start(ctx, origin("U1"))
+    assert_receive {:waiting_for_user, %{question: _}}, 5_000
+    run = wait_for_status(run_id, "waiting")
+    before = Runs.list_events(run_id) |> length()
+
+    # A link minted for an earlier run of this conversation names that run.
+    stale = %{run | id: run.id - 1}
+
+    assert {:error, :not_waiting} =
+             Registry.credential_connected(ctx.account.id, stale, "google", "Dana connected Google.")
+
+    assert length(Runs.list_events(run_id)) == before
+    assert Runs.get_run!(run_id).status == "waiting"
+  end
+
   test "without a sign-in the run parks with a link, and resumes once they connect", ctx do
     call_gmail(2)
     run_id = start(ctx, origin("U1"))

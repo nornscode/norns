@@ -97,27 +97,53 @@ defmodule NornsWeb.RunController do
     end
   end
 
+  @doc """
+  Answer the question a run is parked on. `answer` is required.
+  `tool_call_id` (the `waiting_for.tool_call_id` of the run, or of its
+  `run.waiting` webhook) is optional and names the question: a client that
+  may retry, or that answers from a view that could be stale, should send
+  it. A reply for a run that is not the one waiting, or for a question
+  other than the open one, is refused with 409 and changes nothing; the
+  open question, if any, comes back as `waiting_for`.
+  """
   def reply(conn, %{"id" => id} = params) do
     account = conn.assigns.current_account
     answer = params["answer"]
+    tool_call_id = params["tool_call_id"]
 
     with {:ok, run} <- fetch_run(conn, id) do
-      if is_nil(answer) or not is_binary(answer) do
-        conn |> put_status(422) |> json(%{error: "answer is required"})
-      else
-        case Registry.reply_to_human(account.id, run, answer) do
-          :ok ->
-            conn |> put_status(202) |> json(%{status: "accepted", run_id: run.id})
+      cond do
+        is_nil(answer) or not is_binary(answer) ->
+          conn |> put_status(422) |> json(%{error: "answer is required"})
 
-          {:error, :not_waiting} ->
-            conn |> put_status(409) |> json(%{error: "run is not waiting for input"})
+        not (is_nil(tool_call_id) or (is_binary(tool_call_id) and tool_call_id != "")) ->
+          conn |> put_status(422) |> json(%{error: "tool_call_id must be a string"})
 
-          {:error, :not_running} ->
-            conn |> put_status(409) |> json(%{error: "agent is not running"})
+        true ->
+          opts = if tool_call_id, do: [tool_call_id: tool_call_id], else: []
 
-          {:error, reason} ->
-            conn |> put_status(500) |> json(%{error: inspect(reason)})
-        end
+          case Registry.reply_to_human(account.id, run, answer, opts) do
+            {:ok, answered} ->
+              conn |> put_status(202) |> json(%{status: "accepted", run_id: run.id, tool_call_id: answered})
+
+            {:error, {:stale_question, _open}} ->
+              conn
+              |> put_status(409)
+              |> json(%{
+                error: "stale_question",
+                message: "that question is no longer open",
+                waiting_for: Runs.pending_question(Runs.get_run!(run.id))
+              })
+
+            {:error, :not_waiting} ->
+              conn |> put_status(409) |> json(%{error: "run is not waiting for input"})
+
+            {:error, :not_running} ->
+              conn |> put_status(409) |> json(%{error: "agent is not running"})
+
+            {:error, reason} ->
+              conn |> put_status(500) |> json(%{error: inspect(reason)})
+          end
       end
     end
   end

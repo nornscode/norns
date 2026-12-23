@@ -761,6 +761,12 @@ that.
 - Read-mostly: reads, plus send_message, reply_to_run, record_outcome, retry/fork, fire_trigger, pause/resume. Tools that stop or remove things (cancel_run, archive_subagent, pause_agent, push_agent_definition) carry `destructiveHint`. No key, gard, worker or Agent create/delete tools.
 - Auth: bearer api key (worker keys refused). OAuth for clients that need it (claude.ai) plugs in via `config :norns, NornsWeb.MCP, authenticate:, resource_metadata_url:`, so the cloud can verify its own tokens without core knowing about WorkOS.
 
+### An explicit reply answers only its own question (decided 2026-12-22)
+- Reliability guarantee 1 (`reliability.md`). Before, `reply_to_human` found the process by the run's conversation and answered whatever was open there: a late reply to a finished run answered the next run's question, and a retried reply answered the run's next question. A sign-in callback had the same gap across runs.
+- The process now checks the run id on every explicit reply and on `credential_connected`, and the question (`tool_call_id`) when the caller names one. A refusal logs nothing and leaves the open question open. The id survives a restart: the resumed run re-parks on the same tool call.
+- Compatibility: `tool_call_id` is optional on `POST /runs/:id/reply` and MCP `reply_to_run`, so existing clients keep working, and the 202 gains `tool_call_id`. Without it, a repeat within the same run can still land on a newer question; only the id can tell them apart. Making it required is a breaking change left for a later API version.
+- Unchanged: a plain message into a parked conversation is still the answer (chat clients don't track question ids), and schedules, event triggers, child notices and launches are still refused as busy. `Registry.reply_to_human` now returns `{:ok, tool_call_id}`; `SubagentProcess.reply_to_human/2` keeps its old unchecked form for internal callers.
+
 ## Open
 
 ### Multi-node

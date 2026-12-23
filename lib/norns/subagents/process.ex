@@ -105,14 +105,36 @@ defmodule Norns.Subagents.Process do
     GenServer.call(pid, :get_state)
   end
 
-  @doc "Deliver a human's answer to a subagent parked in `:waiting` on `ask_human`."
-  def reply_to_human(pid, answer) when is_binary(answer) or is_map(answer) do
-    GenServer.call(pid, {:reply_to_human, answer}, 10_000)
+  @doc """
+  Deliver a human's answer to a subagent parked in `:waiting` on `ask_human`.
+
+  `expect` says which question the answer is for, so a late or repeated
+  answer cannot close a newer one:
+
+    * `:run_id` — the run the answer is for. Another run in the same
+      conversation is refused with `{:error, :not_waiting}`.
+    * `:tool_call_id` — the question (its `waiting_for_user` event's
+      `tool_call_id`). Any other open question is refused with
+      `{:error, {:stale_question, open_tool_call_id}}`.
+
+  A refusal changes nothing. With no `expect` (the legacy two-argument
+  form) it answers whatever question is open, and replies `:ok`; with one,
+  `{:ok, tool_call_id}` names the question it answered.
+  """
+  def reply_to_human(pid, answer, expect \\ nil) when is_binary(answer) or is_map(answer) do
+    case expect do
+      nil -> GenServer.call(pid, {:reply_to_human, answer}, 10_000)
+      expect -> GenServer.call(pid, {:reply_to_human, answer, Map.new(expect)}, 10_000)
+    end
   end
 
-  @doc "Answer a call parked until the person signed `provider` in (`Norns.OAuth`)."
-  def credential_connected(pid, provider, answer) do
-    GenServer.call(pid, {:credential_connected, provider, answer}, 10_000)
+  @doc """
+  Answer a call parked until the person signed `provider` in (`Norns.OAuth`).
+  Only when the process is parked on `run_id`: a sign-in link names the run
+  it was made for, and a later run of the conversation is not that run.
+  """
+  def credential_connected(pid, run_id, provider, answer) do
+    GenServer.call(pid, {:credential_connected, run_id, provider, answer}, 10_000)
   end
 
   @doc """
@@ -307,18 +329,42 @@ defmodule Norns.Subagents.Process do
     deliver_human_answer(state, answer, :ok)
   end
 
+  # An explicit reply names its run, and may name its question. A reply for
+  # an earlier run of this conversation, or for a question this run already
+  # had answered, is refused before anything is logged: it must not become
+  # the answer to the question open now (docs/reliability.md, guarantee 1).
+  def handle_call({:reply_to_human, answer, expect}, _from, %{status: :waiting, pending_human: pending, run: %{id: run_id}} = state)
+      when not is_nil(pending) do
+    cond do
+      Map.has_key?(expect, :run_id) and expect.run_id != run_id ->
+        {:reply, {:error, :not_waiting}, state}
+
+      is_binary(expect[:tool_call_id]) and expect.tool_call_id != pending.tool_call_id ->
+        {:reply, {:error, {:stale_question, pending.tool_call_id}}, state}
+
+      true ->
+        deliver_human_answer(state, answer, {:ok, pending.tool_call_id})
+    end
+  end
+
   # A person finished signing in for the call this run is parked on. Only
-  # answers a park on that same app: an open ask_human is not this.
-  def handle_call({:credential_connected, provider, answer}, _from, %{status: :waiting, pending_human: %{credential: provider}} = state)
+  # answers a park on that same app, in that same run: an open ask_human is
+  # not this, and neither is a later run parked on the same app.
+  def handle_call({:credential_connected, run_id, provider, answer}, _from,
+        %{status: :waiting, run: %{id: run_id}, pending_human: %{credential: provider}} = state)
       when is_binary(provider) do
     deliver_human_answer(state, answer, :ok)
   end
 
-  def handle_call({:credential_connected, _provider, _answer}, _from, state) do
+  def handle_call({:credential_connected, _run_id, _provider, _answer}, _from, state) do
     {:reply, {:error, :not_waiting}, state}
   end
 
   def handle_call({:reply_to_human, _answer}, _from, state) do
+    {:reply, {:error, :not_waiting}, state}
+  end
+
+  def handle_call({:reply_to_human, _answer, _expect}, _from, state) do
     {:reply, {:error, :not_waiting}, state}
   end
 

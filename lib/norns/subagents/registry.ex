@@ -72,11 +72,20 @@ defmodule Norns.Subagents.Registry do
   The run's conversation persists the key the process registered under, so the
   exact parked process is recoverable even for runs started without an explicit
   conversation key.
+
+  The answer is for `run` only: when the conversation has moved on to another
+  run, it is refused with `{:error, :not_waiting}`. With `:tool_call_id` it is
+  for that question only; another open question is refused with
+  `{:error, {:stale_question, open_tool_call_id}}`. A refusal logs nothing.
+  `{:ok, tool_call_id}` names the question answered.
   """
-  def reply_to_human(account_id, run, answer) do
-    with {:ok, key} <- conversation_key_for(run),
+  def reply_to_human(account_id, run, answer, opts \\ []) do
+    expect = Map.new(Keyword.take(opts, [:tool_call_id])) |> Map.put(:run_id, run.id)
+
+    with true <- run.account_id == account_id || {:error, :not_found},
+         {:ok, key} <- conversation_key_for(run),
          {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
-      SubagentProcess.reply_to_human(pid, answer)
+      SubagentProcess.reply_to_human(pid, answer, expect)
     else
       :error -> {:error, :not_running}
       {:error, reason} -> {:error, reason}
@@ -87,7 +96,7 @@ defmodule Norns.Subagents.Registry do
   def credential_connected(account_id, run, provider, answer) do
     with {:ok, key} <- conversation_key_for(run),
          {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
-      SubagentProcess.credential_connected(pid, provider, answer)
+      SubagentProcess.credential_connected(pid, run.id, provider, answer)
     else
       :error -> {:error, :not_running}
       {:error, reason} -> {:error, reason}

@@ -77,9 +77,14 @@ answer it:
   conversations"). Neither is a cron trigger: one that fires into a parked
   conversation is refused as busy and that firing is skipped, so the question
   stays open for the human.
-- **Answer a specific run.** `POST /api/v1/runs/:id/reply` (`{"answer": "..."}`)
+- **Answer a specific run.** `POST /api/v2/runs/:id/reply` (`{"answer": "..."}`)
   targets one run explicitly — useful for programmatic clients and for agents
-  with several conversations parked at once.
+  with several conversations parked at once. The answer is for that run only:
+  if the conversation has moved on to a later run, it is refused with 409 and
+  nothing is logged. Add `"tool_call_id"` (from `waiting_for` or the
+  `run.waiting` webhook) to name the question; another open question refuses
+  it with 409 `stale_question` and the open `waiting_for`. The 202 names the
+  `tool_call_id` it answered. A client that may retry should send it.
 
 The run's own `status` becomes `"waiting"` while parked, and the run JSON
 carries a `waiting_for` object (`question`, `tool_call_id`, `asked_at`), so

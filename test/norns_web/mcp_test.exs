@@ -166,6 +166,25 @@ defmodule NornsWeb.MCPTest do
       assert %{"isError" => true, "structuredContent" => %{"error" => "run has already finished"}} = call_tool(conn, "cancel_run", %{run_id: run.id})
     end
 
+    test "reply_to_run names its question; a stale one is refused", %{conn: conn, account: account, subagent: subagent} do
+      Norns.TestWorker.LLM.set_responses([
+        %{content: [%{"type" => "tool_use", "id" => "call_q1", "name" => "ask_human", "input" => %{"question" => "Go?"}}], stop_reason: "tool_use"},
+        %{content: [%{"type" => "text", "text" => "Done."}], stop_reason: "end_turn"}
+      ])
+
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {:ok, run_id} = Norns.Subagents.Registry.send_message(account.id, subagent.id, "go", conversation_key: "mcp-reply")
+      assert_receive {:waiting_for_user, _}, 5000
+
+      assert %{"isError" => true, "structuredContent" => %{"error" => "stale_question", "waiting_for" => %{"tool_call_id" => "call_q1"}}} =
+               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", tool_call_id: "call_old"})
+
+      assert %{"isError" => false, "structuredContent" => %{"tool_call_id" => "call_q1"}} =
+               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", tool_call_id: "call_q1"})
+
+      assert_receive {:completed, _}, 5000
+    end
+
     test "archive_subagent then restore_subagent", %{conn: conn, account: account} do
       spare = create_subagent(account, %{name: "spare"})
       assert %{"isError" => false} = call_tool(conn, "archive_subagent", %{subagent_id: spare.id})
