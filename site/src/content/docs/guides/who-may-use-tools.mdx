@@ -1,0 +1,53 @@
+---
+title: Who may use which tools
+description: Limit tools by who a run acts for.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+Every run records its **caller**: the person, agent, trigger or API key it acts for. Norns sets this from what it checked itself, never from a field in the message.
+
+Use it to keep personal tools away from other people:
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+Agent(
+    name="assistant",
+    tools=[gmail_search, web_search],
+    owners=["person:acme-slack:U123"],
+    caller_rules=[{"tools": ["gmail_*"], "callers": ["owner", "trigger"], "shared": False}],
+)
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+defineAgent({
+  name: "assistant",
+  tools: [gmailSearch, webSearch],
+  owners: ["person:acme-slack:U123"],
+  callerRules: [{ tools: ["gmail_*"], callers: ["owner", "trigger"], shared: false }],
+});
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+NornsSdk.Agent.new(
+  name: "assistant",
+  tools: [MyApp.GmailSearch, MyApp.WebSearch],
+  owners: ["person:acme-slack:U123"],
+  caller_rules: [%{tools: ["gmail_*"], callers: ["owner", "trigger"], shared: false}]
+)
+```
+</TabItem>
+</Tabs>
+
+Here the Gmail tools work for the owner and for schedules, and never in a shared channel. For anyone else, the model isn't offered them, and a call to one is refused.
+
+`callers` takes `owner`, a kind (`person`, `agent`, `trigger`, `api`) or one caller such as `person:acme-slack:U123`.
+
+## In a tool
+
+A tool can read the caller too: `norns.current_caller()` in Python, `ctx.caller` in TypeScript, `NornsSdk.current_caller()` in Elixir.
+
+A subagent's caller is the agent that launched it. To get the person behind it, use `norns.acting_for()`, `ctx.actingFor` or `NornsSdk.acting_for()`.

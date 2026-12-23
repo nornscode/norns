@@ -108,6 +108,17 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` or `ask_agent` reattaches to its in-flight child run instead of relaunching
 - **Idempotency:** deterministic keys for side-effecting tools; core issues and records them, the worker skips the repeat and reports `tool_duplicate`
 
+## User docs
+
+`site/` is the docs site (docs.nornscode.com, Astro Starlight). A change that users see updates it in the same PR:
+
+- A new or changed `/api/v2` route goes in `openapi.yaml`. `test/norns_web/openapi_test.exs` fails without it. The API reference is built from that file; never edit the generated pages.
+- A change in behavior goes in the guide that covers it, under `site/src/content/docs/`. Keep pages short: plain words, one point per sentence, a runnable example.
+- After an SDK release, run `npm run sdks` in `site/` and commit `src/data/sdk-methods.json`.
+- The quickstart's commands match the README's. `npm run check` compares them.
+
+`cd site && npm ci && npm run dev` serves it; `npm run build` fails on a broken link.
+
 ## Design docs
 
 `docs/` holds the plans and decisions. Start with `docs/roadmap.md` (sequencing) and `docs/decision-log.md` (what's built and why). `docs/plan-agent-builder.md` is the current product direction; `docs/gards.md` is the worker-affinity design; `docs/serverless-workers.md` is the wake-on-demand worker contract; `docs/connections.md` is shared messaging connections and the gateway protocol; `docs/history.md` is memory as search over the run log; `docs/mcp.md` is the MCP server; `docs/credentials.md` is credentials and the gateway; `docs/user-oauth.md` is personal sign-ins (each person's own OAuth tokens); `docs/plan-long-horizon.md` is the long-horizon agent roadmap and `docs/goals.md` its first phase; `docs/run-groups.md` is run groups. What belongs in core vs on top of it: `docs/decision-log.md` § What belongs in core.

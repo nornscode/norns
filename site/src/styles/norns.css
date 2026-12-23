@@ -1,0 +1,67 @@
+/* The colours and type of nornscode.com. */
+:root {
+  --sl-font: "IBM Plex Sans";
+  --sl-font-mono: "IBM Plex Mono";
+  --sl-color-accent-low: #33291a;
+  --sl-color-accent: #b98a3f;
+  --sl-color-accent-high: #e4b871;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e4e7ea;
+  --sl-color-gray-2: #c3c8ce;
+  --sl-color-gray-3: #a4abb3;
+  --sl-color-gray-4: #59616b;
+  --sl-color-gray-5: #2b313a;
+  --sl-color-gray-6: #12151a;
+  --sl-color-black: #0b0d10;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #efe5d2;
+  --sl-color-accent: #79500f;
+  --sl-color-accent-high: #5a3b09;
+  --sl-color-white: #141719;
+  --sl-color-gray-1: #22272b;
+  --sl-color-gray-2: #343a41;
+  --sl-color-gray-3: #50565e;
+  --sl-color-gray-4: #858a90;
+  --sl-color-gray-5: #d6d4cc;
+  --sl-color-gray-6: #ebe9e3;
+  --sl-color-gray-7: #f1efea;
+  --sl-color-black: #f5f4f0;
+}
+
+h1, h2, h3, h4 {
+  letter-spacing: -0.015em;
+}
+
+/* The logo is black on white: let the page show through. */
+.site-title img {
+  mix-blend-mode: multiply;
+}
+
+:root[data-theme="dark"] .site-title img {
+  filter: invert(1);
+  mix-blend-mode: screen;
+}
+
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+}
+
+.sl-markdown-content td code {
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* Screenshots and diagrams come in a light and a dark version. */
+:root[data-theme="light"] .norns-dark,
+:root[data-theme="dark"] .norns-light {
+  display: none;
+}
