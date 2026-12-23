@@ -32,7 +32,7 @@ defmodule Norns.Workers.ServerlessWorker do
   schema "serverless_workers" do
     field :worker_id, :string
     field :wake_url, :string
-    field :secret, :string
+    field :secret, Norns.Encrypted, redact: true
     field :tools, {:array, :map}, default: []
     field :capabilities, {:array, :string}, default: ["tools"]
     field :enabled, :boolean, default: true
@@ -98,17 +98,8 @@ defmodule Norns.Workers.ServerlessWorker do
   defp valid_pack?(_), do: false
 
   # Never client-supplied: the worker gets it from the create response.
-  defp put_secret(changeset) do
-    case get_field(changeset, :secret) do
-      nil ->
-        put_change(
-          changeset,
-          :secret,
-          :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
-        )
+  defp put_secret(%{data: %{id: nil}} = changeset),
+    do: put_change(changeset, :secret, :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false))
 
-      _ ->
-        changeset
-    end
-  end
+  defp put_secret(changeset), do: changeset
 end

@@ -106,7 +106,7 @@ defmodule Norns.Gards do
       from g in Gard,
         where:
           g.id == ^gard_id and g.account_id == ^account_id and
-            g.claim_token == ^claim_token and
+            g.claim_token_hash == ^Gard.hash(claim_token) and
             g.status in ["pending", "disconnected"]
 
     case Repo.update_all(query, set: [status: "ready", updated_at: DateTime.utc_now()]) do
@@ -118,11 +118,13 @@ defmodule Norns.Gards do
   def claim(_account_id, _gard_id, _claim_token), do: {:error, :invalid_claim_token}
 
   defp classify_claim_failure(account_id, gard_id, claim_token) do
+    hash = Gard.hash(claim_token)
+
     case Repo.get_by(Gard, id: gard_id, account_id: account_id) do
       nil -> {:error, :not_found}
       %{status: "destroyed"} -> {:error, :gard_destroyed}
       %{status: "ready"} -> {:error, :already_claimed}
-      %{claim_token: ^claim_token} -> {:error, :already_claimed}
+      %{claim_token_hash: ^hash} -> {:error, :already_claimed}
       _ -> {:error, :invalid_claim_token}
     end
   end

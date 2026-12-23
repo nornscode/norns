@@ -145,17 +145,6 @@ defmodule NornsWeb.GoalLive do
       </div>
     </div>
 
-    <div id="goal-note" class="mb-8">
-      <h2 class="section-title">
-        Status note <%= if @goal.note_version > 0 do %><span class="font-normal text-xs text-gray-500">v<%= @goal.note_version %></span><% end %>
-      </h2>
-      <%= if @goal.status_note do %>
-        <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @goal.status_note %></div>
-      <% else %>
-        <p class="text-xs text-gray-500">The subagent hasn't written one yet.</p>
-      <% end %>
-    </div>
-
     <%= if @review do %>
       <div id="goal-review" class="mb-8">
         <h2 class="section-title">
@@ -173,12 +162,7 @@ defmodule NornsWeb.GoalLive do
       <.milestones milestones={@goal.milestones} run_link={&"/runs/#{&1}"} can_decide={true} />
     </div>
 
-    <div class="mb-8">
-      <h2 class="section-title">Log</h2>
-      <.log entries={@entries} run_link={&"/runs/#{&1}"} />
-    </div>
-
-    <div id="goal-runs">
+    <div id="goal-runs" class="mb-8">
       <h2 class="section-title">Recent runs</h2>
       <div class="space-y-1">
         <%= for run <- @runs do %>
@@ -191,6 +175,8 @@ defmodule NornsWeb.GoalLive do
       </div>
       <%= if @runs == [] do %><p class="text-xs text-gray-500">No runs yet.</p><% end %>
     </div>
+
+    <.internal_notes goal={@goal} entries={@entries} run_link={&"/runs/#{&1}"} />
     """
   end
 

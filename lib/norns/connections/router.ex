@@ -9,6 +9,7 @@ defmodule Norns.Connections.Router do
         "thread" => "1700000000.000100",    # optional; the connector decides threading
         "dm" => false, "mentioned" => true,
         "sender" => %{"id" => "U0456", "name" => "Anson"},
+        "subject" => "Last night",          # optional; an email's subject
         "text" => "what broke last night?"}
 
   Core finds the channel, across the account's live Agents, that names this
@@ -217,9 +218,26 @@ defmodule Norns.Connections.Router do
 
   defp via(connection, msg) do
     service = (Norns.Connections.Catalog.get(connection.connector) || %{})["title"] || connection.connector
-    where = if msg["dm"], do: "a DM", else: msg["chat_name"] || msg["chat"]
-    "[#{service} via #{connection.name}, in #{where}]"
+    "[#{service} via #{connection.name}, #{where(msg)}]"
   end
+
+  # An email has a sender and a subject rather than a place.
+  defp where(%{"subject" => subject} = msg) when is_binary(subject) do
+    sender = msg["sender"] || %{}
+
+    from =
+      if sender["name"] in [nil, ""],
+        do: sender["id"] || msg["chat"],
+        else: "#{sender["name"]} <#{sender["id"]}>"
+
+    "from #{one_line(from)}, subject: #{one_line(subject)}"
+  end
+
+  defp where(%{"dm" => true}), do: "in a DM"
+  defp where(msg), do: "in #{msg["chat_name"] || msg["chat"]}"
+
+  # The sender picks these, so they can't break out of the heading line.
+  defp one_line(text), do: text |> String.replace(~r/[\s\[\]]+/u, " ") |> String.trim()
 
   defp speaker(%{"dm" => false, "sender" => %{"name" => name}})
        when is_binary(name) and name != "",
@@ -231,19 +249,20 @@ defmodule Norns.Connections.Router do
   # needs to be routed again.
   defp address(msg) do
     msg
-    |> Map.take(["chat", "chat_name", "thread", "dm", "mentioned", "sender", "id"])
+    |> Map.take(["chat", "chat_name", "thread", "dm", "mentioned", "sender", "subject", "id"])
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end
 
   defp normalize(%{"chat" => chat} = raw) when is_binary(chat) or is_integer(chat) do
     msg =
       raw
-      |> Map.take(["id", "chat", "chat_name", "thread", "dm", "mentioned", "sender", "text"])
+      |> Map.take(["id", "chat", "chat_name", "thread", "dm", "mentioned", "sender", "subject", "text"])
       |> Map.update!("chat", &to_string/1)
       |> Map.update("id", nil, &(&1 && to_string(&1)))
       |> Map.update("thread", nil, &(&1 && to_string(&1)))
       |> Map.update("dm", false, &(&1 == true))
       |> Map.update("mentioned", false, &(&1 == true))
+      |> Map.update("subject", nil, &if(is_binary(&1), do: &1, else: nil))
       |> Map.update("text", "", &if(is_binary(&1), do: &1, else: ""))
       |> Map.update("sender", nil, fn
         %{} = s ->

@@ -204,4 +204,18 @@ defmodule NornsWeb.HookControllerTest do
       assert unauthed.status in [401, 403]
     end
   end
+
+  test "a delivery's token stays out of the request log" do
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: :warning) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        post(Phoenix.ConnTest.build_conn(), "/api/v2/hooks/tok-in-the-path", %{})
+        get(Phoenix.ConnTest.build_conn(), "/api/v2/hooks")
+      end)
+
+    assert log =~ "GET /api/v2/hooks"
+    refute log =~ "tok-in-the-path"
+  end
 end

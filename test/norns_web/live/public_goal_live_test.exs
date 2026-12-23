@@ -43,7 +43,7 @@ defmodule NornsWeb.PublicGoalLiveTest do
 
     {:ok, view, html} = live(conn, path)
     assert html =~ "Reach 1,000 followers"
-    assert html =~ "On pace."
+    assert has_element?(view, "#goal-internal:not([open]) #goal-note", "On pace.")
     assert has_element?(view, "#goal-metric polyline")
     refute html =~ "anson"
 

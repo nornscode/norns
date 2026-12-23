@@ -107,11 +107,6 @@ defmodule NornsWeb.PublicGoalLive do
       </div>
     </div>
 
-    <div id="goal-note" class="mb-8">
-      <h2 class="section-title">Where it stands</h2>
-      <div class="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded px-3 py-2 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words"><%= @goal.status_note || "No note yet." %></div>
-    </div>
-
     <%= if @review do %>
       <div id="goal-review" class="mb-8">
         <h2 class="section-title">
@@ -126,10 +121,7 @@ defmodule NornsWeb.PublicGoalLive do
       <.milestones milestones={@goal.milestones} run_link={&"/g/#{@token}/runs/#{&1}"} />
     </div>
 
-    <div class="mb-8">
-      <h2 class="section-title">Log</h2>
-      <.log entries={@entries} run_link={&"/g/#{@token}/runs/#{&1}"} />
-    </div>
+    <.internal_notes goal={@goal} entries={@entries} run_link={&"/g/#{@token}/runs/#{&1}"} />
     """
   end
 

@@ -170,6 +170,11 @@ defmodule Norns.Runs.RunWebhooks do
   Deliver one event synchronously. Returns `:ok`, `{:error, {:status, n}}`
   for a non-2xx answer, or `{:error, exception}`.
   """
+  def deliver(%RunWebhook{secret: nil} = webhook, type, _body) do
+    Logger.warning("Run webhook #{webhook.id} (#{type}) not sent: its secret can't be decrypted. Create it again")
+    {:error, %RuntimeError{message: "the webhook's secret can't be decrypted; create the webhook again"}}
+  end
+
   def deliver(%RunWebhook{} = webhook, type, body) when is_map(body) do
     json = Jason.encode!(body)
 

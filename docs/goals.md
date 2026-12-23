@@ -136,12 +136,14 @@ public page" on the goal page) makes a random token; `false` removes it,
 and the old link stops working. Turning it on again makes a new link.
 
 The page shows the title, target, metric chart, spend against budget,
-status note, latest review, milestones and the log, without who made each
-change. Each run of the goal opens at `/g/<token>/runs/<id>`, showing the
-model's text and the tools it called. Tool arguments and results show only
-for the goal built-ins and the tools named in `public_tools`; other calls
-show the tool name alone. A run's input shows only for scheduled and event
-runs, never a person's message.
+progress report, latest review and milestones. The status note and the
+log are the subagent's own notes, so they sit closed at the bottom, here
+and on the dashboard's goal page; the log leaves out who made each
+change. Each run of the goal opens at `/g/<token>/runs/<id>`, showing
+the model's text and the tools it called. Tool arguments and results
+show only for the goal built-ins and the tools named in `public_tools`;
+other calls show the tool name alone. A run's input shows only for
+scheduled and event runs, never a person's message.
 
 A hosted deployment that puts the dashboard behind a sign-in has to let
 `/g/` through.
