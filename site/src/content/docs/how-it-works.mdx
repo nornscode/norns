@@ -1,0 +1,32 @@
+---
+title: How it works
+description: What the Norns server does, and what your workers do.
+---
+
+import { Image } from "astro:assets";
+import dark from "../../assets/architecture-dark.png";
+import light from "../../assets/architecture-light.png";
+
+Norns has two parts: a server and your workers.
+
+<Image src={light} alt="Norns keeps the event log, timers, retries and schedules. It sends tasks to workers in your infrastructure, which hold the keys and return results." class="norns-light" />
+<Image src={dark} alt="Norns keeps the event log, timers, retries and schedules. It sends tasks to workers in your infrastructure, which hold the keys and return results." class="norns-dark" />
+
+**The server** decides what happens next and writes it down. It keeps the event log, timers, retries and schedules in Postgres. It never calls a model or runs a tool.
+
+**A worker** is your code. It connects to the server over a WebSocket, takes tasks and returns results. It makes the model calls and runs the tools, so your keys and code stay with you.
+
+## One message, step by step
+
+1. You send a message. Norns starts a run.
+2. Norns sends a worker a model task. The worker calls the model and returns the answer.
+3. If the model asked for tools, Norns sends each call to a worker that has that tool.
+4. Norns gives the results to the model and repeats until the model is done.
+
+Each step is saved before the next one starts.
+
+## When something fails
+
+- **A worker stops.** Its tasks go to another worker, or wait until one connects.
+- **The server restarts.** Each run is rebuilt from its event log and carries on.
+- **A tool call may have happened twice.** Mark the tool as a side effect and the worker skips the repeat. See [Tools](/concepts/tools/#side-effects).

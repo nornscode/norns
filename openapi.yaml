@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Norns API
   description: REST API for the Norns durable subagent runtime.
-  version: 0.1.0
+  version: 2.0.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -10,8 +10,8 @@ info:
 servers:
   - url: http://localhost:4000/api/v2
     description: Local development
-  - url: https://norns-runtime.fly.dev/api/v2
-    description: Fly.io deployment
+  - url: https://cloud.nornscode.com/api/v2
+    description: Norns Cloud
 
 security:
   - bearerAuth: []
@@ -78,7 +78,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-    put:
+    patch:
       operationId: updateSubagent
       summary: Update subagent
       tags: [Subagents]
@@ -105,7 +105,28 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
 
+    delete:
+      operationId: archiveSubagent
+      summary: Archive a subagent
+      description: Its runs and history are kept, and its name is freed.
+      tags: [Subagents]
+      parameters:
+        - $ref: "#/components/parameters/SubagentId"
+        - name: force
+          in: query
+          description: Archive even with a run under way.
+          schema: {type: boolean}
+      responses:
+        "204":
+          description: Archived
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A run is active. Pass `force=true`
+
   /subagents/{subagent_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/SubagentIdNested"
     post:
       operationId: restoreSubagent
       summary: Restore an archived subagent
@@ -140,6 +161,24 @@ paths:
                 conversation_key:
                   type: string
                   description: Key for multi-turn conversations
+                context:
+                  type: object
+                  description: Extra data sent along with the message.
+                input_policy:
+                  type: string
+                  enum: [queue, steer, interrupt]
+                  description: >-
+                    What to do when a run is already working on this
+                    conversation. Overrides the subagent's own setting.
+                interject:
+                  type: boolean
+                  description: Add the message to the run under way instead of refusing it as busy.
+                group_id:
+                  type: integer
+                  description: Run group the new run joins.
+                gard_id:
+                  type: integer
+                  description: Gard the new run is bound to.
                 source:
                   type: string
                   description: >-
@@ -219,13 +258,11 @@ paths:
                       subagent_id:
                         type: integer
                       run_id:
-                        type: integer
-                        nullable: true
+                        type: [integer, "null"]
                       step:
                         type: integer
                       conversation_id:
-                        type: integer
-                        nullable: true
+                        type: [integer, "null"]
                       conversation_key:
                         type: string
                       message_count:
@@ -348,12 +385,23 @@ paths:
           required: false
           schema:
             type: string
-            enum: [pending, running, waiting, completed, failed]
+            enum: [pending, running, waiting, completed, failed, superseded]
         - name: subagent_id
           in: query
           required: false
           schema:
             type: integer
+        - name: outcome
+          in: query
+          description: Runs whose newest outcome has this label. Also `any` or `none`.
+          schema: {type: string}
+        - name: group_id
+          in: query
+          schema: {type: integer}
+        - name: agent
+          in: query
+          description: Agent id or slug.
+          schema: {type: string}
       responses:
         "200":
           description: List of runs
@@ -1001,7 +1049,7 @@ paths:
                       $ref: "#/components/schemas/ApiKey"
     post:
       operationId: createApiKey
-      summary: Issue a key scoped to a gard's worker
+      summary: Issue an API or worker key
       description: >-
         The response carries the `token` (`nrnw_...`) — this is the only time
         it is shown. The key can open the worker socket, join with
@@ -1206,6 +1254,14 @@ paths:
               properties:
                 name: {type: string}
                 slug: {type: string}
+                workers:
+                  type: string
+                  enum: [own, shared]
+                  description: "`own` runs only on workers that name it. `shared` also on the account's shared workers."
+                definition_owner:
+                  type: string
+                  enum: [code, norns]
+                  description: Where the definition is edited.
       responses:
         "201":
           description: Created
@@ -1331,7 +1387,7 @@ paths:
           description: Validation error, nothing written
     patch:
       operationId: updateAgent
-      summary: Rename an agent, its name and/or slug (key over all agents only)
+      summary: Update an agent (key over all agents only)
       description: >-
         Keys, workers, gards and runs refer to the agent by id and follow it.
         Definition pushes must use the new slug. The default agent keeps its slug.
@@ -1344,6 +1400,23 @@ paths:
               properties:
                 name: { type: string }
                 slug: { type: string }
+                workers:
+                  type: string
+                  enum: [own, shared]
+                  description: "`own` runs only on workers that name it. `shared` also on the account's shared workers."
+                definition_owner:
+                  type: string
+                  enum: [code, norns]
+                  description: Where the definition is edited.
+                spend_caps:
+                  type: object
+                  description: Dollar limits per UTC hour and day. Null removes one.
+                  properties:
+                    hourly_usd: {type: [number, "null"]}
+                    daily_usd: {type: [number, "null"]}
+                model_keys:
+                  type: object
+                  description: Provider to credential name, for an agent that pays for its own model calls. Null removes one.
       responses:
         "200":
           description: The renamed agent
@@ -1374,6 +1447,12 @@ paths:
           description: The default agent, or a subagent has a run under way (pass force=true)
 
   /agents/{agent}/restore:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
     post:
       operationId: restoreAgent
       summary: Restore an archived agent and the subagents archived with it (key over all agents only)
@@ -1493,6 +1572,1725 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /agents/{agent}/pause:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+    post:
+      operationId: pauseAgent
+      summary: "Pause an agent"
+      description: >-
+        Cancels its runs under way and holds what arrives until it is resumed.
+      tags: [Agents]
+      responses:
+        "200":
+          description: "The agent"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Agent"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/resume:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+    post:
+      operationId: resumeAgent
+      summary: "Resume a paused agent"
+      description: >-
+        Delivers the messages held while it was paused.
+      tags: [Agents]
+      responses:
+        "200":
+          description: "The agent"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Agent"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/spend:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+    get:
+      operationId: getAgentSpend
+      summary: "This hour's and today's spend against the caps"
+      description: >-
+        Hours and days are UTC. Set the caps with `spend_caps` on `PATCH /agents/{agent}`.
+      tags: [Agents]
+      responses:
+        "200":
+          description: "Spend per window"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/AgentSpend"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/groups:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+    get:
+      operationId: listRunGroups
+      summary: "List run groups"
+      tags: [Run groups]
+      parameters:
+        - name: status
+          in: query
+          description: "Only groups with this status."
+          schema: {type: string, enum: [open, closed, over_budget, cancelled]}
+      responses:
+        "200":
+          description: "Groups"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createRunGroup
+      summary: "Create a run group"
+      description: >-
+        A run joins the group when its message carries `group_id`. Runs it launches join too.
+      tags: [Run groups]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                budget_usd:
+                  type: [number, "null"]
+                  description: "Ceiling in dollars over the group's whole life."
+                metadata:
+                  type: object
+      responses:
+        "201":
+          description: "Created"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /agents/{agent}/groups/{id}:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getRunGroup
+      summary: "Get a run group"
+      tags: [Run groups]
+      responses:
+        "200":
+          description: "The group, its spend and its run counts"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateRunGroup
+      summary: "Update a run group"
+      description: >-
+        Raising the budget of an `over_budget` group reopens it.
+      tags: [Run groups]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                budget_usd:
+                  type: [number, "null"]
+                  description: "Ceiling in dollars over the group's whole life."
+                metadata:
+                  type: object
+      responses:
+        "200":
+          description: "The group"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /agents/{agent}/groups/{id}/runs:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: listRunGroupRuns
+      summary: "List the runs in a group"
+      tags: [Run groups]
+      parameters:
+        - name: status
+          in: query
+          description: "Only runs with this status."
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: "How many."
+          schema: {type: integer, default: 100, maximum: 500}
+      responses:
+        "200":
+          description: "Runs"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Run"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/groups/{id}/close:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: closeRunGroup
+      summary: "Close a run group"
+      description: >-
+        No new runs. Runs under way finish.
+      tags: [Run groups]
+      responses:
+        "200":
+          description: "The group"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/groups/{id}/cancel:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: cancelRunGroup
+      summary: "Cancel a run group"
+      description: >-
+        No new runs. Runs under way are cancelled.
+      tags: [Run groups]
+      responses:
+        "200":
+          description: "The group"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/RunGroup"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/goals:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+    get:
+      operationId: listGoals
+      summary: "List goals"
+      tags: [Goals]
+      parameters:
+        - name: status
+          in: query
+          description: "active, paused, done, abandoned or missed. Comma-separated for several."
+          schema: {type: string}
+      responses:
+        "200":
+          description: "Goals"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Goal"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createGoal
+      summary: "Create a goal"
+      tags: [Goals]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subagent, title, target]
+              properties:
+                subagent:
+                  type: string
+                  description: "Name or id of the subagent that works on it."
+                title:
+                  type: string
+                  maxLength: 200
+                target:
+                  type: string
+                  description: "What done looks like."
+                done_when:
+                  type: array
+                  items: {type: string}
+                  description: "Checks that must all hold."
+                metric:
+                  $ref: "#/components/schemas/GoalMetric"
+                deadline:
+                  type: string
+                  format: date-time
+                budget_usd:
+                  type: number
+                  description: "Ceiling over the goal's whole life."
+                status_note:
+                  type: string
+                checker:
+                  type: string
+                  description: "Subagent (name or id) that judges finished milestones."
+                fresh_runs:
+                  type: boolean
+                  default: true
+                  description: "Scheduled and event runs start a new conversation."
+                rollover_at:
+                  type: integer
+                  default: 30000
+                  description: "Start the conversation over once a call carries this many input tokens. 0 is never."
+                review_cron:
+                  type: string
+                  description: "When to ask the subagent for a written review."
+                review_timezone:
+                  type: string
+                public:
+                  type: boolean
+                  description: "Whether anyone with the link can read the goal page."
+                public_tools:
+                  type: array
+                  items: {type: string}
+                  description: "Tools whose arguments and results the public page shows."
+                milestones:
+                  type: array
+                  items: {$ref: "#/components/schemas/MilestoneInput"}
+      responses:
+        "201":
+          description: "Created"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Goal"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: "Invalid, or the subagent already has an open goal"
+
+  /agents/{agent}/goals/{id}:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getGoal
+      summary: "Get a goal"
+      tags: [Goals]
+      responses:
+        "200":
+          description: "The goal with its spend, metric readings and latest entries"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Goal"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateGoal
+      summary: "Update a goal"
+      tags: [Goals]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                target:
+                  type: string
+                  description: "What done looks like."
+                done_when:
+                  type: array
+                  items: {type: string}
+                  description: "Checks that must all hold."
+                metric:
+                  $ref: "#/components/schemas/GoalMetric"
+                deadline:
+                  type: string
+                  format: date-time
+                budget_usd:
+                  type: number
+                  description: "Ceiling over the goal's whole life."
+                status_note:
+                  type: string
+                checker:
+                  type: string
+                  description: "Subagent (name or id) that judges finished milestones."
+                fresh_runs:
+                  type: boolean
+                  default: true
+                  description: "Scheduled and event runs start a new conversation."
+                rollover_at:
+                  type: integer
+                  default: 30000
+                  description: "Start the conversation over once a call carries this many input tokens. 0 is never."
+                review_cron:
+                  type: string
+                  description: "When to ask the subagent for a written review."
+                review_timezone:
+                  type: string
+                public:
+                  type: boolean
+                  description: "Whether anyone with the link can read the goal page."
+                public_tools:
+                  type: array
+                  items: {type: string}
+                  description: "Tools whose arguments and results the public page shows."
+                status:
+                  type: string
+                  enum: [active, paused, done, abandoned]
+                add_milestones:
+                  type: array
+                  items: {$ref: "#/components/schemas/MilestoneInput"}
+                drop_milestones:
+                  type: array
+                  items: {type: integer}
+                  description: "Milestone ids."
+      responses:
+        "200":
+          description: "The goal"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Goal"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /agents/{agent}/goals/{id}/entries:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: listGoalEntries
+      summary: "A goal's log, newest first"
+      tags: [Goals]
+      parameters:
+        - name: kind
+          in: query
+          description: "created, note, report, review, metric, milestone, status, budget or edit. Comma-separated for several."
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: "How many."
+          schema: {type: integer, default: 100, maximum: 500}
+        - name: before_id
+          in: query
+          description: "Entries older than this one."
+          schema: {type: integer}
+      responses:
+        "200":
+          description: "Entries"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/GoalEntry"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent}/goals/{id}/milestones/{milestone_id}/decide:
+    parameters:
+      - name: agent
+        in: path
+        required: true
+        description: Agent id or slug.
+        schema: {type: string}
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+      - name: milestone_id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: decideMilestone
+      summary: "Approve a milestone or send it back"
+      tags: [Goals]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve:
+                  type: boolean
+                note:
+                  type: string
+                  description: "Shown to the subagent."
+      responses:
+        "200":
+          description: "The goal"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Goal"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: "The milestone is not awaiting approval"
+
+  /runs/{id}/summary:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getRunSummary
+      summary: "A fixed-size account of a run"
+      description: >-
+        A few kilobytes however long the run was. Use it instead of the event log when
+        something has to reason about a run.
+      tags: [Runs]
+      responses:
+        "200":
+          description: "Verdict, counters, tool usage, a collapsed timeline and detected signals"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /runs/{id}/outcomes:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: listRunOutcomes
+      summary: "A run's outcomes, oldest first"
+      tags: [Runs]
+      responses:
+        "200":
+          description: "Outcomes"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Outcome"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: recordRunOutcome
+      summary: "Record how a run turned out"
+      tags: [Runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label:
+                  type: string
+                  description: "A short word your app chooses, such as `good`."
+                score:
+                  type: number
+                  description: "Higher is better."
+                text:
+                  type: string
+                  description: "A note. The history tools search it."
+                key:
+                  type: string
+                  description: "An outcome with a key the run already has is not recorded twice."
+      responses:
+        "201":
+          description: "Recorded"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Outcome"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: "`label` is missing or a field is invalid"
+
+  /runs/{id}/reply:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: replyToRun
+      summary: "Answer a run that is waiting on a question"
+      tags: [Runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer:
+                  type: string
+      responses:
+        "202":
+          description: "Accepted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "The run is not waiting"
+        "422":
+          description: "`answer` is missing"
+
+  /runs/{id}/fork:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: forkRun
+      summary: "Start a new run from a step of this one"
+      description: >-
+        The new run starts from this run's history up to `step`, in a fresh conversation. A
+        `system_prompt` or `model` override creates a variant subagent to run it.
+      tags: [Runs]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [step]
+              properties:
+                step:
+                  type: integer
+                message:
+                  type: string
+                  description: "Added as a user message."
+                system_prompt:
+                  type: string
+                model:
+                  type: string
+      responses:
+        "201":
+          description: "The new run, its `run_id` and `subagent_id`"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: "No such step, or an invalid override"
+
+  /tools:
+    get:
+      operationId: listTools
+      summary: "Tools a subagent can call now"
+      description: >-
+        A worker's tools are listed only while it is connected, or declared as serverless.
+      tags: [Tools]
+      responses:
+        "200":
+          description: "Tools. `meta` says which workers are connected"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Tool"}
+
+  /tools/health:
+    get:
+      operationId: getToolHealth
+      summary: "Calls, failures and latency per tool"
+      tags: [Tools]
+      parameters:
+        - name: days
+          in: query
+          description: "Window in days."
+          schema: {type: integer, default: 7, maximum: 90}
+        - name: subagent_id
+          in: query
+          description: "Only this subagent's calls."
+          schema: {type: integer}
+      responses:
+        "200":
+          description: "One row per tool"
+
+  /oauth/providers:
+    get:
+      operationId: listOAuthProviders
+      summary: "List OAuth apps"
+      tags: [Credentials]
+      responses:
+        "200":
+          description: "OAuth apps"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/OAuthProvider"}
+    post:
+      operationId: createOAuthProvider
+      summary: "Add an OAuth app people sign in with"
+      tags: [Credentials]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preset:
+                  type: string
+                  description: "A known provider, which fills in the URLs."
+                agent:
+                  type: string
+                  description: "Agent id or slug. Left out, every agent may use it (key over all agents only)."
+                name:
+                  type: string
+                  description: "Defaults to the preset."
+                authorize_url:
+                  type: string
+                token_url:
+                  type: string
+                userinfo_url:
+                  type: [string, "null"]
+                client_id:
+                  type: string
+                client_secret:
+                  type: string
+                  description: "Write-only."
+                scopes:
+                  type: array
+                  items: {type: string}
+                auth_params:
+                  type: object
+                  description: "Extra query parameters for the sign-in URL."
+      responses:
+        "201":
+          description: "Created"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/OAuthProvider"}
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /oauth/providers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getOAuthProvider
+      summary: "Get an OAuth app"
+      tags: [Credentials]
+      responses:
+        "200":
+          description: "The OAuth app"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/OAuthProvider"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateOAuthProvider
+      summary: "Update an OAuth app"
+      tags: [Credentials]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: "Defaults to the preset."
+                authorize_url:
+                  type: string
+                token_url:
+                  type: string
+                userinfo_url:
+                  type: [string, "null"]
+                client_id:
+                  type: string
+                client_secret:
+                  type: string
+                  description: "Write-only."
+                scopes:
+                  type: array
+                  items: {type: string}
+                auth_params:
+                  type: object
+                  description: "Extra query parameters for the sign-in URL."
+      responses:
+        "200":
+          description: "The OAuth app"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/OAuthProvider"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteOAuthProvider
+      summary: "Delete an OAuth app"
+      tags: [Credentials]
+      responses:
+        "204":
+          description: "Deleted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /oauth/grants:
+    get:
+      operationId: listOAuthGrants
+      summary: "List the sign-ins people have made"
+      tags: [Credentials]
+      responses:
+        "200":
+          description: "Sign-ins"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/OAuthGrant"}
+
+  /oauth/grants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    delete:
+      operationId: revokeOAuthGrant
+      summary: "Revoke a person's sign-in"
+      tags: [Credentials]
+      responses:
+        "204":
+          description: "Revoked"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /credentials:
+    get:
+      operationId: listCredentials
+      summary: "List credentials"
+      tags: [Credentials]
+      responses:
+        "200":
+          description: "Credentials, never with their secrets"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Credential"}
+    post:
+      operationId: createCredential
+      summary: "Store a secret"
+      description: >-
+        Either `agent` or `agents` is required, unless the key covers one agent.
+      tags: [Credentials]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                hosts:
+                  type: array
+                  items: {type: string}
+                  description: "The only hosts it is ever sent to."
+                secret:
+                  type: string
+                  description: "Write-only."
+                kind:
+                  type: string
+                  enum: [secret, github_app]
+                app_id:
+                  type: string
+                  description: "For a GitHub App."
+                oauth_provider:
+                  type: string
+                  description: "Use the caller's own sign-in with this OAuth app instead of a stored secret."
+                agent:
+                  type: string
+                  description: "The one agent that may use it."
+                agents:
+                  oneOf: [{type: string, enum: [all]}, {type: array, items: {type: string}}]
+                  description: "Agents to share it with, or `all`. Needs a key over every agent."
+                person:
+                  type: string
+                  description: "Makes it one person's."
+      responses:
+        "201":
+          description: "Created"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Credential"}
+        "403":
+          description: "This key may not share credentials or add one for a person"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /credentials/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getCredential
+      summary: "Get a credential"
+      tags: [Credentials]
+      responses:
+        "200":
+          description: "The credential"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Credential"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateCredential
+      summary: "Rotate a secret or change who may use it"
+      description: >-
+        Takes effect on the next request.
+      tags: [Credentials]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                secret:
+                  type: string
+                  description: "Replaces the stored one."
+                hosts:
+                  type: array
+                  items: {type: string}
+                app_id:
+                  type: string
+                agents:
+                  oneOf: [{type: string, enum: [all]}, {type: array, items: {type: string}}]
+                  description: "Agents to share it with, or `all`. Needs a key over every agent."
+      responses:
+        "200":
+          description: "The credential"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Credential"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteCredential
+      summary: "Delete a credential"
+      tags: [Credentials]
+      responses:
+        "204":
+          description: "Deleted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /credentials/stand-ins:
+    post:
+      operationId: createStandIns
+      summary: "Stand-ins for work outside a run"
+      tags: [Credentials]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credentials]
+              properties:
+                agent:
+                  type: string
+                  description: "Agent id or slug."
+                credentials:
+                  type: array
+                  items: {type: string}
+                  description: "Names."
+                person:
+                  type: string
+                  description: "Defaults to the first owner of a subagent that names them."
+      responses:
+        "200":
+          description: "`stand_ins` by credential name, and `expires_in` seconds"
+        "422":
+          description: "No live subagent of the agent names the credential, or the person does not own one"
+
+  /triggers:
+    get:
+      operationId: listTriggers
+      summary: "List triggers"
+      tags: [Triggers]
+      parameters:
+        - name: subagent_id
+          in: query
+          description: "Only this subagent's."
+          schema: {type: integer}
+      responses:
+        "200":
+          description: "Triggers"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Trigger"}
+    post:
+      operationId: createTrigger
+      summary: "Create a trigger"
+      tags: [Triggers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subagent_id, name, message]
+              properties:
+                subagent_id:
+                  type: integer
+                name:
+                  type: string
+                  description: "Unique in the account."
+                message:
+                  type: string
+                  description: "What the run starts with. An event trigger may use `{{payload.path}}`."
+                kind:
+                  type: string
+                  enum: [schedule, event, once]
+                  default: schedule
+                cron:
+                  type: [string, "null"]
+                  description: "Five fields, or an alias such as `@daily`."
+                timezone:
+                  type: string
+                  default: Etc/UTC
+                  description: "IANA zone name."
+                event:
+                  type: [string, "null"]
+                  description: "The event that fires it."
+                event_filter:
+                  type: object
+                  description: "Payload keys that must match."
+                fire_at:
+                  type: [string, "null"]
+                  format: date-time
+                  description: "When a `once` trigger fires."
+                conversation_key:
+                  type: [string, "null"]
+                  description: "Runs share this conversation. Left out, each run starts a new one."
+                enabled:
+                  type: boolean
+                  default: true
+                post_to:
+                  type: [object, "null"]
+                  properties: {connection: {type: string}, chat: {type: string}}
+                  description: "Send the answer to a chat on a connection."
+      responses:
+        "201":
+          description: "Created"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Trigger"}
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /triggers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getTrigger
+      summary: "Get a trigger"
+      tags: [Triggers]
+      responses:
+        "200":
+          description: "The trigger"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Trigger"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateTrigger
+      summary: "Update a trigger"
+      tags: [Triggers]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: "Unique in the account."
+                message:
+                  type: string
+                  description: "What the run starts with. An event trigger may use `{{payload.path}}`."
+                kind:
+                  type: string
+                  enum: [schedule, event, once]
+                  default: schedule
+                cron:
+                  type: [string, "null"]
+                  description: "Five fields, or an alias such as `@daily`."
+                timezone:
+                  type: string
+                  default: Etc/UTC
+                  description: "IANA zone name."
+                event:
+                  type: [string, "null"]
+                  description: "The event that fires it."
+                event_filter:
+                  type: object
+                  description: "Payload keys that must match."
+                fire_at:
+                  type: [string, "null"]
+                  format: date-time
+                  description: "When a `once` trigger fires."
+                conversation_key:
+                  type: [string, "null"]
+                  description: "Runs share this conversation. Left out, each run starts a new one."
+                enabled:
+                  type: boolean
+                  default: true
+                post_to:
+                  type: [object, "null"]
+                  properties: {connection: {type: string}, chat: {type: string}}
+                  description: "Send the answer to a chat on a connection."
+      responses:
+        "200":
+          description: "The trigger"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Trigger"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteTrigger
+      summary: "Delete a trigger"
+      tags: [Triggers]
+      responses:
+        "204":
+          description: "Deleted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /triggers/{trigger_id}/fire:
+    parameters:
+      - name: trigger_id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: fireTrigger
+      summary: "Fire a trigger now"
+      description: >-
+        Does not use up the trigger's next scheduled firing.
+      tags: [Triggers]
+      responses:
+        "202":
+          description: "Accepted, with the `run_id`"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "The subagent is busy"
+
+  /events:
+    get:
+      operationId: listEvents
+      summary: "Latest events, newest first"
+      tags: [Events]
+      parameters:
+        - name: event
+          in: query
+          description: "Only events with this name."
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: "How many."
+          schema: {type: integer, default: 50, maximum: 200}
+      responses:
+        "200":
+          description: "Events with their deliveries"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Event"}
+    post:
+      operationId: publishEvent
+      summary: "Publish an event"
+      tags: [Events]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event]
+              properties:
+                event:
+                  type: string
+                  description: "Lowercase letters, digits and `_ . : -`. At most 100 characters."
+                payload:
+                  type: object
+      responses:
+        "202":
+          description: "Accepted. `fired`, `queued` and `skipped` list the triggers it reached"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /hooks:
+    get:
+      operationId: listHooks
+      summary: "List inbound webhooks"
+      tags: [Webhooks]
+      responses:
+        "200":
+          description: "Webhooks"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Hook"}
+    post:
+      operationId: createHook
+      summary: "Create an inbound webhook"
+      tags: [Webhooks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subagent_id, name]
+              properties:
+                subagent_id:
+                  type: integer
+                name:
+                  type: string
+                message_path:
+                  type: [string, "null"]
+                  description: "Where the message is in the payload, as a dotted path. Left out, the run gets the whole payload."
+                conversation_key_path:
+                  type: [string, "null"]
+                  description: "Where the conversation key is in the payload."
+                signature_type:
+                  type: string
+                  enum: [none, github, stripe, slack]
+                signing_secret:
+                  type: string
+                  description: "Write-only."
+                enabled:
+                  type: boolean
+                  default: true
+      responses:
+        "201":
+          description: "Created. Deliveries go to its `path`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Hook"}
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /hooks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getHook
+      summary: "Get an inbound webhook"
+      tags: [Webhooks]
+      responses:
+        "200":
+          description: "The webhook"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Hook"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateHook
+      summary: "Update an inbound webhook"
+      tags: [Webhooks]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                message_path:
+                  type: [string, "null"]
+                  description: "Where the message is in the payload, as a dotted path. Left out, the run gets the whole payload."
+                conversation_key_path:
+                  type: [string, "null"]
+                  description: "Where the conversation key is in the payload."
+                signature_type:
+                  type: string
+                  enum: [none, github, stripe, slack]
+                signing_secret:
+                  type: string
+                  description: "Write-only."
+                enabled:
+                  type: boolean
+                  default: true
+      responses:
+        "200":
+          description: "The webhook"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Hook"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteHook
+      summary: "Delete an inbound webhook"
+      tags: [Webhooks]
+      responses:
+        "204":
+          description: "Deleted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sessions:
+    get:
+      operationId: listSessions
+      summary: "List conversations across subagents"
+      tags: [Conversations]
+      parameters:
+        - name: limit
+          in: query
+          description: "How many."
+          schema: {type: integer, default: 100, maximum: 500}
+        - name: archived
+          in: query
+          description: "List archived ones instead."
+          schema: {type: boolean, default: false}
+        - name: subagents
+          in: query
+          description: "Include conversations started by `launch_agent`."
+          schema: {type: boolean, default: true}
+      responses:
+        "200":
+          description: "Sessions, newest first"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Session"}
+
+  /sessions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getSession
+      summary: "Get a session with its messages"
+      tags: [Conversations]
+      responses:
+        "200":
+          description: "The session"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Session"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateSession
+      summary: "Name a session"
+      tags: [Conversations]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: [string, "null"]
+                  description: "Empty clears it."
+      responses:
+        "200":
+          description: "The session"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Session"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: archiveSession
+      summary: "Archive a session"
+      tags: [Conversations]
+      parameters:
+        - name: force
+          in: query
+          description: "Archive even with an active run."
+          schema: {type: boolean}
+      responses:
+        "204":
+          description: "Archived. Its messages and runs are kept"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "A run is active. Pass `force=true`"
+
+  /sessions/{id}/restore:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    post:
+      operationId: restoreSession
+      summary: "Restore an archived session"
+      tags: [Conversations]
+      responses:
+        "200":
+          description: "The session"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Session"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /gards:
+    get:
+      operationId: listGards
+      summary: "List gards"
+      tags: [Gards]
+      responses:
+        "200":
+          description: "Gards"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: "#/components/schemas/Gard"}
+    post:
+      operationId: createGard
+      summary: "Create a gard"
+      tags: [Gards]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                template:
+                  type: string
+                metadata:
+                  type: object
+                agents:
+                  oneOf: [{type: string, enum: [all]}, {type: array, items: {type: string}}]
+                  description: "Agents it serves. Default: the default agent."
+      responses:
+        "201":
+          description: "Created, with its one-time `claim_token`"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /gards/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: getGard
+      summary: "Get a gard"
+      tags: [Gards]
+      responses:
+        "200":
+          description: "The gard"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Gard"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateGard
+      summary: "Update a gard"
+      tags: [Gards]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                metadata:
+                  type: object
+      responses:
+        "200":
+          description: "The gard"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/Gard"}
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: destroyGard
+      summary: "Destroy a gard"
+      tags: [Gards]
+      parameters:
+        - name: force
+          in: query
+          description: "Destroy even with an active run."
+          schema: {type: boolean}
+      responses:
+        "204":
+          description: "Destroyed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "A run is active. Pass `force=true`"
+
+  /gards/{gard_id}/ports:
+    parameters:
+      - name: gard_id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: listGardPorts
+      summary: "A gard's registered ports"
+      tags: [Gards]
+      responses:
+        "200":
+          description: "Ports"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1544,15 +3342,15 @@ components:
         id: {type: integer}
         name: {type: string}
         connector: {type: string}
-        agent_id: {type: integer, nullable: true}
+        agent_id: {type: [integer, "null"]}
         config: {type: object}
         secrets_set: {type: array, items: {type: string}}
         enabled: {type: boolean}
         hosted: {type: boolean, description: "Held by the app Norns runs in (Norns Cloud), not a worker gateway."}
         status: {type: string, enum: [waiting, listening, error]}
-        status_detail: {type: string, nullable: true}
-        identity: {type: string, nullable: true}
-        gateway: {type: string, nullable: true, description: "The worker holding the listener."}
+        status_detail: {type: [string, "null"]}
+        identity: {type: [string, "null"]}
+        gateway: {type: [string, "null"], description: "The worker holding the listener."}
     Error:
       type: object
       properties:
@@ -1568,7 +3366,7 @@ components:
         to: {type: object, properties: {id: {type: integer}, slug: {type: string}, name: {type: string}}}
         door: {type: string}
         created_by: {type: string}
-        expires_at: {type: string, format: date-time, nullable: true}
+        expires_at: {type: [string, "null"], format: date-time}
         inserted_at: {type: string, format: date-time}
     Agent:
       type: object
@@ -1577,6 +3375,14 @@ components:
         Subagents see, launch and inspect only subagents and runs of their own
         agent.
       properties:
+        paused: {type: boolean}
+        paused_at: {type: [string, "null"], format: date-time}
+        paused_reason: {type: [string, "null"]}
+        paused_until: {type: [string, "null"], format: date-time}
+        spend_caps: {type: object, properties: {hourly_usd: {type: [string, "null"]}, daily_usd: {type: [string, "null"]}}}
+        workers: {type: string, enum: [own, shared]}
+        model_keys: {type: object, description: Provider to credential name.}
+        definition_owner: {type: string, enum: [code, norns]}
         id:
           type: integer
         name:
@@ -1584,9 +3390,8 @@ components:
         slug:
           type: string
         archived_at:
-          type: string
+          type: [string, "null"]
           format: date-time
-          nullable: true
         inserted_at:
           type: string
           format: date-time
@@ -1612,30 +3417,21 @@ components:
           type: boolean
           description: Whether the subagent's own `role` setting decided `role`.
         family:
-          type: string
-          nullable: true
+          type: [string, "null"]
           description: >-
             Subagents built from one pattern (one per chat group, say) share a
             family; the dashboard folds them under it.
         definition_version:
-          type: integer
-          nullable: true
+          type: [integer, "null"]
           description: >-
             The agent definition version that last declared this subagent; null
             for a subagent made some other way.
         purpose:
-          type: string
-          nullable: true
-        status:
-          type: string
+          type: [string, "null"]
         system_prompt:
           type: string
         model:
-          type: string
-          nullable: true
-        mode:
-          type: string
-          enum: [task, conversation]
+          type: [string, "null"]
         context_strategy:
           type: string
           enum: [sliding_window, none]
@@ -1647,25 +3443,27 @@ components:
             window at a time, so a call is sent up to one and a half times
             this many.
         max_steps:
-          type: integer
-          nullable: true
+          type: [integer, "null"]
         inserted_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+        archived_at: {type: [string, "null"], format: date-time}
+        context_policy: {type: [object, "null"], description: "`{compact_at, keep}`: summarise older history once a response reports `compact_at` input tokens."}
 
     SubagentCreate:
       type: object
-      required: [name, system_prompt, status]
+      required: [name, system_prompt]
       properties:
         name:
           type: string
         purpose:
           type: string
-        status:
+        agent:
           type: string
+          description: Agent id or slug. Left out, the default agent.
         system_prompt:
           type: string
         model:
@@ -1673,18 +3471,14 @@ components:
         max_steps:
           type: integer
         role:
-          type: string
-          enum: [entry_point, subagent]
-          nullable: true
+          type: [string, "null"]
+          enum: [entry_point, subagent, null]
           description: >-
             Pin the subagent's role. Leave out or null to have it worked out from
             the agent's subagent graph.
         model_config:
           type: object
           properties:
-            mode:
-              type: string
-              enum: [task, conversation]
             checkpoint_policy:
               type: string
               enum: [every_step, on_tool_call, manual]
@@ -1695,26 +3489,60 @@ components:
               type: integer
             on_failure:
               type: string
-              enum: [retry_last_step, fail]
+              enum: [stop, retry_last_step]
+            context_policy:
+              type: [object, "null"]
+              properties:
+                compact_at: {type: integer}
+                keep: {type: integer}
+            max_tokens:
+              type: [integer, "null"]
+              description: Ceiling on one response.
+            input_policy:
+              type: string
+              enum: [queue, steer, interrupt]
+            debounce_ms:
+              type: integer
+            tools:
+              type: object
+              description: Which tools it is offered and who may use them.
+            subagents:
+              type: object
+              description: Which subagents it may launch.
+            subagent_conversation:
+              type: string
+              enum: [per_launch, per_parent]
 
     Run:
       type: object
       properties:
+        agent_id: {type: integer}
+        parent_run_id: {type: [integer, "null"]}
+        superseded_by_run_id: {type: [integer, "null"]}
+        caller: {type: object, description: Who the run acts for.}
+        definition_version: {type: [integer, "null"]}
+        depth: {type: integer}
+        gard_id: {type: [integer, "null"]}
+        group_id: {type: [integer, "null"]}
+        waiting_for: {type: [object, "null"], description: The open question when status is waiting., properties: {question: {type: string}, tool_call_id: {type: string}, asked_at: {type: string, format: date-time}}}
+        outcomes: {type: array, items: {$ref: "#/components/schemas/Outcome"}}
+        input_tokens: {type: integer}
+        output_tokens: {type: integer}
+        cost: {type: object, properties: {usd: {type: string}, unpriced: {type: array, items: {type: object}}}}
+        total_cost: {type: object, properties: {usd: {type: string}, unpriced: {type: array, items: {type: object}}}}
         id:
           type: integer
         subagent_id:
           type: integer
         conversation_id:
-          type: integer
-          nullable: true
+          type: [integer, "null"]
         status:
           type: string
-          enum: [pending, running, completed, failed]
+          enum: [pending, running, waiting, completed, failed, superseded]
         trigger_type:
           type: string
         origin_run_id:
-          type: integer
-          nullable: true
+          type: [integer, "null"]
           description: The run that started this one (a launch_agent parent, or a run whose tool called the API).
         origin:
           type: object
@@ -1726,26 +3554,22 @@ components:
         input:
           type: object
         output:
-          type: string
-          nullable: true
+          type: [string, "null"]
         failure_metadata:
           type: object
         failure_inspector:
-          type: object
-          nullable: true
+          type: [object, "null"]
           properties:
             error_class:
-              type: string
+              type: [string, "null"]
             error_code:
-              type: string
+              type: [string, "null"]
             retry_decision:
-              type: string
+              type: [string, "null"]
             last_checkpoint:
-              type: object
-              nullable: true
+              type: [object, "null"]
             last_event:
-              type: object
-              nullable: true
+              type: [object, "null"]
         inserted_at:
           type: string
           format: date-time
@@ -1793,8 +3617,7 @@ components:
         key:
           type: string
         summary:
-          type: string
-          nullable: true
+          type: [string, "null"]
         message_count:
           type: integer
         token_estimate:
@@ -1828,8 +3651,7 @@ components:
         tool_count:
           type: integer
         gard:
-          type: integer
-          nullable: true
+          type: [integer, "null"]
         draining:
           type: boolean
         serverless:
@@ -1899,9 +3721,8 @@ components:
           type: boolean
           description: An incarnation is connected right now.
         last_woken_at:
-          type: string
+          type: [string, "null"]
           format: date-time
-          nullable: true
           description: When this node last sent the worker a wake; null if never.
         inserted_at:
           type: string
@@ -1948,3 +3769,256 @@ components:
         inserted_at:
           type: string
           format: date-time
+
+    AgentSpend:
+      type: object
+      properties:
+        hourly: {type: object, properties: {spent_usd: {type: string}, cap_usd: {type: [string, "null"]}, resets_at: {type: string, format: date-time}, unpriced: {type: array, items: {type: object}}}}
+        daily: {type: object, properties: {spent_usd: {type: string}, cap_usd: {type: [string, "null"]}, resets_at: {type: string, format: date-time}, unpriced: {type: array, items: {type: object}}}}
+        paused: {type: boolean}
+
+    RunGroup:
+      type: object
+      description: "Runs of one agent that are listed, capped and cancelled together."
+      properties:
+        id: {type: integer}
+        agent_id: {type: integer}
+        name: {type: [string, "null"]}
+        status: {type: string, enum: [open, closed, over_budget, cancelled]}
+        budget_usd: {type: [string, "null"]}
+        metadata: {type: object}
+        created_by: {type: string}
+        closed_at: {type: [string, "null"], format: date-time}
+        inserted_at: {type: string, format: date-time}
+        runs: {type: object, description: Run counts by status.}
+        spent_usd: {type: string}
+        unpriced: {type: array, items: {type: object}, description: Usage on models with no known price.}
+
+    GoalMetric:
+      type: object
+      description: "The number the goal moves."
+      properties:
+        name: {type: string}
+        unit: {type: string}
+        target: {type: number}
+        direction: {type: string, enum: [up, down]}
+        start: {type: number}
+        kind: {type: string, enum: [reach, reduce, hold, within, rate]}
+        hold_days: {type: integer}
+        period: {type: string, enum: [week, month]}
+
+    MilestoneInput:
+      type: object
+      properties:
+        title: {type: string}
+        check: {type: string, description: How to tell it is done.}
+        due_at: {type: string, format: date-time}
+        needs_approval: {type: boolean}
+
+    Goal:
+      type: object
+      description: "What one subagent works toward over many runs."
+      properties:
+        id: {type: integer}
+        agent_id: {type: integer}
+        subagent_id: {type: integer}
+        title: {type: string}
+        target: {type: string}
+        done_when: {type: array, items: {type: string}}
+        status: {type: string, enum: [active, paused, done, abandoned, missed]}
+        status_note: {type: [string, "null"]}
+        metric: {type: object}
+        deadline: {type: [string, "null"], format: date-time}
+        days_left: {type: [number, "null"]}
+        budget: {type: object}
+        milestones: {type: array, items: {type: object}}
+        fresh_runs: {type: boolean}
+        rollover_at: {type: integer}
+        public_path: {type: [string, "null"]}
+        public_tools: {type: array, items: {type: string}}
+        created_by: {type: string}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        note_version: {type: integer}
+        spent_usd: {type: string, description: On one goal; not in lists.}
+        unpriced: {type: array, items: {type: object}}
+        runs: {type: integer, description: How many runs worked on it.}
+        report: {type: [object, "null"], description: The latest progress report entry.}
+        metric_series: {type: array, items: {type: object}}
+        recent_changes: {type: array, items: {$ref: "#/components/schemas/GoalEntry"}}
+
+    GoalEntry:
+      type: object
+      properties:
+        kind: {type: string}
+        at: {type: string, format: date-time}
+        data: {type: object}
+        run_id: {type: integer}
+        by: {type: string}
+
+    Outcome:
+      type: object
+      description: "How a run turned out, recorded after it."
+      properties:
+        sequence: {type: integer}
+        label: {type: string}
+        score: {type: [number, "null"]}
+        text: {type: [string, "null"]}
+        key: {type: [string, "null"]}
+        by: {type: object}
+        inserted_at: {type: string, format: date-time}
+
+    Tool:
+      type: object
+      properties:
+        name: {type: string}
+        description: {type: string}
+        input_schema: {type: object}
+        source: {type: string, enum: [builtin, local, worker]}
+        side_effect: {type: boolean}
+        pack: {type: [string, "null"]}
+        credentials: {type: array, items: {type: string}}
+
+    OAuthProvider:
+      type: object
+      description: "An OAuth app people sign their own accounts in with."
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        preset: {type: [string, "null"]}
+        agent_id: {type: [integer, "null"]}
+        authorize_url: {type: string}
+        token_url: {type: string}
+        userinfo_url: {type: [string, "null"]}
+        client_id: {type: string}
+        client_secret_set: {type: boolean}
+        scopes: {type: array, items: {type: string}}
+        auth_params: {type: object}
+        redirect_uri: {type: string}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    OAuthGrant:
+      type: object
+      description: "One person's sign-in."
+      properties:
+        id: {type: integer}
+        provider: {type: string}
+        agent: {type: string}
+        agent_id: {type: integer}
+        person_id: {type: string}
+        person_name: {type: [string, "null"]}
+        identity: {type: [string, "null"]}
+        scopes: {type: array, items: {type: string}}
+        status: {type: string}
+        status_detail: {type: [string, "null"]}
+        expires_at: {type: [string, "null"], format: date-time}
+        last_used_at: {type: [string, "null"], format: date-time}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    Credential:
+      type: object
+      description: "A secret tools use without holding it."
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        kind: {type: string}
+        agent_id: {type: [integer, "null"]}
+        agents: {oneOf: [{type: string, enum: [all]}, {type: array, items: {type: integer}}]}
+        person: {type: [string, "null"]}
+        hosts: {type: array, items: {type: string}}
+        oauth_provider: {type: [string, "null"]}
+        secret_set: {type: boolean}
+        last_used_at: {type: [string, "null"], format: date-time}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    Trigger:
+      type: object
+      description: "Starts a run on a schedule, once, or on an event."
+      properties:
+        id: {type: integer}
+        subagent_id: {type: integer}
+        name: {type: string}
+        kind: {type: string, enum: [schedule, event, once]}
+        cron: {type: [string, "null"]}
+        timezone: {type: string}
+        event: {type: [string, "null"]}
+        event_filter: {type: object}
+        message: {type: string}
+        conversation_key: {type: [string, "null"]}
+        enabled: {type: boolean}
+        last_fired_at: {type: [string, "null"], format: date-time}
+        fire_at: {type: [string, "null"], format: date-time}
+        self_scheduled: {type: boolean, description: Made by the subagent itself.}
+        post_to: {type: [object, "null"]}
+        created_by_run_id: {type: [integer, "null"]}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    Event:
+      type: object
+      properties:
+        id: {type: integer}
+        event: {type: string}
+        payload: {type: object}
+        source: {type: string, enum: [api, core, agent]}
+        agent: {type: [string, "null"]}
+        run_id: {type: [integer, "null"]}
+        at: {type: string, format: date-time}
+        deliveries: {type: array, items: {type: object, properties: {trigger_id: {type: integer}, status: {type: string}, run_id: {type: [integer, "null"]}, attempts: {type: integer}, error: {type: [string, "null"]}}}}
+
+    Hook:
+      type: object
+      description: "An inbound webhook that starts runs."
+      properties:
+        id: {type: integer}
+        subagent_id: {type: integer}
+        name: {type: string}
+        token: {type: string}
+        path: {type: string}
+        message_path: {type: [string, "null"]}
+        conversation_key_path: {type: [string, "null"]}
+        signature_type: {type: string}
+        enabled: {type: boolean}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
+    Session:
+      type: object
+      description: "A conversation with its latest run and live state."
+      properties:
+        id: {type: integer}
+        key: {type: string}
+        subagent_id: {type: integer}
+        subagent_name: {type: string}
+        gard_id: {type: [integer, "null"]}
+        message_count: {type: integer}
+        summary: {type: [string, "null"]}
+        title: {type: [string, "null"]}
+        status: {type: string}
+        run: {type: [object, "null"]}
+        archived_at: {type: [string, "null"], format: date-time}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        first_message: {description: "The first user message, as content."}
+        messages: {type: array, items: {type: object}, description: On one session; not in lists.}
+        runs: {type: array, items: {type: object}, description: How each of its runs ended. On one session.}
+
+    Gard:
+      type: object
+      description: "A worker context that a run can be bound to."
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        status: {type: string}
+        template: {type: [string, "null"]}
+        agents: {oneOf: [{type: string, enum: [all]}, {type: array, items: {type: integer}}]}
+        metadata: {type: object}
+        inserted_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        ports: {type: array, items: {type: object}, description: On one gard; not in lists.}
+

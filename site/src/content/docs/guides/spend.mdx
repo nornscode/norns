@@ -1,0 +1,46 @@
+---
+title: Pause and limit spend
+description: Stop an Agent, and cap what it spends on models.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+client.set_spend_caps("support", hourly_usd=2, daily_usd=20)
+client.spend("support")
+
+client.pause("support")
+client.resume("support")
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+await client.setSpendCaps("support", { hourlyUsd: 2, dailyUsd: 20 });
+await client.spend("support");
+
+await client.pause("support");
+await client.resume("support");
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+NornsSdk.Client.set_spend_caps(client, "support", hourly_usd: 2, daily_usd: 20)
+NornsSdk.Client.spend(client, "support")
+
+NornsSdk.Client.pause(client, "support")
+NornsSdk.Client.resume(client, "support")
+```
+</TabItem>
+</Tabs>
+
+**Caps** are per UTC hour and day. Over a cap, the run fails with `budget_exceeded` and the Agent pauses until the hour or day ends. Setting caps needs a key that covers every Agent.
+
+**Pause** cancels runs under way and holds new messages. **Resume** delivers them.
+
+You can also set a budget on a [goal](/guides/goals/#budget) or a [group of runs](/guides/subagents/#group-runs).
+
+## What things cost
+
+The **Costs** page and each run show model spend in dollars, including the runs it launched. A model without a known price is marked as unpriced.

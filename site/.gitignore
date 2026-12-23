@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+# Built from ../openapi.yaml by scripts/api-reference.mjs
+src/content/docs/api/*
+!src/content/docs/api/index.md
+public/operations.json

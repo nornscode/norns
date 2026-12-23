@@ -1,0 +1,29 @@
+---
+title: Debug a run
+description: Find out why a run failed or is stuck.
+---
+
+import { Image } from "astro:assets";
+import dark from "../../../assets/run-dark.png";
+import light from "../../../assets/run-light.png";
+
+Start with the run's page on the dashboard, or `nornsctl runs show <id>`. Both show the error and the step it happened at.
+
+<Image src={light} alt="A run's page: its status, model, cost, and an event log with a fork button at each step." class="norns-light" />
+<Image src={dark} alt="A run's page: its status, model, cost, and an event log with a fork button at each step." class="norns-dark" />
+
+## A run is stuck
+
+| What you see | Likely cause |
+| --- | --- |
+| `running`, no new events | No worker is connected that can take the task. Check `nornsctl workers list`. |
+| `waiting` | It asked a person a question. [Answer it](/guides/ask-a-person/). |
+| Messages are held | The Agent is [paused](/guides/spend/), perhaps by a spend cap. |
+
+## A run failed
+
+Fix the cause, then retry the run, or fork it from the step before the problem. To have a failed step retried automatically, set `on_failure` to `retry_last_step`.
+
+## The agent doesn't use a tool
+
+`GET /api/v2/tools` lists the tools that workers serve now. If the tool is there, check the subagent's `allowed_tools`, `packs` and `caller_rules`.

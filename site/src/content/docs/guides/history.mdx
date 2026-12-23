@@ -1,0 +1,43 @@
+---
+title: Memory and outcomes
+description: How agents look up past runs, and how to record what worked.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+Norns keeps every run's log, and agents remember by searching it. There is no separate memory store to fill.
+
+| Tool | Use |
+| --- | --- |
+| `history_describe` | See what the history holds. |
+| `history_search` | Find words in messages, tool calls and results. |
+| `history_query` | Filter and count, such as "failed emails per day this week". |
+
+Every subagent has these unless `builtins` leaves them out. They cover all runs of its own Agent and nothing else.
+
+## Outcomes
+
+An **outcome** records how a run turned out, even days later. Agents can search for it, so they can find what worked before.
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+client.record_outcome(run_id, "performed", score=4.5, text="214 likes", key="post-881")
+client.list_runs(outcome="performed")
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+await client.runs.recordOutcome(runId, "performed", { score: 4.5, text: "214 likes", key: "post-881" });
+await client.runs.list({ outcome: "performed" });
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+NornsSdk.Client.record_outcome(client, run_id, "performed", score: 4.5, text: "214 likes", key: "post-881")
+NornsSdk.Client.list_runs(client, outcome: "performed")
+```
+</TabItem>
+</Tabs>
+
+You choose the label. A higher score is better. An outcome with the same `key` is recorded once.

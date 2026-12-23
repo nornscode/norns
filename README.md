@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://nornscode.com">Website</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="site/src/content/docs">Docs</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="https://cloud.nornscode.com">Norns Cloud</a>
 </p>
@@ -93,7 +94,7 @@ That gives you a Norns server and a worker connected to it. The [hello agent](ht
 
 - SDKs: [Python](https://github.com/nornscode/norns-sdk-python), [TypeScript](https://github.com/nornscode/norns-sdk-typescript), [Elixir](https://github.com/nornscode/norns-sdk-elixir)
 - CLI: [nornsctl](https://github.com/nornscode/nornsctl)
-- API: [openapi.yaml](openapi.yaml)
+- API: [openapi.yaml](openapi.yaml), which the [docs](site/) are built from
 - Examples: [Hello agent](https://github.com/nornscode/norns-hello-agent), [Mimir](https://github.com/nornscode/norns-mimir-agent), [Fulla](https://github.com/nornscode/fulla), [Sleipnir](https://github.com/nornscode/sleipnir), [GoodHype](https://goodhype.ai)
 
 ## Status
