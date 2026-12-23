@@ -7,7 +7,7 @@ defmodule NornsWeb.ToolsLiveTest do
 
   setup %{conn: conn} do
     account = create_account()
-    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    conn = log_in(conn, account)
     %{conn: conn, account: account}
   end
 

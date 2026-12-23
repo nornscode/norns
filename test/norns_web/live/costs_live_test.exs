@@ -5,7 +5,7 @@ defmodule NornsWeb.CostsLiveTest do
 
   setup %{conn: conn} do
     account = create_account()
-    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    conn = log_in(conn, account)
 
     subagent = create_subagent(account, %{name: "spender"})
 

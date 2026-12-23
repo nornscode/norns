@@ -1,5 +1,11 @@
 import Config
 
+# Private hosts that run webhooks and serverless worker wakes may call
+# (Norns.Outbound), comma separated: a name, `.suffix`, or `*` for any.
+if hosts = System.get_env("NORNS_PRIVATE_URL_HOSTS") do
+  config :norns, :private_url_hosts, hosts |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+end
+
 if config_env() == :prod do
   database_url =
     System.get_env("DATABASE_URL") ||

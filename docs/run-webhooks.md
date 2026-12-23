@@ -34,6 +34,11 @@ deployment end to end.
 Webhooks are tenant-scoped and fire for every run in the tenant. A receiver
 that cares about one agent filters on `agent_id`.
 
+The URL must be public. Norns refuses one that is, or resolves to, a private
+or internal address, and does not follow redirects. A self-hosted Norns can
+allow its own hosts with `NORNS_PRIVATE_URL_HOSTS=receiver,.internal` (or
+`*`). The same goes for a serverless worker's `wake_url`.
+
 ## The delivery
 
 ```

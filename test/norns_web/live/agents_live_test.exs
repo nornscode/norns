@@ -8,7 +8,7 @@ defmodule NornsWeb.AgentsLiveTest do
 
   setup %{conn: conn} do
     account = create_account()
-    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    conn = log_in(conn, account)
     %{conn: conn, account: account}
   end
 
@@ -46,7 +46,7 @@ defmodule NornsWeb.AgentsLiveTest do
       |> form("form[phx-submit=create_key]", %{name: "gh-prod", access: "some", agent_ids: [to_string(agent.id)]})
       |> render_submit()
 
-    [key] = Accounts.list_api_keys(account.id)
+    assert [key] = Enum.reject(Accounts.list_api_keys(account.id), &(&1.name == "dashboard"))
     assert key.scope == %{"kind" => "api", "agents" => [agent.id]}
     # Shown once on the page; the table keeps only its hash.
     [token] = Regex.run(~r/nrn_[A-Za-z0-9_\-]+/, html)
@@ -55,7 +55,7 @@ defmodule NornsWeb.AgentsLiveTest do
     assert html =~ "agents: goodhype"
 
     view |> element("button[phx-click=revoke_key][phx-value-name=gh-prod]") |> render_click()
-    assert Accounts.list_api_keys(account.id) == []
+    assert [%{name: "dashboard"}] = Accounts.list_api_keys(account.id)
     refute render(view) =~ token
   end
 

@@ -8,7 +8,7 @@ defmodule NornsWeb.EventsLiveTest do
 
   setup %{conn: conn} do
     account = create_account()
-    %{conn: Plug.Test.init_test_session(conn, %{account_id: account.id}), account: account}
+    %{conn: log_in(conn, account), account: account}
   end
 
   test "shows each event, who published it and where it went, live", %{conn: conn, account: account} do

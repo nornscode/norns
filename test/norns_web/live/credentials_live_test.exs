@@ -7,7 +7,7 @@ defmodule NornsWeb.CredentialsLiveTest do
 
   setup %{conn: conn} do
     account = create_account()
-    %{conn: Plug.Test.init_test_session(conn, %{account_id: account.id}), account: account}
+    %{conn: log_in(conn, account), account: account}
   end
 
   test "lists credentials, who names them and recent calls; adds and deletes", %{conn: conn, account: account} do

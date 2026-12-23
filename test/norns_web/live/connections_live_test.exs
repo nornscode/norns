@@ -22,7 +22,7 @@ defmodule NornsWeb.ConnectionsLiveTest do
         "connector" => "slack"
       })
 
-    conn = Plug.Test.init_test_session(conn, %{account_id: account.id})
+    conn = log_in(conn, account)
     %{conn: conn, slack: slack, mimir: mimir}
   end
 
