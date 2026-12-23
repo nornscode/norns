@@ -50,4 +50,25 @@ defmodule NornsWeb.ConnectionsLiveTest do
     view |> element("button[phx-click=remove_route]") |> render_click()
     assert Connections.list_routes(slack) == []
   end
+
+  test "an email connection's settings can be changed on its page", %{conn: conn, slack: slack} do
+    {:ok, email} =
+      Connections.create_connection(%{
+        "account_id" => slack.account_id,
+        "name" => "support",
+        "connector" => "email",
+        "config" => %{"address" => "support", "other" => "kept"}
+      })
+
+    {:ok, view, html} = live(conn, "/connections/#{email.id}")
+    assert html =~ "Who may write to it"
+    refute html =~ "Secrets set"
+
+    view |> form("#config", %{"config" => %{"address" => "", "allow" => " @example.com "}}) |> render_submit()
+
+    assert Connections.get_connection!(email.id).config == %{"allow" => "@example.com", "other" => "kept"}
+
+    {:ok, view, _} = live(conn, "/connections/#{slack.id}")
+    refute has_element?(view, "#config")
+  end
 end

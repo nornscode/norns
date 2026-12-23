@@ -7,7 +7,7 @@ defmodule Norns.Connections.Catalog do
 
   Each entry says what a person needs before they can connect it, and the
   fields the gateway will be handed: `secrets` are encrypted and write-only,
-  `config` is plain.
+  `config` is plain, and `hints` may say what a config field takes.
   """
 
   @entries [
@@ -20,6 +20,19 @@ defmodule Norns.Connections.Catalog do
       "secrets" => ["bot_token", "app_token"],
       "config" => [],
       "listens" => "socket"
+    },
+    %{
+      "name" => "email",
+      "title" => "Email",
+      "summary" => "An address of its own. Each email thread is a conversation.",
+      "needs" => "Hosted: nothing, the address is made for you. Own gateway: a worker that sends and receives mail.",
+      "secrets" => [],
+      "config" => ["address", "allow"],
+      "hints" => %{
+        "address" => "The part before the @. Left empty, it is made from the name.",
+        "allow" => "Who may write to it: addresses, @domains, or * for anyone, separated by commas. Left empty, only the account's members."
+      },
+      "listens" => "webhook"
     },
     %{
       "name" => "telegram",

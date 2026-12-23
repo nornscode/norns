@@ -85,6 +85,9 @@ The gateway sends `connection_inbound` with one message:
  "sender": {"id": "U0456", "name": "Anson"}, "text": "what broke last night?"}
 ```
 
+An email also carries `subject`, and its heading line reads `[Email via
+support, from Dana <dana@example.com>, subject: Invoice]`.
+
 Core drops a redelivered `id`, finds the binding, and sends the text to the
 subagent in conversation `<connection>:<chat>[:<thread>]`. The text starts
 with a line naming where it came from, `[Slack via deeptree-slack, in #eng]`
@@ -164,6 +167,15 @@ in-process (`Gateways.claim/2`, `Router.inbound/2`,
 `{:connection_deliver, payload}`, `Outbound.delivered/4`, `set_status/2`),
 hearing every account's changes on `Connections.changes_topic/0`. A
 self-hosted Norns has no host, and `hosted` is refused.
+
+Hosted email (Norns Cloud) gives a connection its own address. `config`
+takes `address` (the part before the @; made from the name if empty) and
+`allow` (who may write to it: addresses, `@domains`, or `*`; the
+account's members if empty). The host only
+hands core mail whose sender it verified and `allow` covers; anything else
+is refused before it reaches a subagent. The chat is the sender's address
+and the thread is the email thread, so each thread is a conversation. A
+trigger's `post_to` takes an email address as its `chat`.
 
 ## Not yet
 
