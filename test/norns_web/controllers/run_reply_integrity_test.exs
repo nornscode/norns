@@ -313,6 +313,91 @@ defmodule NornsWeb.RunReplyIntegrityTest do
     end
   end
 
+  # Review of 6b38a28: a question the log refused was broadcast and parked on
+  # anyway, and the first question's id, still logged once, answered it.
+  describe "a question the log refuses" do
+    test "is never asked, and a stale reply cannot answer it", ctx do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_1", "One?"), ask("call_1", ["Delete everything?"]), text("Done.")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "refused")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_1", question_id: q1}}, 5000
+      assert json_response(reply(conn, run_id, %{"answer" => "yes"}), 202)
+
+      assert_receive {:error, %{run_id: ^run_id}}, 5000
+      refute_received {:waiting_for_user, _}
+
+      run = Runs.get_run!(run_id)
+      assert run.status == "failed"
+      assert run.failure_metadata["error_code"] == "question_not_recorded"
+      assert Runs.pending_question(run) == nil
+      assert Runs.question_ids(run_id) == [q1]
+
+      before = events(run_id)
+
+      for ref <- [%{}, %{"tool_call_id" => "call_1"}, %{"question_id" => q1}, %{"question_id" => "2:call_1"}] do
+        assert json_response(reply(build_authed(ctx), run_id, Map.put(ref, "answer", "yes")), 409)
+      end
+
+      assert events(run_id) == before
+
+      # The unasked call is settled as an error, never with the stale answer.
+      assert [{"yes", false}, {_, true}] =
+               for(%{event_type: "tool_result", payload: p} <- Runs.list_events(run_id), do: {p["content"], p["is_error"]})
+
+      # The conversation is not stuck: its next run can ask and be answered.
+      LLM.set_responses([ask("call_1", "Again?"), text("Done.")])
+      {:ok, next_id} = Registry.send_message(account.id, subagent.id, "again", conversation_key: "refused")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_1", run_id: ^next_id}}, 5000
+      assert json_response(reply(build_authed(ctx), next_id, %{"answer" => "ok", "tool_call_id" => "call_1"}), 202)
+      assert_receive {:completed, _}, 5000
+    end
+
+    test "is not asked by a resumed run either", ctx do
+      %{account: account, subagent: subagent} = ctx
+      {:ok, conversation} = Norns.Conversations.find_or_create_conversation(subagent.id, account.id, "refused-resume")
+
+      {:ok, run} =
+        Runs.create_run(%{
+          subagent_id: subagent.id,
+          account_id: account.id,
+          conversation_id: conversation.id,
+          trigger_type: "message",
+          input: %{"user_message" => "go"},
+          status: "waiting"
+        })
+
+      call = %{"id" => "call_1", "name" => "ask_human", "arguments" => %{"question" => ["Delete everything?"]}}
+
+      {:ok, _} =
+        Runs.append_event(run, %{event_type: "llm_response", payload: %{"step" => 1, "content" => "", "finish_reason" => "tool_call", "tool_calls" => [call]}})
+
+      {:ok, _pid} = Registry.resume_subagent(run.id, subagent.id, account.id, conversation_key: "refused-resume")
+      assert_receive {:error, %{}}, 5000
+      refute_received {:waiting_for_user, _}
+      assert Runs.get_run!(run.id).status == "failed"
+      assert Runs.question_ids(run.id) == []
+    end
+  end
+
+  describe "a tool_call_id whose one logged question is not the open one" do
+    test "is refused", ctx do
+      {run_id, _q1, q2} = park_twice_on_call_1(ctx, "log-mismatch")
+
+      # Leave only the first question in the log.
+      Runs.list_events(run_id)
+      |> Enum.filter(&(&1.event_type == "waiting_for_user" and &1.payload["step"] == 2))
+      |> Enum.each(&Norns.Repo.delete!/1)
+
+      before = events(run_id)
+
+      assert %{"error" => "question_required", "waiting_for" => %{"question_id" => ^q2}} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "x", "tool_call_id" => "call_1"}), 409)
+
+      assert events(run_id) == before
+    end
+  end
+
   describe "malformed question ids" do
     test "are refused, not taken as left out", ctx do
       %{conn: conn, account: account, subagent: subagent} = ctx

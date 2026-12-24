@@ -370,8 +370,8 @@ defmodule Norns.Subagents.Process do
         deliver_human_answer(state, answer, {:ok, open})
 
       # Read from the log, so these hold across a restart. The worker's id
-      # names one question only if no other question in the run had it.
-      tool_call_id && Enum.count(Runs.questions(run_id), &(elem(&1, 1) == tool_call_id)) != 1 ->
+      # names the open question only if that is the one question logged under it.
+      tool_call_id && for({qid, ^tool_call_id} <- Runs.questions(run_id), do: qid) != [open["question_id"]] ->
         {:reply, {:error, {:question_required, open}}, state}
 
       tool_call_id ->
@@ -2184,39 +2184,45 @@ defmodule Norns.Subagents.Process do
         # resumed process re-parks under the same identity.
         question_id = Runs.question_id(state.step, ask_block["id"])
 
-        asked =
-          append(state.run, Events.build("waiting_for_user", Messages.maybe_put(%{
+        event =
+          Events.build("waiting_for_user", Messages.maybe_put(%{
             "tool_call_id" => ask_block["id"],
             "question" => question,
             "step" => state.step
-          }, "credential", ask_block["credential"])))
+          }, "credential", ask_block["credential"]))
 
-        asked_at =
-          case asked do
-            {:ok, %{inserted_at: at}} -> at
-            _ -> DateTime.utc_now()
-          end
+        # A reply is checked against the questions in the log, so a question
+        # the log refused is never asked: parked anyway, an answer to an
+        # earlier one could be taken for it.
+        case append(state.run, event) do
+          {:ok, %{inserted_at: asked_at}} ->
+            broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question_id: question_id, question: question})
 
-        broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question_id: question_id, question: question})
+            # Surface the pause on the run itself so polling clients can tell
+            # "working" from "waiting on you" without scraping the event log.
+            {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
 
-        # Surface the pause on the run itself so polling clients can tell
-        # "working" from "waiting on you" without scraping the event log.
-        {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
+            {:noreply,
+             %{state
+               | run: run,
+                 status: :waiting,
+                 pending_human: %{
+                   tool_call_id: ask_block["id"],
+                   question_id: question_id,
+                   asked_at: asked_at,
+                   name: name,
+                   credential: ask_block["credential"],
+                   question: question,
+                   pending_results: regular_results,
+                   log_calls?: log_calls?
+                 }}}
 
-        {:noreply,
-         %{state
-           | run: run,
-             status: :waiting,
-             pending_human: %{
-               tool_call_id: ask_block["id"],
-               question_id: question_id,
-               asked_at: asked_at,
-               name: name,
-               credential: ask_block["credential"],
-               question: question,
-               pending_results: regular_results,
-               log_calls?: log_calls?
-             }}}
+          {:error, reason} ->
+            error = Errors.classify({:validation, :question_not_recorded, "The run's question could not be recorded, so it was not asked"})
+            error = %{error | details: %{reason: append_error(reason)}}
+            state = %{state | messages: state.messages ++ regular_results}
+            {:noreply, complete_with_error(state, error, "terminal")}
+        end
 
       true ->
         messages = state.messages ++ regular_results
@@ -3729,6 +3735,10 @@ defmodule Norns.Subagents.Process do
 
   defp append(run, {:ok, event}), do: Runs.append_event(run, event)
   defp append(_run, {:error, reason}), do: {:error, reason}
+
+  # Why an append was refused, without the payload a changeset carries.
+  defp append_error(%Ecto.Changeset{errors: errors}), do: inspect(errors)
+  defp append_error(reason), do: inspect(reason)
 
   defp cancel_timer(nil), do: :ok
   defp cancel_timer(ref), do: Process.cancel_timer(ref)
