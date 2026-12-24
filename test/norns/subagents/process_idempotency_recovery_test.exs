@@ -264,4 +264,69 @@ defmodule Norns.Subagents.ProcessIdempotencyRecoveryTest do
       assert Agent.get(ctx.counter, & &1) == 0
     end
   end
+  describe "the recorded destination decides" do
+    defp pack_tool(name, pack, counter, result) do
+      %Tool{name: name, description: name, input_schema: %{}, side_effect?: true, pack: pack, handler: fn _ -> Agent.update(counter, &(&1 + 1)) && {:ok, result} end}
+    end
+
+    test "a call that went to the gard's worker is judged and configured by that worker's tool, not a same-named one elsewhere", ctx do
+      {:ok, gard} = Gards.create_gard(%{account_id: ctx.account.id, name: "workspace"})
+      :ok = Gards.claim(ctx.account.id, gard.id, gard.claim_token)
+      {:ok, account_counter} = Agent.start_link(fn -> 0 end)
+
+      subagent =
+        create_subagent(ctx.account, %{model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["billing"], "settings" => %{"billing" => %{"limit" => 5}}}}})
+
+      # The first dispatch went to the gard's worker, under pack billing.
+      {run, key} =
+        crashed_run(ctx.account, subagent,
+          gard_id: gard.id,
+          key: &Idempotency.key(&1.id, 1, "call_1", "charge_card", gard.id),
+          extra: %{"gard" => gard.id, "pack" => "billing"}
+        )
+
+      # An account-wide worker serves a charge_card of its own, in a pack this
+      # subagent may not use. A resumed process sees that one first (the
+      # def's tools are the no-gard workers' as the process started).
+      start_worker(ctx.account, worker_id: "account-worker", tools: [pack_tool("charge_card", "payments", account_counter, "wrong worker")])
+
+      start_worker(ctx.account,
+        worker_id: "gard-worker",
+        gard: gard.id,
+        capabilities: [:llm, :tools],
+        tools: [pack_tool("charge_card", "billing", ctx.counter, "charged")],
+        completed: %{key => {:ok, "charged"}},
+        observer: self()
+      )
+
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "all set"}], stop_reason: "end_turn"}])
+      resume(ctx.account, subagent, run)
+
+      assert_one_effect(run, key, ctx.counter)
+      assert Agent.get(account_counter, & &1) == 0
+      refute Enum.any?(Runs.list_events(run.id), &(&1.event_type == "tool_call_denied"))
+      assert_received {:tool_task, %{tool_name: "charge_card", idempotency_key: ^key, settings: %{"limit" => 5}}}
+    end
+
+    test "a queued call goes to a reconnected worker only under the pack it was allowed by", ctx do
+      subagent = create_subagent(ctx.account, %{model_config: %{"tools" => %{"mode" => "allowlist", "packs" => ["billing"]}}})
+      {run, key} = crashed_run(ctx.account, subagent, key: &Idempotency.key(&1.id, 1, "call_1", "charge_card"), extra: %{"gard" => nil, "pack" => "billing"})
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "could not"}], stop_reason: "end_turn"}])
+
+      resume(ctx.account, subagent, run)
+      Process.sleep(150)
+
+      # Back, but the tool is in a pack this subagent may not use.
+      start_worker(ctx.account, tools: [pack_tool("charge_card", "payments", ctx.counter, "charged")])
+
+      run_id = run.id
+      assert_receive {:completed, %{run_id: ^run_id}}, 5000
+      assert Agent.get(ctx.counter, & &1) == 0
+
+      [result] = run.id |> Runs.list_events() |> Enum.filter(&(&1.event_type == "tool_result"))
+      assert result.payload["is_error"]
+      assert result.payload["idempotency_key"] == key
+      assert result.payload["content"] =~ "pack"
+    end
+  end
 end

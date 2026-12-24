@@ -224,6 +224,98 @@ defmodule Norns.Subagents.ProcessTerminalRecoveryTest do
     assert Enum.map(Conversations.get_conversation!(conversation.id).messages, & &1["content"]) == ["the successor's"]
   end
 
+  # A run cancelled while orphaned (`Runs.Cancel`): its log ends with the
+  # model's calls unanswered, as no process was there to settle them.
+  defp cancelled_while_asking(account, subagent) do
+    {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, account.id, "asking")
+
+    {:ok, run} =
+      Runs.create_run(%{subagent_id: subagent.id, account_id: account.id, conversation_id: conversation.id, trigger_type: "message", input: %{"user_message" => "book it"}, status: "waiting"})
+
+    calls = [
+      %{"id" => "call_ask", "name" => "ask_human", "arguments" => %{"question" => "7pm?"}},
+      %{"id" => "call_search", "name" => "web_search", "arguments" => %{"query" => "shows"}}
+    ]
+
+    Runs.append_event(run, %{event_type: "run_started", source: "system"})
+    Runs.append_event(run, %{event_type: "llm_request", source: "system", payload: %{"step" => 1, "message_count" => 1, "messages" => [%{"role" => "user", "content" => "book it"}]}})
+    Runs.append_event(run, %{event_type: "llm_response", source: "system", payload: %{"content" => "", "tool_calls" => calls, "finish_reason" => "tool_call", "step" => 1}})
+    Runs.append_event(run, %{event_type: "tool_call", source: "system", payload: %{"tool_call_id" => "call_search", "name" => "web_search", "arguments" => %{"query" => "shows"}, "step" => 1}})
+    Runs.append_event(run, %{event_type: "waiting_for_user", source: "system", payload: %{"tool_call_id" => "call_ask", "question" => "7pm?", "step" => 1}})
+    {:ok, _} = Runs.append_event(run, cancelled_event())
+    {Runs.get_run!(run.id), conversation}
+  end
+
+  test "a cancel that left calls open is settled with a result for each, and nothing is sent", ctx do
+    {run, conversation} = cancelled_while_asking(ctx.account, ctx.subagent)
+    before = Runs.list_events(run.id)
+
+    recover_twice(ctx.subagent)
+
+    assert Runs.get_run!(run.id).status == "failed"
+    assert length(Runs.list_events(run.id)) == length(before)
+    assert LLM.calls() == []
+
+    messages = Conversations.get_conversation!(conversation.id).messages
+    [assistant | answers] = Enum.drop_while(messages, &(&1["role"] != "assistant"))
+    assert Enum.map(assistant["tool_calls"], & &1["id"]) == ["call_ask", "call_search"]
+    assert Enum.map(answers, &{&1["role"], &1["tool_call_id"], &1["is_error"]}) == [{"tool", "call_ask", true}, {"tool", "call_search", true}]
+  end
+
+  test "a process that settled a superseded run takes up the conversation as the successor left it", ctx do
+    key = "superseded-#{System.unique_integer([:positive])}"
+    {successor, _} = finished_in_log(ctx.account, ctx.subagent, completed_event())
+
+    {run, conversation} =
+      finished_in_log(ctx.account, ctx.subagent, %{event_type: "run_superseded", source: "system", payload: %{"input_policy" => "steer", "step" => 1, "superseded_by_run_id" => successor.id}}, key: key)
+
+    {:ok, _} =
+      Conversations.update_conversation(conversation, %{
+        messages: [%{"role" => "user", "content" => "hello"}, %{"role" => "user", "content" => "actually, interrupt"}],
+        summary: "the successor's summary"
+      })
+
+    Norns.Workers.ResumeSubagents.resume(run)
+    Process.sleep(200)
+
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "next"}], stop_reason: "end_turn"}])
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
+    {:ok, next_id} = Norns.Subagents.Registry.send_message(ctx.account.id, ctx.subagent.id, "and now", conversation_key: key)
+    assert_receive {:completed, %{run_id: ^next_id}}, 5000
+
+    request = next_id |> Runs.list_events() |> Enum.find(&(&1.event_type == "llm_request"))
+    assert Enum.map(request.payload["messages"], & &1["content"]) == ["hello", "actually, interrupt", "and now"]
+    assert request.payload["summary"] == "the successor's summary"
+  end
+
+  test "a superseded child settled on recovery sends its lead no notice", ctx do
+    lead = create_subagent(ctx.account, %{name: "lead"})
+    {:ok, lead_run} = Runs.create_run(%{subagent_id: lead.id, account_id: ctx.account.id, trigger_type: "message", input: %{}, status: "completed"})
+
+    {run, _} =
+      finished_in_log(ctx.account, ctx.subagent, %{event_type: "run_superseded", source: "system", payload: %{"input_policy" => "interrupt", "step" => 1}},
+        attrs: %{origin: %{"notify" => true, "run_id" => lead_run.id}, parent_run_id: lead_run.id, depth: 1}
+      )
+
+    recover_twice(ctx.subagent)
+
+    assert Runs.get_run!(run.id).status == "superseded"
+    assert Repo.aggregate(from(r in Run, where: r.subagent_id == ^lead.id), :count) == 1
+    assert LLM.calls() == []
+  end
+
+  test "a completed child settled on recovery still sends its lead the notice", ctx do
+    lead = create_subagent(ctx.account, %{name: "lead"})
+    {:ok, lead_run} = Runs.create_run(%{subagent_id: lead.id, account_id: ctx.account.id, trigger_type: "message", input: %{}, status: "completed"})
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "noted"}], stop_reason: "end_turn"}])
+
+    finished_in_log(ctx.account, ctx.subagent, completed_event(), attrs: %{origin: %{"notify" => true, "run_id" => lead_run.id}, parent_run_id: lead_run.id, depth: 1})
+    recover_twice(ctx.subagent)
+
+    notified = Repo.all(from(r in Run, where: r.subagent_id == ^lead.id and r.trigger_type == "child"))
+    assert length(notified) == 1
+  end
+
   test "a conversation written as part of a run's end rolls back with it", ctx do
     {:ok, conversation} = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "rollback")
 

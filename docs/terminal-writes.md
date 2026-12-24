@@ -35,10 +35,20 @@ should use it too, or recovery may see an end the row does not show.
 `handle_continue({:resume, run_id})` checks `Runs.terminal_event/1` before
 it acts on the replayed state. If the log has ended, `settle_ended_run/2`:
 
-- if the row is still active, writes the row (and, unless superseded, the
-  conversation from the replayed history) with `end_run(run, nil, ...)`,
-  enqueues the child notice, broadcasts the end once, and goes idle;
-- if the row already ended, goes idle and announces nothing.
+- if the row is still active, writes the row with `end_run(run, nil, ...)`
+  and, in the same transaction:
+  - for `run_completed`, saves the replayed history as the conversation;
+  - for `run_failed`, does the same, after adding an `unanswered` error
+    result for each call still open (an orphan cancel settles none), so
+    the saved history pairs every call. Nothing is logged or sent for them;
+  - for `run_superseded`, leaves the conversation to the successor and
+    reloads it, with its summary, into the process, so the next turn has
+    the messages that interrupted the run.
+
+  Then it enqueues the child notice (not for a superseded run, which sends
+  none live either), broadcasts the end once, and goes idle;
+- if the row already ended, reloads the saved conversation, goes idle and
+  announces nothing.
 
 It sends nothing to the model or a worker. Running it twice gives the same
 log, row and conversation. A cancel of a run whose log has already ended
@@ -78,9 +88,26 @@ Replay copies these onto the pending call as `idempotency_key`,
 
 - the key is sent as recorded, so a deduplicating worker can answer;
 - the call is routed to the recorded gard;
-- tool policy judges the call by the pack the catalog reports or, while no
-  worker serves the tool, the recorded pack, under the current policy. The
-  pack's settings go with the call.
+- policy, pack settings, declared credentials and the idempotency context
+  all come from the tool at that destination: the recorded gard's worker's
+  tool, looked up by gard. They do not come from whatever the offer lists
+  under the name, because a gard's tool shadows an account-wide one and a
+  resumed process's def lists the account-wide ones first. While that
+  worker is not back, the recorded pack stands in, under the current
+  policy.
+
+Where the pack matters (the policy allows by pack, or configures one), the
+task names its pack (`expect_pack`). The registry hands it only to a worker
+serving the tool under that pack, at first dispatch, at flush after a
+reconnect and at re-dispatch after a worker dies. A worker that comes back
+with the tool in another pack, allowed or not, does not get the call: it
+fails closed with an error result. The key stays on the `tool_call` and
+`tool_result` events.
+
+A code-mode program's inner call reuses its seq's recorded key, gard and
+result only if its name and arguments match the journal. A program that
+makes a different call at a journaled seq gets an error for `run_code` and
+is not resumed.
 
 Only core's own records carry these fields. Replay reads them from `tool_call`
 events with source `system`, `child_run_id` and the ask fields from
