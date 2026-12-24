@@ -248,7 +248,12 @@ defmodule Norns.Runs.ActiveRunsTest do
 
       # A process takes the loser up after the audit.
       test = self()
-      holder = spawn(fn -> :ok = Registry.claim_run(claimed.id); send(test, :claimed); receive do: (:stop -> :ok) end)
+      holder =
+        spawn(fn ->
+          :ok = Registry.claim_run(claimed.id)
+          send(test, :claimed)
+          receive do: (:stop -> :ok)
+        end)
       assert_receive :claimed
 
       claimed_id = claimed.id
