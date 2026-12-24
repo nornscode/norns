@@ -90,6 +90,9 @@ defmodule NornsWeb.RunController do
             {:error, :agent_paused} ->
               conn |> put_status(409) |> json(%{error: "agent_paused", message: "its Agent is paused"})
 
+            {:error, :not_found} = not_found ->
+              not_found
+
             {:error, reason} ->
               conn |> put_status(500) |> json(%{error: inspect(reason)})
           end
