@@ -76,7 +76,8 @@ defmodule Norns.Subagents.Process do
   in and the run is superseded once the calls are back, so a side effect a
   worker carried out is recorded, not lost. An LLM call in flight is
   abandoned at once; when its answer arrives its usage is logged on the
-  superseded run (cost stays honest) and the answer goes nowhere. If the
+  superseded run (cost stays honest) and the answer goes nowhere. A cancel
+  and an LLM timeout abandon a call in flight the same way. If the
   supersede fails, the message falls back to `queue`: it joins the run
   under way, and a `supersede_failed` event says why.
 
@@ -199,9 +200,11 @@ defmodule Norns.Subagents.Process do
       interjections: [],
       # Input policy (see moduledoc): a supersede waiting for the step's tool
       # calls to come back (`%{policy, opts}`), the debounce window of a run
-      # not yet sent to the model (`%{ms, deadline}`), and LLM calls of
-      # superseded runs whose answers have not come back (task id ->
-      # {run id, step}), so their usage is still logged.
+      # not yet sent to the model (`%{ms, deadline}`), and LLM calls given
+      # up on (the run superseded or cancelled, or the call timed out) whose
+      # answers have not come back (task id -> run id, step, reason, model
+      # asked for, whether it was a compaction), so
+      # their usage is still logged, once, on the run that made them.
       steer: nil,
       debounce: nil,
       abandoned_llm: %{}
@@ -331,6 +334,10 @@ defmodule Norns.Subagents.Process do
     # Settle before the pending state is cleared: the results already in hand
     # live there, and calls that did come back must not be recorded as failed.
     state = settle_open_tool_calls(state, Norns.Runs.Cancel.error().message)
+
+    # An LLM call in flight was paid for: its answer is logged on this run
+    # when it comes, and goes nowhere else.
+    state = abandon_llm_task(state, "cancelled")
 
     state = %{
       state
@@ -2227,15 +2234,15 @@ defmodule Norns.Subagents.Process do
     end
   end
 
-  # The answer to an LLM call of a run that was superseded while it was out.
-  # It was paid for, so its usage goes on that run's log; it was not asked
-  # for any more, so it goes nowhere else.
+  # The answer to an LLM call given up on while it was out (its run
+  # superseded or cancelled, or the call timed out). It was paid for, so its
+  # usage goes on the log of the run that made it; it was not asked for any
+  # more, so it goes nowhere else.
   @impl true
   def handle_info({:task_result, task_id, result}, %{abandoned_llm: abandoned} = state)
       when is_map_key(abandoned, task_id) do
-    {{run_id, step}, abandoned} = Map.pop(abandoned, task_id)
-    record_abandoned_llm(run_id, step, result)
-    {:noreply, %{state | abandoned_llm: abandoned}}
+    {entry, abandoned} = Map.pop(abandoned, task_id)
+    {:noreply, record_abandoned_llm(%{state | abandoned_llm: abandoned}, entry, result)}
   end
 
   def handle_info({:debounce_done, run_id}, %{status: :debouncing, run: %{id: run_id}} = state) do
@@ -2427,12 +2434,18 @@ defmodule Norns.Subagents.Process do
 
   def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id, pending_compaction: %{}} = state) do
     Logger.warning("Compaction task #{task_id} timed out after #{@task_timeout_ms}ms; continuing uncompacted")
+    state = abandon_llm_task(state, "timed_out")
     state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil, last_input_tokens: nil}
     {:noreply, state, {:continue, :llm_loop}}
   end
 
+  # The call is given up on before the error is handled: a retry must find
+  # the loop running with nothing pending, and the call's answer, if it
+  # still comes, is logged as late rather than taken as this step's.
   def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id} = state) do
     Logger.warning("LLM task #{task_id} timed out after #{@task_timeout_ms}ms")
+    state = abandon_llm_task(state, "timed_out")
+    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, llm_cache: nil}
     handle_llm_error(state, {:timeout, "LLM task timed out — worker may have disconnected"})
   end
 
@@ -3346,11 +3359,7 @@ defmodule Norns.Subagents.Process do
     with :ok <- supersede_allowed(state) do
       cancel_timer(state.task_timer)
 
-      abandoned =
-        case state.pending_llm_task do
-          nil -> state.abandoned_llm
-          task_id -> state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {old_run.id, state.step})
-        end
+      abandoned = abandon_llm_task(state, "superseded").abandoned_llm
 
       # Calls left open get an error result, so the history stays valid for
       # the next turn; results already in hand are kept.
@@ -3447,32 +3456,77 @@ defmodule Norns.Subagents.Process do
   defp prune_abandoned(abandoned) when map_size(abandoned) >= 32, do: %{}
   defp prune_abandoned(abandoned), do: abandoned
 
-  defp record_abandoned_llm(run_id, step, {:ok, %{} = resp}) do
-    usage = worker_usage(resp["usage"])
+  defp abandon_llm_task(%{pending_llm_task: nil} = state, _reason), do: state
 
-    with %Runs.Run{} = run <- Runs.get_run(run_id) do
-      append(run, Events.llm_response(%{
-        "content" => resp["content"] || "",
-        "tool_calls" => resp["tool_calls"] || [],
-        "finish_reason" => resp["finish_reason"],
-        "usage" => usage,
-        "model" => resp["model"],
-        "step" => step,
-        "superseded" => true
-      }
-      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
-      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))))
+  # Kept with the call: what the run asked for, so a late answer is priced
+  # by the model it was sent to even if the worker does not say and the
+  # definition has changed since (`served_model/2` for a live answer).
+  defp abandon_llm_task(%{pending_llm_task: task_id, run: %{id: run_id}} = state, reason) do
+    entry = %{
+      run_id: run_id,
+      step: state.step,
+      reason: reason,
+      model: state.subagent_def.model,
+      compaction: not is_nil(state.pending_compaction)
+    }
 
-      Runs.update_run(run, %{
-        input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
-        output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
-      })
-    end
-
-    :ok
+    abandoned = state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, entry)
+    %{state | abandoned_llm: abandoned}
   end
 
-  defp record_abandoned_llm(_run_id, _step, _result), do: :ok
+  # Logged as an `llm_response` marked `late` (and `superseded`, for a
+  # supersede), so cost and budget readers count it and replay leaves it out
+  # of the history. Only what it cost is logged: the answer was discarded,
+  # and a compaction's answer is a summary of the history, so its words and
+  # calls never reach the log, where run views (a public goal page among
+  # them) would show them as the model's. When the run is still this
+  # process's, its usage goes through the process's counters: they are what
+  # the columns are written from, so a late call added to the row behind
+  # their back would be overwritten by the run's next call.
+  defp record_abandoned_llm(state, %{run_id: run_id, step: step, reason: reason} = entry, {:ok, %{} = resp}) do
+    usage = worker_usage(resp["usage"])
+
+    model =
+      case resp["model"] do
+        served when is_binary(served) and served != "" -> served
+        _ -> entry.model
+      end
+
+    payload =
+      %{
+        "content" => "",
+        "tool_calls" => [],
+        "finish_reason" => resp["finish_reason"],
+        "usage" => usage,
+        "model" => model,
+        "step" => step,
+        "late" => reason
+      }
+      |> Map.merge(if(entry.compaction, do: %{"compaction" => true}, else: %{}))
+      |> Map.merge(if(reason == "superseded", do: %{"superseded" => true}, else: %{}))
+      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
+      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))
+
+    case state.run do
+      %{id: ^run_id} = run ->
+        append(run, Events.llm_response(payload))
+        add_usage(state, usage["input_tokens"], usage["output_tokens"])
+
+      _ ->
+        with %Runs.Run{} = run <- Runs.get_run(run_id) do
+          append(run, Events.llm_response(payload))
+
+          Runs.update_run(run, %{
+            input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
+            output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
+          })
+        end
+
+        state
+    end
+  end
+
+  defp record_abandoned_llm(state, _entry, _result), do: state
 
   # Before an LLM call the history ends on a user message or on a complete
   # set of tool results, so a person's words can follow either. Replay folds

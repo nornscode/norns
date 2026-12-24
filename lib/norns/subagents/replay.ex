@@ -214,6 +214,11 @@ defmodule Norns.Subagents.Replay do
     {msgs, step, calls, summary, said, opened?}
   end
 
+  # The answer to a call given up on (superseded, cancelled, timed out):
+  # logged for its usage, never part of the history.
+  defp replay_step(%{event_type: "llm_response", payload: %{"late" => _}}, acc), do: acc
+  defp replay_step(%{event_type: "llm_response", payload: %{"superseded" => true}}, acc), do: acc
+
   defp replay_step(event, {msgs, current_step, pending_calls, summary}) do
     case event.event_type do
       "llm_response" ->
