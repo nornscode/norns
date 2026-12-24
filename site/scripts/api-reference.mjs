@@ -1,6 +1,7 @@
 // Writes the API reference (one page per tag) from ../openapi.yaml and
 // src/data/sdk-methods.json, and public/operations.json for checkers.
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import GithubSlugger from "github-slugger";
 import { deref, operations } from "./openapi.mjs";
 
 const OUT = new URL("../src/content/docs/api/", import.meta.url);
@@ -32,6 +33,8 @@ const PAGES = {
 };
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+// Heading ids come from this library, which numbers repeats on a page.
+const sluggers = Object.fromEntries(Object.keys(PAGES).map((tag) => [tag, new GithubSlugger()]));
 const oneLine = (s) => (s ?? "").trim().replace(/\s+/g, " ");
 const cell = (s) => oneLine(s).replace(/\|/g, "\\|").replace(/</g, "&lt;");
 
@@ -144,7 +147,7 @@ writeFileSync(new URL("../public/operations.json", import.meta.url), `${JSON.str
   sdks: sdks.versions,
   operations: all.map((op) => ({
     operation: op.key,
-    page: `/api/${slug(op.tags[0])}/#${slug(op.summary)}`,
+    page: `/api/${slug(op.tags[0])}/#${sluggers[op.tags[0]].slug(op.summary)}`,
     sdks: sdks.operations[op.key] ?? {},
   })),
 }, null, 1)}\n`);
