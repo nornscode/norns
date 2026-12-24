@@ -8,6 +8,10 @@ defmodule Norns.Connections.Catalog do
   Each entry says what a person needs before they can connect it, and the
   fields the gateway will be handed: `secrets` are encrypted and write-only,
   `config` is plain, and `hints` may say what a config field takes.
+
+  An entry may also carry `style`: how an answer on that service should
+  read, where a chat message is the wrong shape (an email, a text). A
+  subagent is told it with each message (`style/1`).
   """
 
   @entries [
@@ -27,11 +31,14 @@ defmodule Norns.Connections.Catalog do
       "summary" => "An address of its own. Each email thread is a conversation.",
       "needs" => "Hosted: nothing, the address is made for you. Own gateway: a worker that sends and receives mail.",
       "secrets" => [],
-      "config" => ["address", "allow"],
+      "config" => ["address", "allow", "style"],
       "hints" => %{
         "address" => "The part before the @. Left empty, it is made from the name.",
-        "allow" => "Who may write to it: addresses, @domains, or * for anyone, separated by commas. Left empty, only the account's members."
+        "allow" => "Who may write to it: addresses, @domains, or * for anyone, separated by commas. Left empty, only the account's members.",
+        "style" => "How its emails should read, in a sentence. Left empty: a greeting, short paragraphs and a brief closing."
       },
+      "style" =>
+        "Write your answer as an email: a greeting, the whole answer in short paragraphs, and a brief closing, signed with your name if you have one. Keep it as short as the matter allows, and don't end by offering more help.",
       "listens" => "webhook"
     },
     %{
@@ -50,6 +57,7 @@ defmodule Norns.Connections.Catalog do
       "needs" => "A Twilio account and a number on it.",
       "secrets" => ["account_sid", "auth_token"],
       "config" => ["number"],
+      "style" => "Write your answer as a text message: a sentence or two of plain text, with no formatting.",
       "listens" => "webhook"
     },
     %{
@@ -75,6 +83,19 @@ defmodule Norns.Connections.Catalog do
   def first_party, do: @entries
 
   def get(name), do: Enum.find(@entries, &(&1["name"] == name))
+
+  @doc """
+  How an answer on `connection` should read, on one line, or nil when the
+  service needs no telling (a chat). The connection's own `style` config
+  comes before its connector's.
+  """
+  def style(%{connector: connector, config: config}) do
+    own = with %{"style" => style} when is_binary(style) <- config, do: one_line(style), else: (_ -> "")
+    if own == "", do: (get(connector) || %{})["style"], else: own
+  end
+
+  # A person types this one, and it is shown to the model inside brackets.
+  defp one_line(text), do: text |> String.replace(~r/[\s\[\]]+/u, " ") |> String.trim()
 
   @doc """
   The first-party entries with any declared by live gateways merged in

@@ -342,6 +342,7 @@ defmodule Norns.Triggers do
   # in a new conversation; the goal and its status note carry what the run
   # needs, and replies still go where the origin says.
   defp start_run(trigger, message) do
+    message = with_style(trigger, message)
     type = if trigger.kind == "event", do: "event", else: "schedule"
     opts = [trigger_type: type, origin: origin(trigger, type)]
 
@@ -362,6 +363,24 @@ defmodule Norns.Triggers do
         Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
     end
   end
+
+  # A run whose answer goes out on a connection where a chat message is the
+  # wrong shape (an email, a text) is told so, as a message that came in
+  # there is (`Norns.Connections.Router`). The note goes after the message,
+  # so the run still opens with what the trigger says.
+  defp with_style(%Trigger{reply_to: %{"connection_id" => id}} = trigger, message) when is_binary(message) do
+    alias Norns.Connections.Catalog
+
+    with %{} = connection <- Norns.Connections.get_connection(trigger.account_id, id),
+         style when is_binary(style) <- Catalog.style(connection) do
+      service = (Catalog.get(connection.connector) || %{})["title"] || connection.connector
+      "#{message}\n\n[Your answer goes out by #{service} via #{connection.name}. #{style}]"
+    else
+      _ -> message
+    end
+  end
+
+  defp with_style(_trigger, message), do: message
 
   # What the run records as having started it. A subagent's own follow-up
   # also names the run that scheduled it; a one-time one is that run's

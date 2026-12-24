@@ -31,7 +31,9 @@ defmodule Norns.Connections.Router do
   subagent gets starts with a line naming the service, the connection and
   the chat (`[Slack via deeptree-slack, in #eng]`), and in a chat that is
   not a DM the sender's name goes before the text, so the model knows
-  where it is and who is talking.
+  where it is and who is talking. On a service where a chat message is the
+  wrong shape, a second line says how the answer should read
+  (`Norns.Connections.Catalog.style/1`).
 
   A message no channel matches is kept as `unrouted`; one the conversation
   cannot take yet is kept as `queued` and sent when the run ends.
@@ -213,7 +215,16 @@ defmodule Norns.Connections.Router do
   # The text, headed by where it came from, so the model knows which
   # connection and chat it is answering in.
   defp content(connection, msg) do
-    "#{via(connection, msg)}\n#{speaker(msg)}#{msg["text"] || ""}"
+    "#{via(connection, msg)}\n#{style(connection)}#{speaker(msg)}#{msg["text"] || ""}"
+  end
+
+  # Where a chat message is the wrong shape for the service (an email, a
+  # text), a second line says how the answer should read.
+  defp style(connection) do
+    case Norns.Connections.Catalog.style(connection) do
+      nil -> ""
+      style -> "[#{style}]\n"
+    end
   end
 
   defp via(connection, msg) do
