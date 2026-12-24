@@ -224,19 +224,50 @@ defmodule Norns.Accounts do
   (`ApiKey.mints_creator_keys?/1`). The new key is
   `%{"kind" => "api", "agents" => "created"}`, nothing more.
   """
-  def mint_creator_key(%ApiKey{} = minter, name) do
-    if ApiKey.mints_creator_keys?(minter) do
-      changeset =
-        %ApiKey{minted_by_key_id: minter.id}
-        |> ApiKey.changeset(%{
-          "account_id" => minter.account_id,
-          "name" => name,
-          "scope" => %{"kind" => "api", "agents" => "created"}
-        })
+  def mint_creator_key(%ApiKey{} = minter, name, caps \\ %{}) do
+    limits = ApiKey.minting_limits(minter)
 
-      Repo.insert(changeset)
-    else
-      {:error, :forbidden}
+    cond do
+      not ApiKey.mints_creator_keys?(minter) ->
+        {:error, :forbidden}
+
+      length(list_minted_keys(minter)) >= limits.max_keys ->
+        {:error, :too_many_keys}
+
+      true ->
+        with {:ok, caps} <- capped(caps, limits) do
+          %ApiKey{minted_by_key_id: minter.id}
+          |> ApiKey.changeset(%{
+            "account_id" => minter.account_id,
+            "name" => name,
+            "scope" => %{"kind" => "api", "agents" => "created"}
+          })
+          |> ApiKey.caps_changeset(caps)
+          |> Repo.insert()
+        end
+    end
+  end
+
+  @doc """
+  Set the spend caps of a creator key `minter` made (`hourly_usd`,
+  `daily_usd`; nil removes one). Never past the minter's
+  `minted_daily_cap_usd`.
+  """
+  def set_minted_key_caps(%ApiKey{} = minter, %ApiKey{} = key, caps) do
+    with {:ok, caps} <- capped(caps, ApiKey.minting_limits(minter)) do
+      key |> ApiKey.caps_changeset(caps) |> Repo.update()
+    end
+  end
+
+  # `%{"hourly_usd", "daily_usd"}` as the key's fields, the daily one held
+  # to the minter's ceiling and defaulting to it.
+  defp capped(caps, %{daily_cap_usd: ceiling}) do
+    caps = Map.new(caps || %{}, fn {k, v} -> {to_string(k), v} end)
+    daily = Map.get(caps, "daily_usd", ceiling)
+
+    cond do
+      ceiling && not (is_number(daily) and daily <= ceiling) -> {:error, :over_ceiling}
+      true -> {:ok, %{hourly_cap_usd: caps["hourly_usd"], daily_cap_usd: daily}}
     end
   end
 

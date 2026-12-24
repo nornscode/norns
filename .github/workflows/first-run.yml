@@ -1,0 +1,72 @@
+# Runs the README's quickstart word for word on a clean machine, every day,
+# and times it. Results go to first-run.jsonl on the `first-run-results`
+# branch, one line per run, where the first-run goal reads them.
+name: First run
+
+on:
+  schedule:
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: first-run
+
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.quickstart.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # What the quickstart asks for before you start: Homebrew and Docker.
+      # The runner has both; Homebrew only needs to be on the PATH.
+      - run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+
+      - name: Run the quickstart
+        id: quickstart
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.FIRST_RUN_ANTHROPIC_API_KEY }}
+        run: |
+          python3 .github/first_run/first_run.py README.md > "$RUNNER_TEMP/result.json"
+          echo "result=$(cat "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+          python3 -m json.tool "$RUNNER_TEMP/result.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Apart from the job above, so nothing the quickstart installs can write here.
+  record:
+    needs: time
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add the result to the results branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.time.outputs.result }}
+        run: |
+          git clone --quiet --depth 1 --branch first-run-results "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" results \
+            || { git init --quiet -b first-run-results results; git -C results remote add origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"; }
+          cd results
+          python3 - >> first-run.jsonl <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          result = os.environ["RESULT"]
+          row = json.loads(result) if result else {
+              "ok": False, "minutes": 30, "failed_step": "", "error": "the timer itself did not finish", "steps": []}
+          env = os.environ
+          print(json.dumps({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "sha": env["GITHUB_SHA"],
+                            "run": f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}",
+                            **row}))
+          PY
+          git add first-run.jsonl
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "First run $(date -u +%F)"
+          git push --quiet origin first-run-results

@@ -1,0 +1,117 @@
+---
+title: Tools
+description: Write tools, mark side effects, and choose which tools an agent gets.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+A tool is a function in your worker that the model can call.
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+from norns import tool
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order by its ID."""
+    return db.orders.find(order_id).status
+```
+The type hints become the input schema, and the docstring is what the model reads.
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+import { tool } from "norns-sdk";
+import { z } from "zod";
+
+const lookupOrder = tool({
+  name: "lookup_order",
+  description: "Look up an order by its ID.",
+  input: z.object({ orderId: z.string() }),
+  execute: async ({ orderId }) => (await db.orders.find(orderId)).status,
+});
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+defmodule MyApp.LookupOrder do
+  use NornsSdk.Tool,
+    name: "lookup_order",
+    description: "Look up an order by its ID."
+
+  @impl true
+  def input_schema do
+    %{
+      "type" => "object",
+      "properties" => %{"order_id" => %{"type" => "string"}},
+      "required" => ["order_id"]
+    }
+  end
+
+  @impl true
+  def execute(%{"order_id" => id}), do: {:ok, MyApp.Orders.status(id)}
+end
+```
+</TabItem>
+</Tabs>
+
+## Side effects
+
+If a worker dies during a call, Norns can't know whether the call went through, so it sends it again. Mark tools that must not repeat:
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+@tool(side_effect=True)
+def send_email(to: str, body: str) -> str:
+    """Send an email."""
+    ...
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+const sendEmail = tool({
+  name: "send_email",
+  description: "Send an email.",
+  input: z.object({ to: z.string(), body: z.string() }),
+  sideEffect: true,
+  execute: async ({ to, body }, ctx) => mail.send({ to, body, idempotencyKey: ctx.idempotencyKey }),
+});
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+use NornsSdk.Tool,
+  name: "send_email",
+  description: "Send an email.",
+  side_effect: true
+```
+</TabItem>
+</Tabs>
+
+The worker remembers the result and returns it for the repeated call. That memory is on the worker's disk, so it can be lost. For payments, also pass an idempotency key to the provider.
+
+## Which tools an agent gets
+
+A subagent is offered every tool its Agent's workers serve. To narrow that:
+
+- `allowed_tools` lists tools by name.
+- `packs` allows a named group of tools. A tool added to the pack later is included.
+- `caller_rules` limits tools by [who is asking](/guides/who-may-use-tools/).
+
+## Built-in tools
+
+Norns provides these itself, so no worker is needed. Use `builtins` to choose which ones a subagent gets.
+
+| Tool | What it does |
+| --- | --- |
+| `ask_human` | [Asks a person](/guides/ask-a-person/) and waits for the answer. |
+| `wait` | Waits a number of seconds. |
+| `schedule`, `list_schedules`, `cancel_schedule` | [Sets its own reminders](/guides/schedules-and-events/#let-the-agent-schedule-itself). |
+| `launch_agent`, `list_agents` | [Hands work to another subagent](/guides/subagents/). |
+| `history_describe`, `history_search`, `history_query`, `inspect_run` | [Searches past runs](/guides/history/). |
+| `goal_read`, `goal_update`, `milestone_complete` | Works on a [goal](/guides/goals/), while one is active. |
+| `ask_agent` | [Asks another Agent](/guides/subagents/#ask-another-agent). Only if you name it. |
+| `publish` | [Publishes an event](/guides/schedules-and-events/#events). Only if you name it. |
+
+If an agent talks to people other than its owner, leave out the history tools and `inspect_run`. They can read every run of the Agent.

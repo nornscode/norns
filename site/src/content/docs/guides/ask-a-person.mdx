@@ -1,0 +1,52 @@
+---
+title: Ask a person
+description: Pause a run on a question and continue when someone answers.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+Every subagent has the `ask_human` tool. When the model calls it, the run stops with status `waiting` and uses no compute. It stays that way until someone answers, even across restarts.
+
+Say when to use it in the prompt, for example: "Ask before you send an email."
+
+## Read the question and answer it
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+result = client.send_message("support-bot", "Book me a table", wait=True)
+
+if result.is_waiting:
+    print(result.waiting_for.question)
+    client.reply(result.run_id, "7pm")
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+const result = await client.sendMessage("support-bot", "Book me a table", { wait: true });
+
+if (result.isWaiting) {
+  console.log(result.waitingFor?.question);
+  await client.runs.reply(result.runId, "7pm");
+}
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+{:ok, result} = NornsSdk.Client.send_message(client, "support-bot", "Book me a table", wait: true)
+
+if NornsSdk.MessageResult.waiting?(result) do
+  IO.puts(result.waiting_for.question)
+  :ok = NornsSdk.Client.reply(client, result.run_id, "7pm")
+end
+```
+</TabItem>
+</Tabs>
+
+The next message in the same conversation also counts as the answer, so a chat app needs no special handling.
+
+## Find questions nobody has answered
+
+`GET /api/v2/runs?status=waiting` lists them, and so does the dashboard. To be told as soon as one is asked, use the `run.waiting` [webhook](/guides/webhooks/).
+
+If the run came from a [connection](/guides/connections/) such as Slack, Norns posts the question there and takes the reply.

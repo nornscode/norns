@@ -1,0 +1,231 @@
+{
+  "versions": {
+    "python": "0.26.0",
+    "typescript": "0.6.0",
+    "elixir": "0.6.0"
+  },
+  "operations": {
+    "GET /subagents": {
+      "python": "list_agents",
+      "typescript": "agents.list",
+      "elixir": "list_agents"
+    },
+    "POST /subagents": {
+      "python": "run",
+      "typescript": "agents.ensure",
+      "elixir": "create_agent"
+    },
+    "GET /subagents/{}": {
+      "python": "get_agent",
+      "typescript": "agents.get",
+      "elixir": "get_agent"
+    },
+    "PATCH /subagents/{}": {
+      "python": "run",
+      "typescript": "agents.ensure",
+      "elixir": "update_agent"
+    },
+    "DELETE /subagents/{}": {},
+    "POST /subagents/{}/restore": {},
+    "POST /subagents/{}/messages": {
+      "python": "send_message",
+      "typescript": "sendMessage",
+      "elixir": "send_message"
+    },
+    "GET /subagents/{}/status": {},
+    "GET /subagents/{}/runs": {},
+    "GET /subagents/{}/conversations": {
+      "python": "list_conversations",
+      "typescript": "conversations.list",
+      "elixir": "list_conversations"
+    },
+    "GET /subagents/{}/conversations/{}": {
+      "python": "get_conversation",
+      "typescript": "conversations.get",
+      "elixir": "get_conversation"
+    },
+    "DELETE /subagents/{}/conversations/{}": {
+      "python": "delete_conversation",
+      "typescript": "conversations.delete",
+      "elixir": "delete_conversation"
+    },
+    "GET /runs": {
+      "python": "list_runs",
+      "typescript": "runs.list",
+      "elixir": "list_runs"
+    },
+    "GET /runs/{}": {
+      "python": "get_run",
+      "typescript": "runs.get",
+      "elixir": "get_run"
+    },
+    "POST /runs/{}/retry": {
+      "typescript": "runs.retry"
+    },
+    "POST /runs/{}/cancel": {
+      "typescript": "runs.cancel",
+      "elixir": "cancel_run"
+    },
+    "GET /runs/{}/events": {
+      "python": "get_events",
+      "typescript": "runs.events",
+      "elixir": "get_events"
+    },
+    "GET /workers": {},
+    "GET /serverless_workers": {},
+    "POST /serverless_workers": {},
+    "GET /serverless_workers/{}": {},
+    "PATCH /serverless_workers/{}": {},
+    "DELETE /serverless_workers/{}": {},
+    "POST /serverless_workers/{}/wake": {},
+    "GET /connectors": {},
+    "GET /connections": {},
+    "POST /connections": {},
+    "GET /connections/{}": {},
+    "PATCH /connections/{}": {},
+    "DELETE /connections/{}": {},
+    "GET /connections/{}/messages": {},
+    "POST /connections/{}/routes": {},
+    "DELETE /connections/{}/routes/{}": {},
+    "GET /run_webhooks": {},
+    "POST /run_webhooks": {},
+    "GET /run_webhooks/{}": {},
+    "PATCH /run_webhooks/{}": {},
+    "DELETE /run_webhooks/{}": {},
+    "POST /run_webhooks/{}/test": {},
+    "GET /keys": {},
+    "POST /keys": {},
+    "DELETE /keys/{}": {},
+    "POST /keys/{}/rotate": {},
+    "GET /creator_keys": {},
+    "POST /creator_keys": {},
+    "GET /creator_keys/{}": {},
+    "PATCH /creator_keys/{}": {},
+    "DELETE /creator_keys/{}": {},
+    "POST /creator_keys/{}/rotate": {},
+    "GET /agents": {},
+    "POST /agents": {},
+    "GET /agents/{}": {},
+    "PUT /agents/{}": {
+      "python": "define",
+      "typescript": "define",
+      "elixir": "define"
+    },
+    "PATCH /agents/{}": {
+      "python": "set_spend_caps",
+      "typescript": "setSpendCaps",
+      "elixir": "set_spend_caps"
+    },
+    "DELETE /agents/{}": {},
+    "POST /agents/{}/restore": {},
+    "GET /agents/{}/grants": {
+      "python": "list_grants"
+    },
+    "POST /agents/{}/grants": {
+      "python": "grant"
+    },
+    "DELETE /agents/{}/grants/{}": {
+      "python": "revoke_grant"
+    },
+    "GET /agents/{}/definition": {},
+    "GET /agents/{}/versions": {},
+    "POST /agents/{}/pause": {
+      "python": "pause",
+      "typescript": "pause",
+      "elixir": "pause"
+    },
+    "POST /agents/{}/resume": {
+      "python": "resume",
+      "typescript": "resume",
+      "elixir": "resume"
+    },
+    "GET /agents/{}/spend": {
+      "python": "spend",
+      "typescript": "spend",
+      "elixir": "spend"
+    },
+    "GET /agents/{}/groups": {},
+    "POST /agents/{}/groups": {},
+    "GET /agents/{}/groups/{}": {},
+    "PATCH /agents/{}/groups/{}": {},
+    "GET /agents/{}/groups/{}/runs": {},
+    "POST /agents/{}/groups/{}/close": {},
+    "POST /agents/{}/groups/{}/cancel": {},
+    "GET /agents/{}/goals": {
+      "python": "list_goals"
+    },
+    "POST /agents/{}/goals": {
+      "python": "create_goal"
+    },
+    "GET /agents/{}/goals/{}": {
+      "python": "get_goal"
+    },
+    "PATCH /agents/{}/goals/{}": {
+      "python": "update_goal"
+    },
+    "GET /agents/{}/goals/{}/entries": {
+      "python": "goal_entries"
+    },
+    "POST /agents/{}/goals/{}/milestones/{}/decide": {
+      "python": "decide_milestone"
+    },
+    "GET /runs/{}/summary": {},
+    "GET /runs/{}/outcomes": {
+      "python": "list_outcomes",
+      "typescript": "runs.outcomes",
+      "elixir": "list_outcomes"
+    },
+    "POST /runs/{}/outcomes": {
+      "python": "record_outcome",
+      "typescript": "runs.recordOutcome",
+      "elixir": "record_outcome"
+    },
+    "POST /runs/{}/reply": {
+      "python": "reply",
+      "typescript": "runs.reply",
+      "elixir": "reply"
+    },
+    "POST /runs/{}/fork": {},
+    "GET /tools": {},
+    "GET /tools/health": {},
+    "GET /oauth/providers": {},
+    "POST /oauth/providers": {},
+    "GET /oauth/providers/{}": {},
+    "PATCH /oauth/providers/{}": {},
+    "DELETE /oauth/providers/{}": {},
+    "GET /oauth/grants": {},
+    "DELETE /oauth/grants/{}": {},
+    "GET /credentials": {},
+    "POST /credentials": {},
+    "GET /credentials/{}": {},
+    "PATCH /credentials/{}": {},
+    "DELETE /credentials/{}": {},
+    "POST /credentials/stand-ins": {
+      "python": "stand_ins"
+    },
+    "GET /triggers": {},
+    "POST /triggers": {},
+    "GET /triggers/{}": {},
+    "PATCH /triggers/{}": {},
+    "DELETE /triggers/{}": {},
+    "POST /triggers/{}/fire": {},
+    "GET /events": {},
+    "POST /events": {},
+    "GET /hooks": {},
+    "POST /hooks": {},
+    "GET /hooks/{}": {},
+    "PATCH /hooks/{}": {},
+    "DELETE /hooks/{}": {},
+    "GET /sessions": {},
+    "GET /sessions/{}": {},
+    "PATCH /sessions/{}": {},
+    "DELETE /sessions/{}": {},
+    "POST /sessions/{}/restore": {},
+    "GET /gards": {},
+    "POST /gards": {},
+    "GET /gards/{}": {},
+    "PATCH /gards/{}": {},
+    "DELETE /gards/{}": {},
+    "GET /gards/{}/ports": {}
+  }
+}

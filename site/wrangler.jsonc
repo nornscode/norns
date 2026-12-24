@@ -1,0 +1,12 @@
+{
+  // Cloudflare Workers Builds: root directory `site`, build `npm run build`,
+  // deploy `npx wrangler deploy`.
+  "name": "norns-docs",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "docs.nornscode.com", "custom_domain": true }],
+  "workers_dev": true,
+  // Pull request builds run `wrangler preview`, which needs this block.
+  "previews": {},
+  "preview_urls": true
+}

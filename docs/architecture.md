@@ -59,7 +59,8 @@ in `model_config` (`"input_policy"`), or a message can carry one for itself
 Tool calls out with a worker are not cut off: the message is taken in, and the
 run is superseded once their results are back, so a side effect lands in the
 history. An LLM call in flight is abandoned at once; when its answer arrives
-its usage is logged on the superseded run and the answer goes nowhere. If a
+its usage is logged on the superseded run and the answer goes nowhere (a
+cancel and an LLM timeout do the same with their call). If a
 supersede fails the message falls back to `queue` (a `supersede_failed` event
 says why). Under `steer` and `interrupt` a new run waits `debounce_ms`
 (default 1500, max 10000) before its first LLM call, and messages in that
