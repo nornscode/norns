@@ -20,17 +20,56 @@ defmodule NornsWeb.CreatorKeyController do
     json(conn, %{data: Enum.map(Accounts.list_minted_keys(conn.assigns.api_key), &NornsWeb.JSON.api_key/1)})
   end
 
-  def create(conn, %{"name" => name}) when is_binary(name) do
-    case Accounts.mint_creator_key(conn.assigns.api_key, name) do
+  def create(conn, %{"name" => name} = params) when is_binary(name) do
+    case Accounts.mint_creator_key(conn.assigns.api_key, name, params["spend_caps"]) do
       {:ok, key} ->
         conn |> put_status(201) |> json(%{data: key |> NornsWeb.JSON.api_key() |> Map.put(:token, key.token)})
 
-      {:error, %Ecto.Changeset{} = changeset} ->
-        conn |> put_status(422) |> json(%{error: Ecto.Changeset.traverse_errors(changeset, fn {msg, _} -> msg end)})
+      error ->
+        refused(conn, error)
     end
   end
 
   def create(conn, _params), do: conn |> put_status(422) |> json(%{error: %{name: ["can't be blank"]}})
+
+  @doc "A key it made, with what its Agents have spent this hour and today against its caps."
+  def show(conn, %{"name" => name}) do
+    case Accounts.get_minted_key(conn.assigns.api_key, name) do
+      %ApiKey{} = key -> json(conn, %{data: with_spend(key, conn.assigns.current_account.id)})
+      nil -> not_found(conn)
+    end
+  end
+
+  @doc "Change a key's spend caps: `spend_caps: {hourly_usd, daily_usd}`, null removes one."
+  def update(conn, %{"name" => name, "spend_caps" => caps}) when is_map(caps) do
+    with %ApiKey{} = key <- Accounts.get_minted_key(conn.assigns.api_key, name),
+         {:ok, key} <- Accounts.set_minted_key_caps(conn.assigns.api_key, key, caps) do
+      json(conn, %{data: with_spend(key, conn.assigns.current_account.id)})
+    else
+      nil -> not_found(conn)
+      error -> refused(conn, error)
+    end
+  end
+
+  def update(conn, _params), do: conn |> put_status(422) |> json(%{error: %{spend_caps: ["is required"]}})
+
+  defp with_spend(key, account_id) do
+    spend =
+      key
+      |> Norns.Agents.Control.key_usage(account_id, all: true)
+      |> Map.new(fn u -> {u.window, %{spent_usd: Decimal.to_string(Decimal.round(u.spent, 4), :normal), resets_at: u.resets_at}} end)
+
+    key |> NornsWeb.JSON.api_key() |> Map.put(:spend, spend)
+  end
+
+  defp refused(conn, {:error, %Ecto.Changeset{} = changeset}),
+    do: conn |> put_status(422) |> json(%{error: Ecto.Changeset.traverse_errors(changeset, fn {msg, _} -> msg end)})
+
+  defp refused(conn, {:error, :too_many_keys}),
+    do: conn |> put_status(422) |> json(%{error: %{name: ["this key has made as many keys as it may (max_minted_keys)"]}})
+
+  defp refused(conn, {:error, :over_ceiling}),
+    do: conn |> put_status(422) |> json(%{error: %{spend_caps: ["daily_usd must be a number no higher than this key's minted_daily_cap_usd"]}})
 
   def rotate(conn, %{"name" => name}) do
     with %ApiKey{} <- Accounts.get_minted_key(conn.assigns.api_key, name),

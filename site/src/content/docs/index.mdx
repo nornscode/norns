@@ -1,0 +1,28 @@
+---
+title: Norns
+description: An open-source runtime for persistent agents.
+sidebar: { label: Overview }
+---
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+Norns is an open-source runtime for persistent agents. It works with any model provider, runs your tools on your own workers, and keeps each agent's history as a durable event log.
+
+A run can wait for days on a timer or a person's reply without using compute, and it resumes where it was after a restart or a crash.
+
+<CardGrid>
+  <LinkCard title="Quickstart" href="/quickstart/" description="A server and a working agent on your machine." />
+  <LinkCard title="How it works" href="/how-it-works/" description="The server, your workers, and what each one does." />
+  <LinkCard title="SDKs" href="/sdks/python/" description="Python, TypeScript and Elixir." />
+  <LinkCard title="API reference" href="/api/" description="Every REST endpoint, and the SDK method for it." />
+</CardGrid>
+
+## What you can build
+
+- An assistant that sorts your inbox every morning and asks before it replies.
+- A Slack bot that keeps one conversation per thread.
+- A team of subagents that works on a goal for months, inside a budget.
+
+## Status
+
+Norns is v0.x and the APIs still change, so pin your versions. It is MIT licensed. You can [run it yourself](/self-hosting/) or join the waitlist for [Norns Cloud](https://nornscode.com).

@@ -1,0 +1,42 @@
+---
+title: Conversations
+description: How an agent remembers earlier messages, and what happens when messages overlap.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+A **conversation** is a series of runs that share a history. Pass a key to continue one. The key is any string you choose, such as a Slack thread or a user ID.
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+```python
+client.send_message("support-bot", "Where's my order?", conversation_key="user-42")
+```
+</TabItem>
+<TabItem label="TypeScript">
+```ts
+await client.sendMessage("support-bot", "Where's my order?", { conversationKey: "user-42" });
+```
+</TabItem>
+<TabItem label="Elixir">
+```elixir
+NornsSdk.Client.send_message(client, "support-bot", "Where's my order?", conversation_key: "user-42")
+```
+</TabItem>
+</Tabs>
+
+## Messages that overlap
+
+A second message can arrive while the first is still being worked on. `input_policy` decides what happens:
+
+| Policy | What happens |
+| --- | --- |
+| `queue` | The new message is refused with `409` until the run ends. This is the default. |
+| `steer` | The run is replaced by a new one that answers both messages. Use this for chat. |
+| `interrupt` | The run stops, and nothing starts until the next message. |
+
+Set it on the subagent, or on one message.
+
+## Long conversations
+
+The model sees the most recent messages (`context_window`). Older ones stay in the log, and the agent can [search them](/guides/history/).

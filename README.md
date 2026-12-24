@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://nornscode.com">Website</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="site/src/content/docs">Docs</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="https://cloud.nornscode.com">Norns Cloud</a>
 </p>
@@ -78,22 +79,35 @@ It prints the account's API key once. Use it to sign in to the dashboard.
 
 ## Get started
 
+You need [Docker](https://docs.docker.com/get-docker/) running, [Homebrew](https://brew.sh) and an [Anthropic API key](https://console.anthropic.com/settings/keys).
+
+<!-- quickstart:start -->
+Start a server and a worker:
+
 ```bash
-brew install nornscode/tap/nornsctl
-nornsctl dev
+brew install nornscode/tap/nornsctl uv
+nornsctl dev up
 nornsctl new my-agent
 cd my-agent
-uv sync
-uv run my-agent-worker
+export ANTHROPIC_API_KEY=sk-ant-...
+uv run --env-file .env my-agent-worker
 ```
 
-That gives you a Norns server and a worker connected to it. The [hello agent](https://github.com/nornscode/norns-hello-agent) walks through the rest.
+In a second terminal, send the agent a message:
+
+```bash
+cd my-agent
+uv run --env-file .env my-agent-client
+```
+<!-- quickstart:end -->
+
+The agent replies in the terminal. `nornsctl dev status` shows the dashboard's address and key, and the [hello agent](https://github.com/nornscode/norns-hello-agent) walks through the rest.
 
 ## SDKs and examples
 
 - SDKs: [Python](https://github.com/nornscode/norns-sdk-python), [TypeScript](https://github.com/nornscode/norns-sdk-typescript), [Elixir](https://github.com/nornscode/norns-sdk-elixir)
 - CLI: [nornsctl](https://github.com/nornscode/nornsctl)
-- API: [openapi.yaml](openapi.yaml)
+- API: [openapi.yaml](openapi.yaml), which the [docs](site/) are built from
 - Examples: [Hello agent](https://github.com/nornscode/norns-hello-agent), [Mimir](https://github.com/nornscode/norns-mimir-agent), [Fulla](https://github.com/nornscode/fulla), [Sleipnir](https://github.com/nornscode/sleipnir), [GoodHype](https://goodhype.ai)
 
 ## Status

@@ -1,6 +1,6 @@
 # Decision Log
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 ## Product Decisions
 
@@ -23,6 +23,29 @@ coordinating, it is built on Norns, not in it.
 Swarms were the first case. The proposed swarm board (items, leases, joins,
 checker) moved out of core into a separate service. Core gained only run
 groups with a spend cap (below), which any batch, import or swarm needs.
+
+### A run's end is one write, and the log's end wins (built 2026-12-22)
+
+A run's end used to be two writes: the terminal event, then the row. A
+crash between them left an ended log under an active row, which boot
+recovery resumed and ran again: another model call, another end. Now
+`Runs.end_run/4` writes the event, the row and the saved conversation in
+one transaction, and refuses a second end when the log already has one. A
+run resumed onto an ended log (rows left by the old code, or an orphan
+cancel that lost the race) is settled from the log: row and conversation
+are written to match the end, the end is announced once, and nothing is
+dispatched. The child notice and broadcasts still follow the commit, so a
+crash right after it can lose them (`docs/terminal-writes.md`).
+
+A resumed tool call now carries the idempotency key and the gard its
+`tool_call` event recorded, instead of working them out again from the
+catalog. Core restarting before its workers left the catalog empty, so
+the call went out with no key, or queued for the run's gard when it had
+gone to an account-wide worker. Both cases led to the effect running twice.
+`tool_call` events record `gard` and `pack` for this, and a call whose
+worker is not back is judged by its recorded pack. Only core's own events
+supply these fields; a model's call has them stripped. Older events
+without them fall back to the old routing.
 
 ### Run groups (built 2026-12-21)
 
@@ -404,6 +427,17 @@ already with a worker are waited for (a booking that happened must be in the
 history), an LLM call in flight is abandoned and its usage logged when it
 returns (paid for once, delivered never). A debounce window turns a burst
 into one run. See `docs/architecture.md`.
+
+2026-12-23: a cancel and an LLM task timeout abandon a call in flight the
+same way. The late answer is logged on its run as an `llm_response` marked
+`late` (`cancelled`, `timed_out`, `superseded`). Only its usage, the model
+(the one it was sent to when the worker does not say) and step are kept,
+never its words or calls: a late compaction answer is a summary of the
+history, and run views would show it as the model's. It counts toward cost
+and the run's token columns once, and replay leaves it out of the history. A
+timeout now clears the pending call before the error is handled, so
+`retry_last_step` actually retries instead of leaving the run `running`
+with no timer.
 
 ### Realms and realm-scoped keys (decided 2026-12-08)
 

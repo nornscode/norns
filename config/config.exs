@@ -40,6 +40,11 @@ config :tailwind,
 
 config :phoenix, :json_library, Jason
 
+# Phoenix logs socket connect and channel join parameters at :info, and
+# those carry API keys and gard claim tokens. Matches any key containing
+# one of these terms (case sensitive), so "token" covers "claim_token".
+config :phoenix, :filter_parameters, ["password", "token", "secret", "api_key"]
+
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]

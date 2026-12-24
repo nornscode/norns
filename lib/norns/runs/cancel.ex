@@ -25,7 +25,7 @@ defmodule Norns.Runs.Cancel do
 
   @doc """
   Cancel `run`. `{:ok, run}` with the run as it now stands; `{:error, :finished}`
-  if it had already completed or failed.
+  if it had already completed or failed, by its row or by its log.
   """
   def cancel(%Runs.Run{status: status}) when status in ["completed", "failed", "superseded"], do: {:error, :finished}
 
@@ -38,7 +38,10 @@ defmodule Norns.Runs.Cancel do
   end
 
   # No process holds the run. Do what the process would have done, minus the
-  # conversation bookkeeping it alone owns.
+  # conversation bookkeeping it alone owns: the event and the row in one
+  # write. A log that already has an end keeps it (`{:error, :finished}`),
+  # and the run is resumed now, which brings its row and conversation in
+  # line with that end rather than waiting for the next boot to.
   defp cancel_orphan(run) do
     error = error()
 
@@ -48,19 +51,22 @@ defmodule Norns.Runs.Cancel do
       |> Map.put("retry_decision", "terminal")
 
     {:ok, event} = Events.run_failed(payload)
-    {:ok, _} = Runs.append_event(run, event)
 
-    {:ok, run} =
-      Runs.update_run(run, %{
-        status: "failed",
-        failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())
-      })
+    case Runs.end_run(run, event, %{
+           status: "failed",
+           failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())
+         }) do
+      {:ok, run} ->
+        notification = %{error: error.message, subagent_id: run.subagent_id, run_id: run.id}
+        Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.subagent_id}", {:error, notification})
+        Norns.Runs.broadcast_activity(run, :error)
+        RunWebhooks.notify(run.account_id, run, :error, notification)
+        Norns.Connections.Outbound.notify(run.account_id, run, :error, notification)
+        {:ok, run}
 
-    notification = %{error: error.message, subagent_id: run.subagent_id, run_id: run.id}
-    Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.subagent_id}", {:error, notification})
-    Norns.Runs.broadcast_activity(run, :error)
-    RunWebhooks.notify(run.account_id, run, :error, notification)
-    Norns.Connections.Outbound.notify(run.account_id, run, :error, notification)
-    {:ok, run}
+      {:error, :ended} ->
+        Norns.Workers.ResumeSubagents.resume(run)
+        {:error, :finished}
+    end
   end
 end

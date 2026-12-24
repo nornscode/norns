@@ -14,31 +14,32 @@ defmodule Norns.Workers.ResumeSubagents do
 
   def resume_orphans do
     case orphaned_runs() do
-      {:ok, runs} ->
-        Enum.each(runs, fn run ->
-          Logger.info("Resuming orphaned run #{run.id} for agent #{run.subagent_id}")
-
-          conversation_key =
-            case run.conversation do
-              %{key: key} -> key
-              _ -> "default"
-            end
-
-          case Registry.resume_subagent(run.id, run.subagent_id, run.account_id,
-                 conversation_key: conversation_key
-               ) do
-            {:ok, _pid} ->
-              Logger.info("Successfully resumed run #{run.id}")
-
-            {:error, reason} ->
-              Logger.error("Failed to resume run #{run.id}: #{inspect(reason)}")
-          end
-        end)
-
-      {:error, reason} ->
-        Logger.warning("Could not check for orphaned runs: #{inspect(reason)}")
+      {:ok, runs} -> Enum.each(runs, &resume/1)
+      {:error, reason} -> Logger.warning("Could not check for orphaned runs: #{inspect(reason)}")
     end
   end
+
+  @doc """
+  Start a process on `run` (its conversation preloaded) from its log. A run
+  whose log has already ended is settled rather than run again.
+  """
+  def resume(run) do
+    run = Repo.preload(run, :conversation)
+    Logger.info("Resuming orphaned run #{run.id} for agent #{run.subagent_id}")
+
+    case Registry.resume_subagent(run.id, run.subagent_id, run.account_id, conversation_key: conversation_key(run)) do
+      {:ok, pid} ->
+        Logger.info("Successfully resumed run #{run.id}")
+        {:ok, pid}
+
+      {:error, reason} ->
+        Logger.error("Failed to resume run #{run.id}: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp conversation_key(%{conversation: %{key: key}}), do: key
+  defp conversation_key(_run), do: "default"
 
   defp orphaned_runs do
     runs =
@@ -46,15 +47,7 @@ defmodule Norns.Workers.ResumeSubagents do
       |> where([r], r.status in ["running", "waiting"])
       |> preload(:conversation)
       |> Repo.all()
-      |> Enum.reject(fn run ->
-        conversation_key =
-          case run.conversation do
-            %{key: key} -> key
-            _ -> "default"
-          end
-
-        Registry.alive?(run.account_id, run.subagent_id, conversation_key)
-      end)
+      |> Enum.reject(&Registry.alive?(&1.account_id, &1.subagent_id, conversation_key(&1)))
 
     {:ok, runs}
   rescue

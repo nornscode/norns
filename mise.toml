@@ -1,0 +1,5 @@
+# Not .tool-versions: Cloudflare installs everything in that file before it
+# builds the docs site, and fails on Elixir and Erlang.
+[tools]
+elixir = "1.18.4-otp-27"
+erlang = "27.3.4"

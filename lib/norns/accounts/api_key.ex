@@ -65,6 +65,9 @@ defmodule Norns.Accounts.ApiKey do
     # The key that made this one, for a creator key an app made for one of
     # its users (`mints_creator_keys`).
     field :minted_by_key_id, :id
+    # A creator key's spend caps, over every Agent it made together.
+    field :hourly_cap_usd, :decimal
+    field :daily_cap_usd, :decimal
 
     belongs_to :account, Norns.Accounts.Account
 
@@ -180,14 +183,24 @@ defmodule Norns.Accounts.ApiKey do
       bad = Enum.find(@flags, &(not is_boolean(flags[&1]))) ->
         {:error, "#{bad} must be true or false"}
 
+      not minting_valid?(scope) ->
+        {:error, "max_minted_keys must be a positive whole number and minted_daily_cap_usd a positive number"}
+
       true ->
         {:ok, agents} = agents
         on = flags |> Enum.filter(fn {_flag, v} -> v end) |> Map.new()
-        {:ok, Map.merge(%{"kind" => "api", "agents" => agents}, on)}
+        minting = if on["mints_creator_keys"], do: Map.take(scope, ["max_minted_keys", "minted_daily_cap_usd"]), else: %{}
+        {:ok, %{"kind" => "api", "agents" => agents} |> Map.merge(on) |> Map.merge(minting)}
     end
   end
 
   defp validate_kind(_scope), do: {:error, "kind must be one of: #{Enum.join(@kinds, ", ")}"}
+
+  defp minting_valid?(scope) do
+    max = Map.get(scope, "max_minted_keys")
+    cap = Map.get(scope, "minted_daily_cap_usd")
+    (is_nil(max) or (is_integer(max) and max > 0)) and (is_nil(cap) or (is_number(cap) and cap > 0))
+  end
 
   defp normalize_agents(agents) when agents in ["all", :all], do: {:ok, "all"}
 
@@ -223,6 +236,24 @@ defmodule Norns.Accounts.ApiKey do
     scope
     |> Map.put("gard_id", gard_id)
     |> Map.put("capabilities", capabilities)
+  end
+
+  @doc "Set or clear a key's spend caps. A nil cap removes it."
+  def caps_changeset(key, attrs) do
+    key
+    |> cast(attrs, [:hourly_cap_usd, :daily_cap_usd])
+    |> validate_number(:hourly_cap_usd, greater_than: 0, message: "must be more than 0")
+    |> validate_number(:daily_cap_usd, greater_than: 0, message: "must be more than 0")
+  end
+
+  @doc """
+  What a key that mints creator keys puts on each one: at most
+  `max_minted_keys` keys (default #{100}), and the daily spend cap
+  `minted_daily_cap_usd` every key it makes gets and can't be raised past
+  (none: the app sets each key's caps itself).
+  """
+  def minting_limits(%__MODULE__{scope: scope}) do
+    %{max_keys: Map.get(scope, "max_minted_keys", 100), daily_cap_usd: Map.get(scope, "minted_daily_cap_usd")}
   end
 
   @doc "A new token for the same key: its Agents and name stay, the old token stops working."
