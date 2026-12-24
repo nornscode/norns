@@ -21,6 +21,9 @@ defmodule Norns.Application do
       Norns.Workers.TaskQueue,
       Norns.Credentials.GitHubApp,
       {Task.Supervisor, name: Norns.TaskSupervisor},
+      # After the subagent supervisor and the task supervisor it starts
+      # attempts under: watches every subagent process (`docs/run-recovery.md`).
+      Norns.Subagents.Recovery,
       NornsWeb.Telemetry,
       NornsWeb.Endpoint
     ]

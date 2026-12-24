@@ -29,4 +29,6 @@ Each step is saved before the next one starts.
 
 - **A worker stops.** Its tasks go to another worker, or wait until one connects.
 - **The server restarts.** Each run is rebuilt from its event log and carries on.
+- **One run's process stops.** Norns rebuilds that run from its log within seconds, with its open question, its timer and its child runs. If it keeps stopping, the run fails with `recovery_exhausted`.
+- **A conversation runs one run at a time.** A message that arrives after a crash goes to the run that was under way.
 - **A tool call may have happened twice.** Mark the tool as a side effect and the worker skips the repeat. See [Tools](/concepts/tools/#side-effects).

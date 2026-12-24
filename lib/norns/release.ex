@@ -45,14 +45,23 @@ defmodule Norns.Release do
   end
 
   @doc """
-  End all but one active run per conversation. A dry run unless called as
-  `reconcile_active_runs(apply: true)`; run `audit_active_runs/0` first.
+  End all but one active run per conversation, as plans an operator
+  reviewed say. A dry run unless called with `apply: true` and those plans:
+
+      plans = Norns.Release.audit_active_runs()
+      Norns.Release.reconcile_active_runs(apply: true, plans: plans)
   """
   def reconcile_active_runs(opts \\ []) do
     {:ok, _} = Application.ensure_all_started(@app)
-    {:ok, report} = Norns.Runs.ActiveRuns.reconcile(opts)
-    IO.puts(inspect(report, pretty: true))
-    {:ok, report}
+    case Norns.Runs.ActiveRuns.reconcile(opts) do
+      {:ok, report} ->
+        IO.puts(inspect(report, pretty: true))
+        {:ok, report}
+
+      {:error, :plans_required} = error ->
+        IO.puts("Pass the plans you reviewed: reconcile_active_runs(apply: true, plans: audit_active_runs())")
+        error
+    end
   end
 
   @doc "Create an account with one full API key and print the key. Returns `{:ok, account, key}`."

@@ -32,7 +32,7 @@ defmodule Norns.Runs.Cancel do
   def cancel(%Runs.Run{} = run) do
     case Norns.Subagents.Registry.cancel_run(run.account_id, run) do
       :ok -> {:ok, Runs.get_run!(run.id)}
-      {:error, :not_running} -> cancel_orphan(run)
+      {:error, :not_running} -> fail_orphan(run, error())
       {:error, reason} -> {:error, reason}
     end
   end
@@ -42,9 +42,11 @@ defmodule Norns.Runs.Cancel do
   # write. A log that already has an end keeps it (`{:error, :finished}`),
   # and the run is resumed now, which brings its row and conversation in
   # line with that end rather than waiting for the next boot to.
-  defp cancel_orphan(run) do
-    error = error()
-
+  #
+  # Also how recovery fails a run it gave up on (`Norns.Subagents.Recovery`),
+  # with its own error.
+  @doc false
+  def fail_orphan(run, error) do
     payload =
       error
       |> Errors.to_metadata()

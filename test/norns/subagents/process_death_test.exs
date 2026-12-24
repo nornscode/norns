@@ -11,10 +11,10 @@ defmodule Norns.Subagents.ProcessDeathTest do
   the test worker stay up. That is the case `ResumeSubagents` does not
   cover: it runs once, at boot.
 
-  Tests tagged `:known_defect` assert the guarantee and fail on the
-  baseline (`ca78c86`). They are excluded by default; run them with
-  `mix test --only known_defect`. Untagged tests pin behaviour that already
-  holds and that a fix must keep.
+  Each test asserts the guarantee. Those under "isolated process death",
+  "competing sends" and "ownership" failed on the baseline (`ca78c86`),
+  where nothing restarted a dead process and a send after the death opened
+  a second run.
   """
 
   use Norns.DataCase, async: false
@@ -88,10 +88,19 @@ defmodule Norns.Subagents.ProcessDeathTest do
     c.id
   end
 
+  # The registry drops a dead process's name a moment after it dies, so a
+  # lookup can still return it: that is no holder either.
   defp live_run_id(ctx, key) do
     case Registry.lookup(ctx.account.id, ctx.subagent.id, key) do
-      {:ok, pid} -> SubagentProcess.get_state(pid).run_id
-      :error -> nil
+      {:ok, pid} ->
+        try do
+          SubagentProcess.get_state(pid).run_id
+        catch
+          :exit, _ -> nil
+        end
+
+      :error ->
+        nil
     end
   end
 
@@ -114,17 +123,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
   # -- Baseline facts --
 
   describe "baseline" do
-    test "a killed subagent process is not restarted and its run row stays active", ctx do
-      {run, pid} = parked_on_question(ctx, "c-baseline", "Proceed?")
-      kill(pid)
-      Process.sleep(500)
-
-      # restart: :temporary — nothing brings it back while the node is up.
-      assert Registry.lookup(ctx.account.id, ctx.subagent.id, "c-baseline") == :error
-      assert Runs.get_run!(run.id).status == "waiting"
-      assert Registry.reply_to_human(ctx.account.id, run, "yes") == {:error, :not_running}
-    end
-
     test "boot recovery re-parks the original question, and a later send answers it", ctx do
       {run, pid} = parked_on_question(ctx, "c-boot", "Proceed?")
       kill(pid)
@@ -148,7 +146,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
   # -- Guarantee 3: accepted work survives process death --
 
   describe "isolated process death (guarantee 3)" do
-    @tag :known_defect
     test "the original question is answerable again without a node restart", ctx do
       {run, pid} = parked_on_question(ctx, "c-q", "Ship it?")
       kill(pid)
@@ -164,7 +161,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
       assert event_count(run.id, "llm_request") == 2
     end
 
-    @tag :known_defect
     test "a wait keeps its original deadline", ctx do
       LLM.set_responses([wait(2), text("Woke.")])
       {:ok, run_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "Nap", conversation_key: "c-wait")
@@ -183,7 +179,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
       assert Runs.get_run!(run_id).status == "completed"
     end
 
-    @tag :known_defect
     test "a pending child keeps its identity when the parent dies", ctx do
       child = create_subagent(ctx.account, %{name: "child-agent"})
       Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{child.id}")
@@ -217,7 +212,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
   # -- Guarantee 2: one active run per conversation, owned by run ID --
 
   describe "competing sends after process death (guarantee 2)" do
-    @tag :known_defect
     test "a message after the death answers the parked run instead of opening a second", ctx do
       {run, pid} = parked_on_question(ctx, "c-send", "Proceed?")
       kill(pid)
@@ -231,7 +225,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
       assert Runs.get_run!(run.id).status == "completed"
     end
 
-    @tag :known_defect
     test "send first, then boot recovery: still one active run", ctx do
       {run, pid} = parked_on_question(ctx, "c-race-a", "Proceed?")
       kill(pid)
@@ -248,7 +241,6 @@ defmodule Norns.Subagents.ProcessDeathTest do
       assert active_runs(run.conversation_id) == [live_run_id(ctx, "c-race-a")]
     end
 
-    @tag :known_defect
     test "two senders racing recovery: one active run, owned by its ID", ctx do
       {run, pid} = parked_on_question(ctx, "c-race-b", "Proceed?")
       kill(pid)
@@ -289,27 +281,21 @@ defmodule Norns.Subagents.ProcessDeathTest do
   end
 
   describe "ownership by run ID (guarantee 2)" do
-    @tag :known_defect
-    test "a reply for a dead run does not answer a newer run's question", ctx do
+    test "a send after the death meets the dead run, so no newer run can take its answer", ctx do
       {old, pid} = parked_on_question(ctx, "c-own", "Old question?")
       kill(pid)
 
-      # A newer run takes the conversation and parks on its own question.
-      LLM.set_responses([ask("New question?")])
-      {:ok, new_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "hi", conversation_key: "c-own")
+      LLM.set_responses([text("Done.")])
+      {:ok, run_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "the answer", conversation_key: "c-own")
 
-      if new_id != old.id do
-        assert_receive {:waiting_for_user, %{question: "New question?"}}, 5000
-        before = Runs.list_events(new_id)
-
-        # The old run's reply must not land on the new run.
-        assert {:error, _} = Registry.reply_to_human(ctx.account.id, old, "answer for old")
-        assert Runs.list_events(new_id) == before
-        assert Runs.get_run!(new_id).status == "waiting"
-      end
+      # The message answered the parked run; it did not open a second one.
+      assert run_id == old.id
+      assert_receive {:completed, %{output: "Done."}}, 5000
+      assert Repo.all(from r in Run, where: r.conversation_id == ^old.conversation_id, select: r.id) == [old.id]
+      answer = old.id |> Runs.list_events() |> Enum.find(&(&1.event_type == "tool_result"))
+      assert answer.payload["content"] == "the answer"
     end
 
-    @tag :known_defect
     test "boot recovery does not skip a run because its conversation holds another", ctx do
       {old, pid} = parked_on_question(ctx, "c-skip", "Old question?")
       kill(pid)
@@ -326,6 +312,238 @@ defmodule Norns.Subagents.ProcessDeathTest do
       old = Runs.get_run!(old.id)
       assert old.status not in @active or live_run_id(ctx, "c-skip") == old.id
     end
+  end
+
+  # -- Rows recovery finds --
+
+  describe "pending rows" do
+    test "a run that died between its insert and its start is resumed and runs", ctx do
+      c = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "c-pending") |> elem(1)
+      {:ok, run} =
+        Runs.create_run(%{
+          subagent_id: ctx.subagent.id,
+          account_id: ctx.account.id,
+          conversation_id: c.id,
+          trigger_type: "message",
+          input: %{"user_message" => "Hello"},
+          status: "pending"
+        })
+
+      Runs.append_event(run, %{event_type: "run_started", source: "system"})
+
+      LLM.set_responses([text("Hi.")])
+      ResumeSubagents.resume_orphans()
+
+      assert_receive {:completed, %{output: "Hi."}}, 5000
+      assert Runs.get_run!(run.id).status == "completed"
+    end
+
+    test "a pending run with no log is retried a bounded number of times, then failed", ctx do
+      c = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "c-empty") |> elem(1)
+      {:ok, run} =
+        Runs.create_run(%{
+          subagent_id: ctx.subagent.id,
+          account_id: ctx.account.id,
+          conversation_id: c.id,
+          trigger_type: "message",
+          input: %{"user_message" => "Hello"},
+          status: "pending"
+        })
+
+      # Every resume stops at once (`{:resume_failed, :no_events}`).
+      ResumeSubagents.resume_orphans()
+
+      run = eventually(fn -> match?(%{status: "failed"}, r = Runs.get_run!(run.id)) && r end)
+      assert run.failure_metadata["error_code"] == "recovery_exhausted"
+      assert event_count(run.id, "run_failed") == 1
+      assert Registry.lookup(ctx.account.id, ctx.subagent.id, "c-empty") == :error
+    end
+  end
+
+  describe "stale active rows" do
+    test "an idle process takes up its conversation's stale run before a message", ctx do
+      LLM.set_responses([text("First.")])
+      {:ok, _} = Registry.send_message(ctx.account.id, ctx.subagent.id, "one", conversation_key: "c-stale")
+      assert_receive {:completed, %{output: "First."}}, 5000
+
+      # A run left active in the conversation, parked on a question, that
+      # the idle process here does not hold.
+      c = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "c-stale") |> elem(1)
+      stale = parked_fixture(ctx, c, "Still there?")
+
+      LLM.set_responses([text("Answered.")])
+      assert {:ok, run_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "yes", conversation_key: "c-stale")
+      assert run_id == stale.id
+      assert_receive {:completed, %{output: "Answered."}}, 5000
+      assert active_runs(c.id) == []
+    end
+
+    test "boot recovery tells the idle process on the conversation to take the run up", ctx do
+      LLM.set_responses([text("First.")])
+      {:ok, _} = Registry.send_message(ctx.account.id, ctx.subagent.id, "one", conversation_key: "c-adopt")
+      assert_receive {:completed, %{output: "First."}}, 5000
+
+      c = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "c-adopt") |> elem(1)
+      stale = parked_fixture(ctx, c, "Adopt me?")
+
+      ResumeSubagents.resume_orphans()
+      assert_receive {:waiting_for_user, %{question: "Adopt me?"}}, 5000
+      assert live_run_id(ctx, "c-adopt") == stale.id
+    end
+
+    test "two active runs in one conversation: nothing chooses, a send is busy", ctx do
+      c = Conversations.find_or_create_conversation(ctx.subagent.id, ctx.account.id, "c-dup") |> elem(1)
+      a = parked_fixture(ctx, c, "A?")
+      b = parked_fixture(ctx, c, "B?")
+
+      ResumeSubagents.resume_orphans()
+      assert {:error, :busy} = Registry.send_message(ctx.account.id, ctx.subagent.id, "hi", conversation_key: "c-dup")
+      Process.sleep(200)
+
+      assert active_runs(c.id) == [a.id, b.id]
+      assert live_run_id(ctx, "c-dup") == nil
+      assert event_count(a.id, "llm_request") == 0
+      assert event_count(b.id, "llm_request") == 0
+    end
+  end
+
+  describe "steer under the one-active-run index" do
+    setup do
+      Repo.query!(Norns.Runs.ActiveRuns.create_index_sql())
+      :ok
+    end
+
+    test "the old run ends before its successor exists, in one handover", ctx do
+      subagent = create_subagent(ctx.account, %{model_config: %{"input_policy" => "steer", "debounce_ms" => 0}})
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+
+      LLM.set_responses([{:hold, self()}, text("Steered.")])
+      {:ok, old_id} = Registry.send_message(ctx.account.id, subagent.id, "first", conversation_key: "c-steer")
+      assert_receive {:llm_held, llm}, 5000
+
+      {:ok, new_id} = Registry.send_message(ctx.account.id, subagent.id, "actually this", conversation_key: "c-steer")
+      assert new_id != old_id
+      assert_receive {:completed, %{output: "Steered."}}, 5000
+      send(llm, {:release, text("late")})
+
+      old = Runs.get_run!(old_id)
+      assert old.status == "superseded"
+      assert old.superseded_by_run_id == new_id
+      [ended] = old_id |> Runs.list_events() |> Enum.filter(&(&1.event_type == "run_superseded"))
+      assert ended.payload["superseded_by_run_id"] == new_id
+      assert Runs.get_run!(new_id).status == "completed"
+      assert Runs.get_run!(new_id).input["supersedes_run_id"] == old_id
+    end
+  end
+
+  # -- What recovery must leave alone --
+
+  describe "cancellation, pause and archive" do
+    test "a run cancelled after its process died stays cancelled", ctx do
+      {run, pid} = parked_on_question(ctx, "c-cancel", "Proceed?")
+      kill(pid)
+      {:ok, _} = Norns.Runs.Cancel.cancel(Runs.get_run!(run.id))
+      Process.sleep(300)
+
+      run = Runs.get_run!(run.id)
+      assert run.status == "failed"
+      assert run.failure_metadata["error_code"] == "cancelled"
+      assert event_count(run.id, "run_failed") == 1
+      assert active_runs(run.conversation_id) == []
+    end
+
+    test "a paused Agent's run is not recovered until the Agent resumes", ctx do
+      {:ok, agent} = Norns.Agents.create_agent(ctx.account.id, %{name: "Pausable", slug: "pausable-#{System.unique_integer([:positive])}"})
+      subagent = create_subagent(ctx.account, %{agent_id: agent.id})
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      ctx = %{ctx | subagent: subagent}
+
+      {run, pid} = parked_on_question(ctx, "c-paused", "Proceed?")
+      # Paused behind the run's back (a pause would cancel it): recovery
+      # must not bring work back for a paused Agent.
+      Repo.update_all(from(a in Norns.Agents.Agent, where: a.id == ^agent.id), set: [paused_at: DateTime.utc_now()])
+      kill(pid)
+      ResumeSubagents.resume_orphans()
+      Process.sleep(300)
+
+      assert live_run_id(ctx, "c-paused") == nil
+      assert Runs.get_run!(run.id).status == "waiting"
+
+      {:ok, _} = Norns.Agents.Control.resume(Repo.get!(Norns.Agents.Agent, agent.id))
+      ResumeSubagents.resume_orphans()
+      assert_receive {:waiting_for_user, %{question: "Proceed?"}}, 5000
+      assert live_run_id(ctx, "c-paused") == run.id
+    end
+
+    test "archiving stops the process and its run, and nothing brings them back", ctx do
+      {run, _pid} = parked_on_question(ctx, "c-archive", "Proceed?")
+      :ok = Norns.Subagents.archive(ctx.account.id, ctx.subagent.id, force: true)
+      ResumeSubagents.resume_orphans()
+      Process.sleep(300)
+
+      assert live_run_id(ctx, "c-archive") == nil
+      assert Runs.get_run!(run.id).status == "failed"
+      assert active_runs(run.conversation_id) == []
+    end
+  end
+
+  describe "node restart" do
+    test "every parked run is back within the bound, each on its own question", ctx do
+      parked = for i <- 1..3, do: parked_on_question(ctx, "c-node-#{i}", "Q#{i}?")
+
+      # The node going down: every subagent process at once.
+      for {_run, pid} <- parked, do: kill(pid)
+
+      started = System.monotonic_time(:millisecond)
+      ResumeSubagents.resume_orphans()
+      for i <- 1..3 do
+        question = "Q#{i}?"
+        assert_receive {:waiting_for_user, %{question: ^question}}, 5000
+      end
+
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      assert elapsed < 2_000, "recovery took #{elapsed} ms"
+
+      for {{run, _}, i} <- Enum.with_index(parked, 1) do
+        assert live_run_id(ctx, "c-node-#{i}") == run.id
+        assert event_count(run.id, "llm_request") == 1
+      end
+    end
+  end
+
+  defp parked_fixture(ctx, conversation, question) do
+    {:ok, run} =
+      Runs.create_run(%{
+        subagent_id: ctx.subagent.id,
+        account_id: ctx.account.id,
+        conversation_id: conversation.id,
+        trigger_type: "message",
+        input: %{"user_message" => "Ask me"},
+        status: "waiting"
+      })
+
+    Runs.append_event(run, %{event_type: "run_started", source: "system"})
+
+    Runs.append_event(run, %{
+      event_type: "llm_response",
+      source: "system",
+      payload: %{
+        "content" => "",
+        "tool_calls" => [%{"id" => "call_ask", "name" => "ask_human", "arguments" => %{"question" => question}}],
+        "finish_reason" => "tool_call",
+        "step" => 1,
+        "usage" => %{}
+      }
+    })
+
+    Runs.append_event(run, %{
+      event_type: "waiting_for_user",
+      source: "system",
+      payload: %{"tool_call_id" => "call_ask", "question" => question, "step" => 1}
+    })
+
+    run
   end
 
   # -- Fixtures for the child case (same shape as ProcessSubagentRecoveryTest) --

@@ -1,7 +1,5 @@
 # Logs from passing tests are dropped; a failing test prints its own.
-# `:known_defect` tests assert a reliability guarantee the runtime does not
-# meet yet (docs/reliability.md); run them with `mix test --only known_defect`.
-ExUnit.start(capture_log: true, exclude: [:known_defect])
+ExUnit.start(capture_log: true)
 Ecto.Adapters.SQL.Sandbox.mode(Norns.Repo, :manual)
 
 # Serverless-worker wakes go to a Req.Test plug; give it a default that

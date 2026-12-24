@@ -1,6 +1,8 @@
 defmodule Norns.Subagents.Registry do
   @moduledoc "Manages subagent process lifecycle: start, stop, lookup, resume."
 
+  require Logger
+
   alias Norns.Subagents.Process, as: SubagentProcess
 
   @doc "Start a new subagent process under the DynamicSupervisor."
@@ -10,7 +12,16 @@ defmodule Norns.Subagents.Registry do
     child_opts =
       Keyword.merge(opts, subagent_id: subagent_id, account_id: account_id, conversation_key: conversation_key)
 
-    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    start_watched(child_opts, {account_id, subagent_id, conversation_key})
+  end
+
+  # Every process the supervisor starts is watched (`Norns.Subagents.Recovery`):
+  # if it dies with its run, the run comes back.
+  defp start_watched(child_opts, key) do
+    with {:ok, pid} <- DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts}) do
+      Norns.Subagents.Recovery.watch(pid, key)
+      {:ok, pid}
+    end
   end
 
   def start_conversation(subagent_id, account_id, conversation_key, opts \\ []) do
@@ -29,7 +40,7 @@ defmodule Norns.Subagents.Registry do
         conversation_key: conversation_key
       )
 
-    DynamicSupervisor.start_child(Norns.SubagentSupervisor, {SubagentProcess, child_opts})
+    start_watched(child_opts, {account_id, subagent_id, conversation_key})
   end
 
   @doc """
@@ -44,11 +55,21 @@ defmodule Norns.Subagents.Registry do
     with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
          :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
          {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
-      SubagentProcess.send_message(
-        pid,
-        content,
-        Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
-      )
+      try do
+        SubagentProcess.send_message(
+          pid,
+          content,
+          Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
+        )
+      catch
+        # The process died before it answered (it took up the
+        # conversation's active run and failed doing it). Recovery has the
+        # run; the message was not taken. A timeout is not this: the
+        # message may yet be taken, so it exits as it always has.
+        :exit, {reason, _call} when reason != :timeout ->
+          Logger.warning("Message to #{inspect({subagent_id, conversation_key})} not taken: #{inspect(reason)}")
+          {:error, :busy}
+      end
     else
       %Norns.Agents.Agent{} -> {:error, :agent_paused}
       {:error, reason} -> {:error, reason}

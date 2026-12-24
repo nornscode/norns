@@ -115,13 +115,23 @@ defmodule Norns.Runs.ActiveRunsTest do
       assert %{keep: ^held_id, end: [stray_id]} = plan_for(c)
       assert stray_id == stray.id
 
-      assert {:ok, %{ended: [{^stray_id, :ended}]}} = ActiveRuns.reconcile(apply: true)
+      assert {:ok, %{ended: [{^stray_id, :ended}]}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       assert active_ids(c) == [held_id]
       assert SubagentProcess.get_state(pid).run_id == held_id
     end
   end
 
   describe "reconcile" do
+    test "applies only plans someone reviewed: it never picks a winner unseen", ctx do
+      c = conversation(ctx, "unseen")
+      run(ctx, c, "running")
+      run(ctx, c, "running")
+
+      before = snapshot()
+      assert {:error, :plans_required} = ActiveRuns.reconcile(apply: true)
+      assert snapshot() == before
+    end
+
     test "is a dry run unless told to apply", ctx do
       c = conversation(ctx, "dry")
       older = run(ctx, c, "running")
@@ -141,7 +151,7 @@ defmodule Norns.Runs.ActiveRunsTest do
       keep = run(ctx, c, "running")
       Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
 
-      assert {:ok, report} = ActiveRuns.reconcile(apply: true)
+      assert {:ok, report} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       refute report.dry_run?
       assert report.ended == [{a.id, :ended}, {b.id, :ended}]
       assert active_ids(c) == [keep.id]
@@ -159,7 +169,7 @@ defmodule Norns.Runs.ActiveRunsTest do
       assert types(keep.id) == ["run_started"]
 
       before = snapshot()
-      assert {:ok, %{conversations: 0, ended: [], skipped: []}} = ActiveRuns.reconcile(apply: true)
+      assert {:ok, %{conversations: 0, ended: [], skipped: []}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       assert snapshot() == before
       assert ActiveRuns.duplicate_count() == 0
     end
@@ -186,7 +196,7 @@ defmodule Norns.Runs.ActiveRunsTest do
       keep = run(ctx, c, "running")
       {:ok, _} = Runs.append_event(older, %{event_type: "run_completed", source: "system", payload: %{"output" => "ok"}})
 
-      assert {:ok, %{ended: [{id, :row_aligned}]}} = ActiveRuns.reconcile(apply: true)
+      assert {:ok, %{ended: [{id, :row_aligned}]}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       assert id == older.id
 
       older = Runs.get_run!(older.id)
@@ -202,7 +212,7 @@ defmodule Norns.Runs.ActiveRunsTest do
       run(ctx, c, "running")
 
       before = for r <- done, do: {Runs.get_run!(r.id), types(r.id)}
-      assert {:ok, %{ended: [_]}} = ActiveRuns.reconcile(apply: true)
+      assert {:ok, %{ended: [_]}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       assert (for r <- done, do: {Runs.get_run!(r.id), types(r.id)}) == before
     end
   end
@@ -268,7 +278,7 @@ defmodule Norns.Runs.ActiveRunsTest do
     error = assert_raise Postgrex.Error, fn -> Repo.transaction(fn -> Repo.query!(ActiveRuns.create_index_sql()) end) end
     assert error.postgres.code == :unique_violation
 
-    {:ok, _} = ActiveRuns.reconcile(apply: true)
+    {:ok, _} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
     assert %Postgrex.Result{} = Repo.query!(ActiveRuns.create_index_sql())
     refute ActiveRuns.invalid_index?()
   end
@@ -278,5 +288,21 @@ defmodule Norns.Runs.ActiveRunsTest do
     assert [{Norns.Repo.Migrations.OneActiveRunPerConversation, _}] = Code.compile_file(path)
     refute File.exists?(Path.join(:code.priv_dir(:norns), "repo/migrations/one_active_run_per_conversation.exs"))
     assert Path.wildcard(Path.join(:code.priv_dir(:norns), "repo/migrations/*one_active_run*")) == []
+  end
+
+  test "the release tasks print the audit and refuse to apply without reviewed plans", ctx do
+    c = conversation(ctx, "release")
+    older = run(ctx, c, "running")
+    run(ctx, c, "running")
+
+    output = ExUnit.CaptureIO.capture_io(fn -> send(self(), {:plans, Norns.Release.audit_active_runs()}) end)
+    assert output =~ "1 conversation(s) with more than one active run"
+    assert_received {:plans, plans}
+
+    ExUnit.CaptureIO.capture_io(fn -> assert {:error, :plans_required} = Norns.Release.reconcile_active_runs(apply: true) end)
+    assert Runs.get_run!(older.id).status == "running"
+
+    ExUnit.CaptureIO.capture_io(fn -> assert {:ok, %{ended: [_]}} = Norns.Release.reconcile_active_runs(apply: true, plans: plans) end)
+    assert Runs.get_run!(older.id).status == "failed"
   end
 end

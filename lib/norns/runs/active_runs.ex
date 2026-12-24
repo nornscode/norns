@@ -8,17 +8,17 @@ defmodule Norns.Runs.ActiveRuns do
   the rule, `audit/0` finds the conversations with more than one active run
   and `reconcile/1` ends all but one of them.
 
-  Reconciling is a dry run unless called with `apply: true`. For each
-  conversation it keeps one run:
+  The audit proposes, per conversation, one run to keep:
 
     1. the run a live subagent process holds, if any;
     2. else the newest `running` or `waiting` run;
     3. else the newest run (all `pending`).
 
-  Every other run is ended with a `run_failed` event, policy code
-  `orphaned_duplicate`, in one transaction with its row, under the run's
-  append lock. Before it writes, it reads the row and log again under that
-  lock and leaves the run alone when:
+  Reconciling is a dry run unless called with `apply: true` and the plans an
+  operator reviewed (`plans:`); nothing chooses a winner unseen. Applied,
+  every other run is ended with a `run_failed` event, policy code
+  `orphaned_duplicate`, through `Runs.end_run/4`. It leaves a run alone
+  when:
 
     * the row is already terminal (someone else ended it): `:already_ended`;
     * a live process now holds it: `:live_owner`;
@@ -26,24 +26,17 @@ defmodule Norns.Runs.ActiveRuns do
       line with that end and no event is written (`:row_aligned`).
 
   So a second reconcile changes nothing, and a run is never ended twice.
-
-  The terminal write follows the `Runs.end_run/4` contract from the
-  durable-transitions work (event and row in one transaction, the first end
-  wins); it moves onto that function once it is on main.
   """
 
   import Ecto.Query
 
   alias Norns.Repo
   alias Norns.Runs
-  alias Norns.Runs.{Run, RunEvent}
+  alias Norns.Runs.Run
   alias Norns.Runtime.{Errors, Events, EventValidator}
   alias Norns.Subagents.Registry
 
   @active ["pending", "running", "waiting"]
-  @terminal_events ["run_completed", "run_failed", "run_superseded"]
-  # Same namespace as `Runs.append_event/2`.
-  @append_lock_class 7_301
 
   @index "runs_one_active_per_conversation"
   @message "Ended by reconciliation: another run is active in this conversation"
@@ -97,8 +90,10 @@ defmodule Norns.Runs.ActiveRuns do
   def duplicate_count, do: length(duplicate_conversation_ids())
 
   @doc """
-  End the duplicates `audit/0` finds, or those in `plans:` (an earlier
-  audit). A dry run unless `apply: true`.
+  End the duplicates in `plans:`, the result of an earlier `audit/0` that
+  someone reviewed. Without `apply: true` it is a dry run, and audits
+  afresh when given no plans; `apply: true` without plans is
+  `{:error, :plans_required}`.
 
   Returns `{:ok, %{dry_run?, conversations, ended, skipped}}`: `ended` and
   `skipped` are `{run_id, reason}` lists; a dry run lists what it would end
@@ -106,10 +101,18 @@ defmodule Norns.Runs.ActiveRuns do
   """
   def reconcile(opts \\ []) do
     apply? = Keyword.get(opts, :apply, false)
-    # The plans an operator reviewed in a dry run, to apply exactly those;
-    # every run in them is read again before it is ended.
-    plans = Keyword.get_lazy(opts, :plans, &audit/0)
 
+    # Applying ends runs, so it takes the plans an operator reviewed in a
+    # dry run and applies exactly those: no winner is chosen unseen. Every
+    # run in them is read again before it is ended.
+    case {apply?, Keyword.fetch(opts, :plans)} do
+      {true, :error} -> {:error, :plans_required}
+      {_, {:ok, plans}} -> run_plans(plans, apply?)
+      {false, :error} -> run_plans(audit(), false)
+    end
+  end
+
+  defp run_plans(plans, apply?) do
     {ended, skipped} =
       for plan <- plans, run_id <- plan.end, reduce: {[], []} do
         {ended, skipped} ->
@@ -220,52 +223,53 @@ defmodule Norns.Runs.ActiveRuns do
   end
 
   # A process that resumes the run between the check above and this write
-  # finds an ended log (the durable-transitions resume settles it) rather
-  # than an active run under it.
+  # finds an ended log and settles on it (`Process.settle_ended_run`)
+  # rather than running on under an ended row.
   defp end_unheld(run_id, keep_id) do
-    result =
-      Repo.transaction(fn ->
-        Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@append_lock_class, run_id])
-        run = Repo.get!(Run, run_id) |> Repo.preload(:conversation)
+    run = Repo.get!(Run, run_id)
 
-        cond do
-          run.status not in @active ->
-            {:skip, :already_ended}
+    # Every end since `Runs.end_run/4` logs its event with its row, so a run
+    # ended after this read is caught there as `:ended`.
+    if run.status in @active, do: end_active(run, keep_id), else: {:skip, :already_ended}
+  end
 
-          ended = terminal_event(run.id) ->
-            {:ok, _} = Runs.update_run(run, terminal_attrs(ended))
-            {:ok, :row_aligned, nil}
+  defp end_active(run, keep_id) do
+    run_id = run.id
 
-          true ->
-            payload =
-              error()
-              |> Errors.to_metadata()
-              |> Map.put("retry_decision", "terminal")
-              |> Map.put("kept_run_id", keep_id)
+    payload =
+      error()
+      |> Errors.to_metadata()
+      |> Map.put("retry_decision", "terminal")
+      |> Map.put("kept_run_id", keep_id)
 
-            {:ok, event} = Events.run_failed(payload)
-            {:ok, _} = Runs.append_event(run, event)
+    {:ok, event} = Events.run_failed(payload)
+    attrs = %{status: "failed", failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())}
 
-            {:ok, run} =
-              Runs.update_run(run, %{
-                status: "failed",
-                failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())
-              })
-
-            {:ok, :ended, run}
-        end
-      end)
-
-    case result do
-      {:ok, {:ok, :ended, run}} ->
-        notify(run)
+    # `Runs.end_run/4` holds the run's append lock to the commit; the row is
+    # read again under it, so a run ended since the audit is left alone.
+    case Runs.end_run(run, event, attrs, fn _ended -> :ok end) do
+      {:ok, :ok} ->
+        notify(Repo.get!(Run, run_id))
         {:ok, :ended}
 
-      {:ok, {:ok, reason, _}} ->
-        {:ok, reason}
+      {:error, :ended} ->
+        align_row(run_id)
 
-      {:ok, {:skip, reason}} ->
+      {:error, reason} ->
         {:skip, reason}
+    end
+  end
+
+  # The log already has an end: the row follows it, and nothing is written
+  # to the log. A row already terminal is left as it is.
+  defp align_row(run_id) do
+    run = Repo.get!(Run, run_id)
+
+    if run.status in @active do
+      {:ok, _} = Runs.end_run(run, nil, Runs.terminal_attrs(Runs.terminal_event(run_id)))
+      {:ok, :row_aligned}
+    else
+      {:skip, :already_ended}
     end
   end
 
@@ -277,22 +281,4 @@ defmodule Norns.Runs.ActiveRuns do
     Phoenix.PubSub.broadcast(Norns.PubSub, "agent:#{run.subagent_id}", {:error, notification})
     Runs.broadcast_activity(run, :error)
   end
-
-  defp terminal_event(run_id) do
-    Repo.one(
-      from e in RunEvent,
-        where: e.run_id == ^run_id and e.event_type in @terminal_events,
-        order_by: [asc: e.sequence],
-        limit: 1
-    )
-  end
-
-  defp terminal_attrs(%RunEvent{event_type: "run_completed", payload: p}),
-    do: %{status: "completed", output: Norns.Runtime.Content.to_column(p["output"]), failure_metadata: %{}}
-
-  defp terminal_attrs(%RunEvent{event_type: "run_failed", payload: p}),
-    do: %{status: "failed", failure_metadata: Map.put(p, "schema_version", EventValidator.schema_version())}
-
-  defp terminal_attrs(%RunEvent{event_type: "run_superseded", payload: p}),
-    do: %{status: "superseded", superseded_by_run_id: p["superseded_by_run_id"]}
 end

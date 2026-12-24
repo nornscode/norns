@@ -1,20 +1,21 @@
 # Run recovery: one active run per conversation, and work that survives process death
 
-Stage one of guarantees 2 and 3 in the reliability contract (`docs/reliability.md`
-on the review thread). This stage adds tests and a design only: no runtime change
-and no migration. The runtime half touches `Norns.Subagents.Process`, which the
-durable-transitions work also changes, so it waits for that contract.
+Guarantees 2 and 3 of the reliability contract (`docs/reliability.md` on the
+review thread). It builds on the terminal-write API from #207
+(`docs/terminal-writes.md`).
 
-Baseline: `ca78c86`. Tests: `test/norns/subagents/process_death_test.exs`.
-The tests tagged `:known_defect` assert the guarantee and fail on the baseline.
-They are excluded by default (`test/test_helper.exs`). Run them with
-`mix test test/norns/subagents/process_death_test.exs --include known_defect`.
+Tests: `test/norns/subagents/process_death_test.exs` (process death, races,
+ownership, pause, archive, cancellation, steer) and
+`test/norns/runs/active_runs_test.exs` (audit, reconciliation, index). Both
+run in the default suite.
 
 ## What the baseline does
 
 Each test kills one supervised subagent process with `:kill` while the node, the
-database and the test worker stay up. The results were the same on seeds 0, 1
-and 2: the 3 untagged tests pass and the 8 `:known_defect` tests fail.
+database and the test worker stay up. On the baseline, with seeds 0, 1 and 2,
+the 3 tests that pinned existing behaviour passed and the 8 that asserted
+the guarantees failed. With this change they all pass, the first one in its
+inverted form: the killed process now comes back.
 
 | Test | Observed on `ca78c86` |
 |---|---|
@@ -34,8 +35,8 @@ and 2: the 3 untagged tests pass and the 8 `:known_defect` tests fail.
 
 1. **Nothing recovers a run while the node is up.** `Process` is
    `restart: :temporary` (`process.ex:7`). `ResumeSubagents.resume_orphans/0`
-   runs once, from `Application.start/2`. Today, recovery takes as long as the
-   wait for the next deploy or reboot.
+   ran once, from `Application.start/2`, so recovery waited for the next
+   deploy or reboot.
 2. **A fresh process ignores the active run.** `Registry.ensure_started/4`
    starts an idle process from the conversation row. `init/1` never asks the
    database whether the conversation has a run that is `pending`, `running` or
@@ -72,200 +73,143 @@ Replay also keeps a pending launch's `child_run_id` and reattaches to that
 child (`ProcessSubagentRecoveryTest`). The defect is only that nothing resumes
 the process.
 
-## Minimal design
+## What is built
 
-### A. Constraint: one active run per conversation
+**Recovery while the node is up.** `Norns.Subagents.Recovery` monitors every
+process `Registry` starts. Processes stay `restart: :temporary`, because a
+supervisor restart reuses the first child spec, and a run that crashes on
+every resume would trip the supervisor's restart intensity and take every
+other subagent process down with it. On an exit other than `:normal` or a
+shutdown, it resumes the conversation's active run after the next delay in
+`backoff_ms`. The defaults are 0 s, 1 s, 5 s, 30 s and 120 s. One more death
+within `window_ms` (15 minutes) fails the run as `recovery_exhausted` through
+`Runs.Cancel.fail_orphan/2`. Every `sweep_ms` (60 s) it runs
+`resume_orphans/0`, which catches a death it missed. Attempts run as tasks,
+so the watcher never blocks on the database. Settings live under
+`config :norns, Norns.Subagents.Recovery`.
 
-```sql
-CREATE UNIQUE INDEX CONCURRENTLY runs_one_active_per_conversation
-  ON runs (conversation_id)
-  WHERE status IN ('pending', 'running', 'waiting');
-```
+**A process takes up its conversation's active run.** When a process starts
+without a run to resume, `init/1` looks for the conversation's active run
+and resumes it. An idle process that receives a message while its
+conversation has an active run it does not hold resumes that run first. The
+message comes back to it after the resume's continues, so it lands on that
+run as it would on the run's own process: a parked question takes it as its
+answer, a working run applies its input policy, and a launch or trigger is
+busy. This is why a send racing a resume is harmless, whichever starts the
+process.
 
-* Rows with a NULL `conversation_id` (from before conversations) are outside
-  the index. Every current writer sets a conversation: `start_run` loads one
-  first, and fork makes a unique one.
-* Add `unique_constraint(:conversation_id, name: :runs_one_active_per_conversation)`
-  to `Run.changeset/2`. `start_run/3` then turns the violation into
-  `{:error, :busy}` instead of crashing on the match.
-* Reorder steer so the old run is marked `superseded` before the new run is
-  inserted. Wrap both in one `Repo.transaction` so they commit together.
-  Superseded-by needs the successor's ID, so update `superseded_by_run_id`
-  after the insert, inside the same transaction.
+**Boot recovery and the sweep work run by run.** They include `pending`
+runs, which are moved to `running` when they resume. A process counts as
+holding a run only if it holds that run ID. An idle process on the
+conversation gets `{:adopt, run_id}`.
 
-**Existing rows.** Production may already have duplicates, from the races above.
-The migration must not decide which run wins, so release it in two steps:
+**Nothing chooses a winner.** Several places can meet a conversation with
+more than one active run:
 
-1. A release task (`Norns.Release.reconcile_active_runs/0`, dry-run by default)
-   lists every conversation with more than one active row. For each one it
-   keeps the run a live process holds, or else the newest. Each other row gets
-   a `run_failed` event with policy code `orphaned_duplicate`, metadata
-   recording the run it lost to, and the usual failure notifications, the same
-   path `Runs.Cancel.cancel_orphan/1` uses. Run it with the dry-run output
-   reviewed first.
-2. The migration counts the duplicates. If any remain, it raises with the
-   count and the query below, so a deploy cannot half-apply.
+* `Process` refuses to take any of them up, and a send is `busy`.
+* `Recovery` and `resume_orphans/0` log the runs and resume none of them.
+* `ActiveRuns.reconcile/1` applies only `plans:` an operator reviewed in a
+  dry run. `apply: true` without plans returns `{:error, :plans_required}`.
+  It ends losers through `Runs.end_run/4`. It skips a row that is already
+  terminal and a run a live process holds, and it brings a row in line with
+  an end already in its log.
 
-```sql
-SELECT conversation_id, array_agg(id ORDER BY id), array_agg(status ORDER BY id)
-FROM runs WHERE status IN ('pending','running','waiting') AND conversation_id IS NOT NULL
-GROUP BY conversation_id HAVING count(*) > 1;
-```
+**Atomic steer.** `steer_over/4` reserves the successor's id, then, in one
+transaction:
 
-Use `CONCURRENTLY` (with `@disable_ddl_transaction` and `@disable_migration_lock`).
-Then the build does not lock `runs` for writes.
+1. ends the old run with `end_run`, naming the successor;
+2. inserts the successor under the reserved id;
+3. sets the old run's `superseded_by_run_id`.
 
-### B. A process adopts the conversation's active run (touches `process.ex`)
+The broadcasts follow the commit. A conflict or an old run that has already
+ended rolls the whole transaction back, and the message falls back to queue
+(`supersede_failed`). `supersede_allowed/1` also refuses when another run is
+active, so the fallback happens before the supersede changes any state.
 
-In `init/1`, when there is no `resume_run_id`, load the conversation and look
-for its active run (`Runs.active_run(conversation_id)`, served by the partial
-index). If one exists, continue with `{:resume, id}`, exactly as boot recovery
-does. `handle_continue` runs before the process takes any call, so a send
-that started the process meets the resumed state:
+**Competing starts.** `start_run/3` returns `{:error, :busy}` when the
+insert fails on the index (`ActiveRuns.conflict?/1`). It no longer crashes
+on `{:ok, run} =`. If a process dies during the call, `Registry.send_message/4`
+returns `busy` instead of crashing the caller. A timeout still exits, because
+the message may yet be taken.
 
-* a parked run takes the message as its answer (the documented policy for a
-  person's message while `ask_human` is open);
-* a working run applies its input policy (`queue`, `steer` or `interrupt`);
-* launches, triggers and notices are still refused as `:busy`.
+**Pause and archive.** Pause and archive cancel their runs, and that is
+unchanged. Recovery and boot never resume a run whose subagent is archived
+or whose Agent is paused. Such a run waits until the Agent resumes, and the
+next sweep picks it up. A shutdown from `stop_all` is not a death.
 
-This one change makes `ensure_started` safe, and makes resume and send race
-harmlessly. Whichever starts the process, the process holds the original run.
+**Timers, child runs and cancellation** need nothing new. A resume keeps a
+wait's deadline and a pending child's ID (`Replay`). A cancel during the
+recovery gap fails the orphan through `end_run`, and the attempt that
+follows finds no active run.
 
-### C. Address by run ID (touches `process.ex` and `Registry`)
+## Index rollout (staged)
 
-`reply_to_human`, `credential_connected` and `cancel` take the run ID, and the
-process answers only for `state.run.id`. A mismatch returns
-`{:error, :not_waiting}` and writes nothing. Agree the exact error with the
-guarantee 1 owner. Their stale-reply rules sit on the same call.
+Tests build the index `runs_one_active_per_conversation` inside their own
+sandbox transaction. The full suite also passed with the index built on the
+throwaway test database. The only failures were the fixtures that must
+create duplicates. The migration stays in `priv/repo/staged_migrations/` for
+two reasons:
 
-### D. Recovering while the node is up (outside `process.ex`)
+* An existing database may hold duplicates, and the rollout must not choose
+  a winner for them unseen.
+* During a rolling deploy, a node still running the old steer would crash
+  on the index.
 
-Keep `restart: :temporary`. A `:transient` restart would reuse the original
-child spec, and a crash loop would trip the `DynamicSupervisor`'s restart
-intensity, killing every subagent process. Add a small `Norns.Subagents.Recovery`
-GenServer instead:
+### Deployment order
 
-* `Registry.start_subagent/3` and `resume_subagent/4` register each new pid
-  with it, and it monitors them.
-* On `:DOWN` with a reason other than `:normal` or `:shutdown`, or `{:shutdown, _}`
-  (`stop_all`, archive), it schedules a resume of that conversation's active
-  run. It starts at 0 ms and backs off up to about 30 s. After N attempts per
-  run within a window, it fails the run `terminal` with code
-  `recovery_exhausted`, so a poison run ends instead of looping.
-* Every 60 s, a sweep runs `resume_orphans/0`, which catches a missed `:DOWN`
-  (for example after the watcher itself restarted).
+1. **Deploy this change.** It has no schema change. Recovery, adoption,
+   atomic steer and busy handling all work without the index.
+2. **Audit.** Run `plans = Norns.Release.audit_active_runs()`, which is
+   read-only, and review each conversation's proposed keeper.
+3. **Reconcile.** Run
+   `Norns.Release.reconcile_active_runs(apply: true, plans: plans)`. Repeat
+   steps 2 and 3 until the audit is empty. This change creates no new
+   duplicates, so the audit stays empty once every node runs this code.
+4. **Promote the index.** In a later deploy, generate a migration with
+   `mix ecto.gen.migration one_active_run_per_conversation` and copy in the
+   body of the staged file. Its `up` refuses to run while duplicates exist,
+   drops an invalid index left by a failed concurrent build, and builds the
+   index `CONCURRENTLY`.
 
-`resume_orphans/0` changes as follows:
+## Dependencies
 
-* include `pending`;
-* check the holder by run (`get_state(pid).run_id == run.id`), not by
-  conversation;
-* treat `{:already_started, pid}` as success when that pid holds the run;
-* once A exists, never meet two candidates in one conversation.
-
-Expected recovery time is the backoff (about 0 s for a first death), and
-at most the sweep interval if a `:DOWN` is missed. The tests should assert
-under 3 s.
-
-### What stays as it is
-
-Input policies are unchanged. A message to a conversation that is working is
-still taken in, steered or refused by the same rules. The only difference is
-that the run it meets is the durable one, not a fresh idle process.
-
-## Built so far (wave 1: database and reconciliation)
-
-* `Norns.Runs.ActiveRuns` contains the duplicate audit, the reconcile, the
-  index SQL and `conflict?/1`. `audit/0` is read-only. `reconcile/1` is a dry
-  run unless called with `apply: true`. It also accepts `plans:` from an
-  earlier audit, so an operator applies exactly what they reviewed. The run
-  it keeps is chosen in this order: the run a live process holds, then the
-  newest `running` or `waiting` run, then the newest run. `pending` runs
-  count as active. Each other run is ended with a `run_failed` event (code
-  `orphaned_duplicate`, recording `kept_run_id`), written in one transaction
-  with its row under the run's append lock. It notifies only in-node
-  listeners: no webhooks and no connection replies.
-* Guards, re-checked before each write:
-  * A run whose row is already terminal is skipped as `:already_ended`.
-  * A run held by a live process, or by one that does not answer, is
-    skipped as `:live_owner`. This check runs outside the lock, because the
-    holder may itself be waiting on that lock.
-  * A run whose log already ended under an active row gets its row brought
-    in line, with no second event (`:row_aligned`).
-  * Applying a second time changes nothing.
-* `Norns.Release.audit_active_runs/0` and `reconcile_active_runs/1` are the
-  operator entry points.
-* `Run.changeset/2` has a `unique_constraint` on the index. It is inert until
-  the index exists.
-* The migration is in `priv/repo/staged_migrations/`, outside the migrations
-  path, so neither `mix ecto.migrate` nor `Release.migrate/0` runs it. It
-  refuses to run while duplicates remain, drops an invalid index left by a
-  failed concurrent build, and builds the index `CONCURRENTLY`.
-* Tests are in `test/norns/runs/active_runs_test.exs` and run on disposable
-  fixtures. Tests that need the index build it inside their own sandbox
-  transaction.
-
-**Why the index is staged.** I built the index on the local test database
-and ran the full suite against it. Three steer tests in
-`process_steer_test.exs` crash with a `MatchError` in `start_run/3`, because
-the successor insert hits the constraint. The other failures were the
-ActiveRuns fixtures, which need duplicates to exist. The index was dropped
-again afterwards.
-
-**Terminal-write contract.** The durable-transitions worktree has
-`Runs.end_run/4` uncommitted. It appends the event and updates the row in one
-transaction under the append lock, refuses a second end with
-`{:error, :ended}`, and handles a row-only write with `event: nil` using
-`terminal_attrs/1`. Reconcile mirrors that contract in private functions.
-Once `end_run/4` and `terminal_event/1` are on main, those functions should
-be replaced with calls to them.
-
-## Deployment order
-
-1. **This change: ActiveRuns, release tasks, changeset constraint.** No
-   schema change and no behaviour change. It can ship on its own.
-2. **Audit.** Run `bin/norns eval 'Norns.Release.audit_active_runs()'` and
-   review the output. It is read-only. Then run the dry-run reconcile.
-3. **Prerequisites in `process.ex`** (after durable transitions):
-   * Steer writes the old run's `superseded` status before it inserts the
-     successor, in one transaction, then sets `superseded_by_run_id`.
-   * `start_run/3` answers `{:error, :busy}` when `ActiveRuns.conflict?/1`
-     is true, instead of crashing on `{:ok, run} =`.
-   * The steer tests pass with the index built.
-   * `Runs.end_run/4` lands. Resume settles a run whose log has ended, which
-     covers a process resuming a run between reconcile's live-owner check
-     and its write.
-4. **Reconcile.** Run `reconcile_active_runs(apply: true)` and repeat it
-   until it reports nothing to do. Run it in the same deploy window as step 5,
-   because the runtime can create new duplicates until the index exists.
-5. **Index.** Move the staged migration into `priv/repo/migrations/` with a
-   fresh timestamp and deploy. The migration refuses to run if step 4 left
-   any duplicates.
-6. **Next stage.** Have the process adopt the conversation's active run (B),
-   address runs by ID (C, with guarantee 1), and add the recovery watcher
-   and sweep (D). As each fix lands, remove `:known_defect` from the tests
-   it makes pass. Add a node-restart test that records recovery time.
+* #207 (`Runs.end_run/4`, `terminal_event/1`, `terminal_attrs/1`) is
+  merged, and everything here uses it.
+* The approval-integrity branch (guarantee 1) makes `reply_to_human` and
+  `credential_connected` check the run ID inside the process. This change
+  does not touch those calls. After a death, the next message now meets the
+  original run, so a newer run cannot exist to take its answer. A reply
+  naming a run that the conversation has moved past is still refused only
+  once that branch lands.
+* Idle eviction belongs to the lifecycle work (guarantee 7). A process
+  stopped deliberately exits with a shutdown, which recovery ignores. An
+  eviction must stop processes that way, not kill them.
 
 ## Risks and open questions
 
-* **Archive.** `Registry.stop_all/2` stops the processes but leaves their runs
-  active, so boot recovery resumes runs of an archived subagent. That is
-  guarantee 4 or 6 territory. It needs to settle with A, or the reconcile
-  task will keep finding these rows.
-* **NULL conversation.** `Registry.conversation_key_for/1` maps a NULL
-  `conversation_id` to `"default"`, which can collide with a real `"default"`
-  conversation. Legacy rows only, but recovery could pair the wrong run and
-  process.
-* **Window between reconcile and index.** The runtime can create a new
-  duplicate after step 4. The migration then refuses to run, so the deploy
-  fails safe, but steps 4 and 5 still need to be close together.
-* **Backstop limits.** A constraint violation in `start_run` becomes `:busy`,
-  so a caller that retried forever would now see `409` where it used to get a
-  duplicate run. That is intended, but API clients should know.
-* **A loser's effects.** A duplicate failed by reconcile may have dispatched
-  tool calls. Its `run_failed` must not re-dispatch them, and it does not,
-  because reconcile writes no tool events.
-* **Not covered yet.** Node restart with recovery-time measurement. Death during
-  `awaiting_llm` with a late `task_result` (guarantee 7 overlap). Death
-  mid-debounce. Steer racing a resume. Two nodes, which is out of scope for the
-  single-node contract.
+* **Effects in a resumed step.** A run resumed after its process died
+  re-dispatches the calls still open in its log. A worker that deduplicates
+  by idempotency key answers a repeated call without redoing it. Any other
+  worker may perform the call twice (guarantee 5, `docs/terminal-writes.md`).
+* **An LLM call lost in the death.** The answer to a model call that was out
+  when the process died arrives for a dead process and is dropped, so the
+  resumed run calls the model again. Usage for the dropped answer is not
+  logged (guarantee 7).
+* **Interjections when a start is refused.** If a run ends with words said
+  into it, and its successor's start is refused because another run is
+  active, those words are dropped with a warning. The other run's log keeps
+  only what was said into it. This needs a stale or duplicate row to happen.
+* **Rows without a conversation.** `Registry.conversation_key_for/1` maps a
+  NULL `conversation_id` to `"default"`, which can collide with a real
+  `"default"` conversation. Only legacy rows have a NULL conversation. They
+  are outside the index and the audit.
+* **The backstop answers `busy`.** A caller racing another start in the
+  same conversation now gets `busy` (409), where it used to get a duplicate
+  run.
+* **Two nodes.** Recovery and the registry are per node. The single-node
+  contract does not cover two nodes, and the index is the only cross-node
+  guard.
+* **Not covered yet.** A real node restart, which the tests stand in for by
+  killing every process and running `resume_orphans/0` (recovery of 3 parked
+  runs is asserted under 2 s). Also a death during the debounce window, and
+  a steer racing a resume.

@@ -29,6 +29,9 @@ defmodule Norns.TestSandbox do
   # Only safe for sync tests: no other test is running, so every subagent
   # process and background task belongs to the test that just finished.
   defp stop_app_processes do
+    # Deaths and attempts from this test are no business of the next.
+    Norns.Subagents.Recovery.reset()
+
     for {_, pid, _, _} <- DynamicSupervisor.which_children(Norns.SubagentSupervisor),
         is_pid(pid) do
       # Suspend first so the process stops between callbacks, never in
