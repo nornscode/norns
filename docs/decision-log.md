@@ -44,6 +44,16 @@ partial unique index that enforces the rule is staged in
 `priv/repo/staged_migrations/` until existing duplicates are reconciled
 (`docs/run-recovery.md`).
 
+A process owns a run by claiming its ID in the registry. An end for a run
+with no process checks that claim under the run's lock, so an orphan cancel
+and a resume cannot both win. Every resume by ID passes one gate for
+pause, archive and duplicates, including a parent bringing back its child.
+A steer's whole handover, every message included, commits together, and its
+side effects wait for the commit. A send whose process dies mid-call is
+`indeterminate`, not `busy`. Fresh conversation keys are UUIDs, never a
+counter that restarts with the VM. The audit and reconcile run only on the
+live node: `bin/norns eval` would boot a second runtime.
+
 ### A run's end is one write, and the log's end wins (built 2026-12-22)
 
 A run's end used to be two writes: the terminal event, then the row. A

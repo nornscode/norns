@@ -133,6 +133,14 @@ defmodule Norns.Runs do
     |> Repo.insert()
   end
 
+  @doc """
+  Take the run's append lock until the transaction this runs in commits.
+  Every write to the run's log takes it; so does `end_run/4`, and so do the
+  two sides that decide who owns an active run (`Norns.Runs.Cancel.end_orphan/3`
+  and a process taking the run up), which is what keeps them apart.
+  """
+  def lock_run!(run_id), do: Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@append_lock_class, run_id])
+
   @doc "A fresh run id from the table's sequence, for `create_run(attrs, id: id)`."
   def reserve_run_id do
     %{rows: [[id]]} = Repo.query!("SELECT nextval(pg_get_serial_sequence('runs', 'id'))")

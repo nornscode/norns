@@ -99,9 +99,39 @@ busy. This is why a send racing a resume is harmless, whichever starts the
 process.
 
 **Boot recovery and the sweep work run by run.** They include `pending`
-runs, which are moved to `running` when they resume. A process counts as
-holding a run only if it holds that run ID. An idle process on the
+runs, which are moved to `running` when they resume. An idle process on the
 conversation gets `{:adopt, run_id}`.
+
+**A run is owned by the process that claimed it.** A process claims a run
+(`Registry.claim_run/1`, a `{:run, run_id}` key in the subagent registry)
+before it starts or resumes it, and holds one claim at a time. A resume
+claims the run first, then reads its log's end under the run's lock. Every
+end for a run with no process (`Runs.Cancel.end_orphan/3`: an orphan cancel,
+`recovery_exhausted`, reconcile) checks the claim under that same lock.
+So either the end sees the claim and leaves the run to its process, or the
+resume sees the end and settles. A stale `pending` to `running` update
+cannot bring a failed row back. Boot, the sweep and reconcile read the
+claim from the registry and never call a process that may be busy.
+
+**One gate for every resume.** `Recovery.gate/1` refuses a run whose
+subagent is archived, whose Agent is paused, or whose conversation has more
+than one active run. A run whose log already ended always passes, because
+the process only settles it. `Registry.resume_subagent/4` applies the gate,
+so boot, the sweep, the watcher and a parent bringing back its child all
+pass it. Adoption applies it too. A parent whose child is gated waits on
+that child, which is left as it is.
+
+**Fresh conversation keys.** A send without a key, a fork, a child launch
+and a goal's runs each make a new conversation. Its key ends in a random
+UUID (`Conversations.fresh_key/1`). It no longer ends in this VM's
+`System.unique_integer`, which starts again after a restart. With adoption,
+a reused `run_N` key would have answered an unrelated parked run, and a
+fork would have overwritten an earlier fork's history.
+
+**Forks are published whole.** A fork's conversation, run, `run_started`
+and first checkpoint commit in one transaction. A sweep never sees a fork
+without its history. If the sweep starts the fork's process first, the fork
+counts that process as its own run going.
 
 **Nothing chooses a winner.** Several places can meet a conversation with
 more than one active run:
@@ -110,27 +140,38 @@ more than one active run:
 * `Recovery` and `resume_orphans/0` log the runs and resume none of them.
 * `ActiveRuns.reconcile/1` applies only `plans:` an operator reviewed in a
   dry run. `apply: true` without plans returns `{:error, :plans_required}`.
-  It ends losers through `Runs.end_run/4`. It skips a row that is already
-  terminal and a run a live process holds, and it brings a row in line with
-  an end already in its log.
+  The audit lists rows whose log already ended under `align`. They are
+  never kept, so they cannot cost the one run still under way. On apply,
+  each plan first aligns those rows, then reads its keeper again. A keeper
+  that ended after the audit makes the plan stale, and the plan ends
+  nothing. Losers end through `Cancel.end_orphan/3`, which skips a run a
+  process has claimed.
 
-**Atomic steer.** `steer_over/4` reserves the successor's id, then, in one
+**Atomic steer.** `supersede/4` reserves the successor's id, then, in one
 transaction:
 
-1. ends the old run with `end_run`, naming the successor;
-2. inserts the successor under the reserved id;
-3. sets the old run's `superseded_by_run_id`.
+1. logs a result for each tool call left open and saves the history;
+2. ends the old run with `end_run`, naming the successor;
+3. inserts the successor under the reserved id, then logs every message it
+   carries beyond its first;
+4. sets the old run's `superseded_by_run_id`.
 
-The broadcasts follow the commit. A conflict or an old run that has already
-ended rolls the whole transaction back, and the message falls back to queue
-(`supersede_failed`). `supersede_allowed/1` also refuses when another run is
-active, so the fallback happens before the supersede changes any state.
+Only after the commit does it cancel the old run's timer, drop its queued
+calls and broadcast. A conflict, or an old run that has already ended,
+rolls the whole transaction back. The process is left as it was, still
+holding the old run with its timer armed, and the message falls back to
+queue (`supersede_failed`). A death right after the commit loses no message,
+because the successor's log already has them all. Interrupt works the same
+way without a successor.
 
 **Competing starts.** `start_run/3` returns `{:error, :busy}` when the
 insert fails on the index (`ActiveRuns.conflict?/1`). It no longer crashes
-on `{:ok, run} =`. If a process dies during the call, `Registry.send_message/4`
-returns `busy` instead of crashing the caller. A timeout still exits, because
-the message may yet be taken.
+on `{:ok, run} =`. `Registry.send_message/4` returns `busy` only when the
+process was gone before the call reached it. A process that dies while it
+has the call may already have taken the message: it may have started the
+run or logged the answer, and recovery carries that on. The caller gets
+`{:error, :indeterminate}`, not `busy`, so it does not retry a message that
+was taken. A timeout still exits, because the message may yet be taken.
 
 **Pause and archive.** Pause and archive cancel their runs, and that is
 unchanged. Recovery and boot never resume a run whose subagent is archived
@@ -159,10 +200,17 @@ two reasons:
 
 1. **Deploy this change.** It has no schema change. Recovery, adoption,
    atomic steer and busy handling all work without the index.
-2. **Audit.** Run `plans = Norns.Release.audit_active_runs()`, which is
-   read-only, and review each conversation's proposed keeper.
-3. **Reconcile.** Run
-   `Norns.Release.reconcile_active_runs(apply: true, plans: plans)`. Repeat
+2. **Audit.** On the running node (`bin/norns remote`; on Fly,
+   `fly ssh console -C "/app/bin/norns remote"`), run
+   `plans = Norns.Release.audit_active_runs()`. It is read-only. Review each
+   conversation's proposed keeper and the rows it will align. Never use
+   `bin/norns eval` here. It boots a second copy of the application, which
+   resumes the live node's runs and cannot see which runs its processes
+   hold. Both tasks refuse anywhere but a running node
+   (`{:error, :not_running_node}`).
+3. **Reconcile.** In the same session, run
+   `Norns.Release.reconcile_active_runs(apply: true, plans: plans)`. A plan
+   whose keeper has ended since the audit is skipped as stale. Repeat
    steps 2 and 3 until the audit is empty. This change creates no new
    duplicates, so the audit stays empty once every node runs this code.
 4. **Promote the index.** In a later deploy, generate a migration with
@@ -209,6 +257,14 @@ two reasons:
 * **Two nodes.** Recovery and the registry are per node. The single-node
   contract does not cover two nodes, and the index is the only cross-node
   guard.
+* **`indeterminate` is new to callers.** The API maps it like any other
+  error. A caller that sees it should read the conversation's runs before
+  sending again.
+* **The ownership race is tested in the sandbox.** The test database runs
+  every test process on one connection, which serializes the transactions.
+  The tests cover both orders of a claim and an orphan end, plus a repeated
+  race. The guarantee that they exclude each other on Postgres rests on the
+  shared advisory lock (class 7_301).
 * **Not covered yet.** A real node restart, which the tests stand in for by
   killing every process and running `resume_orphans/0` (recovery of 3 parked
   runs is asserted under 2 s). Also a death during the debounce window, and

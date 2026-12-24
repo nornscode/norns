@@ -199,6 +199,15 @@ defmodule Norns.Conversations do
     |> Repo.all()
   end
 
+  @doc """
+  A conversation key no conversation has had, for a run that asked for a
+  fresh one: `prefix` followed by a random UUID. Never a counter of this VM, which
+  starts again after a restart and would name a conversation that already
+  exists, so a "fresh" run could take up a parked run there or overwrite
+  its history.
+  """
+  def fresh_key(prefix), do: prefix <> Ecto.UUID.generate()
+
   def get_conversation(id), do: Repo.get(Conversation, id)
   def get_conversation!(id), do: Repo.get!(Conversation, id)
 

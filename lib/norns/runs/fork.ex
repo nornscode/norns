@@ -31,21 +31,52 @@ defmodule Norns.Runs.Fork do
   def fork(%Run{} = parent, opts) do
     with {:ok, step} <- parse_step(Keyword.get(opts, :step), parent),
          {:ok, message} <- parse_message(Keyword.get(opts, :message)),
+         # Nothing new starts for a paused Agent or an archived subagent.
+         :ok <- allowed(Norns.Subagents.Recovery.allowed(%{subagent_id: parent.subagent_id})),
          {:ok, subagent} <- subagent_for(parent, opts) do
       history = Replay.history_at(parent, step)
       messages = history.messages |> drop_unanswered(history.pending_tools?) |> append_message(message)
 
-      key = "fork_#{parent.id}_#{System.unique_integer([:positive])}"
-      {:ok, conversation} = Conversations.find_or_create_conversation(subagent.id, parent.account_id, key)
-
-      {:ok, conversation} =
-        Conversations.update_conversation(conversation, %{
-          messages: messages,
-          summary: Content.to_column(history.summary)
-        })
+      key = Conversations.fresh_key("fork_#{parent.id}_")
 
       input =
         %{"user_message" => message || "", "fork" => fork_input(parent, step, opts)}
+
+      checkpoint =
+        %{"messages" => messages, "step" => 0}
+        |> then(fn c -> if history.summary, do: Map.put(c, "summary", history.summary), else: c end)
+
+      # Published whole or not at all: a sweep that sees the run sees it with
+      # its opening checkpoint, never as a bare row it would replay from the
+      # conversation alone. A new conversation, never one found by key.
+      with {:ok, run} <- publish(parent, subagent, key, messages, history, input, checkpoint) do
+        if after_publish = Keyword.get(opts, :after_publish), do: after_publish.(run)
+
+        # A sweep may already have started the process on the fork's
+        # conversation: then that process holds the run, which is the fork
+        # running.
+        case Registry.resume_subagent(run.id, subagent.id, parent.account_id, conversation_key: key) do
+          {:ok, _pid} -> {:ok, %{run: Runs.get_run!(run.id), subagent: subagent}}
+          {:error, {:already_started, _pid}} -> {:ok, %{run: Runs.get_run!(run.id), subagent: subagent}}
+          {:error, reason} -> {:error, reason}
+        end
+      end
+    end
+  end
+
+  defp allowed(:ok), do: :ok
+  defp allowed(reason), do: {:error, reason}
+
+  defp publish(parent, subagent, key, messages, history, input, checkpoint) do
+    Norns.Repo.transaction(fn ->
+      {:ok, conversation} =
+        Conversations.create_conversation(%{
+          subagent_id: subagent.id,
+          account_id: parent.account_id,
+          key: key,
+          messages: messages,
+          summary: Content.to_column(history.summary)
+        })
 
       {:ok, run} =
         Runs.create_run(%{
@@ -62,18 +93,9 @@ defmodule Norns.Runs.Fork do
         })
 
       {:ok, _} = Runs.append_event(run, unwrap!(Events.run_started()))
-
-      checkpoint =
-        %{"messages" => messages, "step" => 0}
-        |> then(fn c -> if history.summary, do: Map.put(c, "summary", history.summary), else: c end)
-
       {:ok, _} = Runs.append_event(run, unwrap!(Events.checkpoint_saved(checkpoint)))
-
-      case Registry.resume_subagent(run.id, subagent.id, parent.account_id, conversation_key: key) do
-        {:ok, _pid} -> {:ok, %{run: Runs.get_run!(run.id), subagent: subagent}}
-        {:error, reason} -> {:error, reason}
-      end
-    end
+      run
+    end)
   end
 
   defp parse_step(step, parent) when is_binary(step) do

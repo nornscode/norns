@@ -19,7 +19,6 @@ defmodule Norns.Workers.ResumeSubagents do
 
   alias Norns.Repo
   alias Norns.Runs.Run
-  alias Norns.Subagents.Process, as: SubagentProcess
   alias Norns.Subagents.Registry
 
   @active ["pending", "running", "waiting"]
@@ -90,18 +89,9 @@ defmodule Norns.Workers.ResumeSubagents do
     e -> {:error, Exception.message(e)}
   end
 
-  defp held?(run) do
-    case Registry.lookup(run.account_id, run.subagent_id, conversation_key(run)) do
-      :error ->
-        false
+  # Held while a live process has claimed the run (`Registry.claim_run/1`):
+  # read from the registry, so a process busy in a long callback is never
+  # waited on.
+  defp held?(run), do: match?({:ok, _}, Registry.run_holder(run.id))
 
-      {:ok, pid} ->
-        try do
-          SubagentProcess.get_state(pid).run_id == run.id
-        catch
-          # Busy in a long callback: it is alive and may well hold the run.
-          :exit, _ -> true
-        end
-    end
-  end
 end

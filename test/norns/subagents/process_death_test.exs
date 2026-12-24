@@ -104,6 +104,20 @@ defmodule Norns.Subagents.ProcessDeathTest do
     end
   end
 
+  defp live_status(ctx, key) do
+    case Registry.lookup(ctx.account.id, ctx.subagent.id, key) do
+      {:ok, pid} ->
+        try do
+          SubagentProcess.get_state(pid).status
+        catch
+          :exit, _ -> nil
+        end
+
+      :error ->
+        nil
+    end
+  end
+
   defp event_count(run_id, type), do: run_id |> Runs.list_events() |> Enum.count(&(&1.event_type == type))
 
   defp eventually(fun, tries \\ 30) do
@@ -508,6 +522,192 @@ defmodule Norns.Subagents.ProcessDeathTest do
       for {{run, _}, i} <- Enum.with_index(parked, 1) do
         assert live_run_id(ctx, "c-node-#{i}") == run.id
         assert event_count(run.id, "llm_request") == 1
+      end
+    end
+  end
+
+  # -- PR #217 review --
+
+  describe "one gate for every resume (review finding 2)" do
+    setup ctx do
+      child = create_subagent(ctx.account, %{name: "child-agent"})
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{child.id}")
+      %{child: child}
+    end
+
+    defp boot_parent_over(ctx, child_run) do
+      parent_run = parent_awaiting_child(ctx.account, ctx.subagent, child_run.id)
+      ResumeSubagents.resume_orphans()
+      eventually(fn -> live_run_id(ctx, "default") == parent_run.id end)
+      {:ok, parent_pid} = Registry.lookup(ctx.account.id, ctx.subagent.id, "default")
+      assert SubagentProcess.get_state(parent_pid).status == :awaiting_tools
+      Process.sleep(300)
+      parent_run
+    end
+
+    defp assert_left_alone(ctx, child_run) do
+      assert Registry.lookup(ctx.account.id, ctx.child.id, "default") == :error
+      assert Registry.run_holder(child_run.id) == :error
+      refute_received {:waiting_for_user, %{question: "Which one?"}}
+      assert Runs.get_run!(child_run.id).status == "waiting"
+      assert event_count(child_run.id, "llm_request") == 0
+    end
+
+    test "a parent replaying its launch does not bring back a child with a duplicate active run", ctx do
+      {:ok, c} = Conversations.find_or_create_conversation(ctx.child.id, ctx.account.id, "default")
+      child_run = parked_child(ctx.account, ctx.child)
+      {:ok, child_run} = Runs.update_run(child_run, %{conversation_id: c.id})
+      other = parked_fixture(%{ctx | subagent: ctx.child}, c, "Other?")
+
+      boot_parent_over(ctx, child_run)
+
+      assert_left_alone(ctx, child_run)
+      assert Runs.get_run!(other.id).status == "waiting"
+      assert Registry.resume_subagent(child_run.id, ctx.child.id, ctx.account.id) == {:error, :duplicate_active_runs}
+    end
+
+    test "nor a child whose Agent is paused", ctx do
+      {:ok, agent} = Norns.Agents.create_agent(ctx.account.id, %{name: "Child agent", slug: "child-#{System.unique_integer([:positive])}"})
+      Repo.update_all(from(s in Norns.Subagents.Subagent, where: s.id == ^ctx.child.id), set: [agent_id: agent.id])
+      Repo.update_all(from(a in Norns.Agents.Agent, where: a.id == ^agent.id), set: [paused_at: DateTime.utc_now()])
+      child_run = parked_child(ctx.account, ctx.child)
+
+      boot_parent_over(ctx, child_run)
+
+      assert_left_alone(ctx, child_run)
+      assert Registry.resume_subagent(child_run.id, ctx.child.id, ctx.account.id) == {:error, :paused}
+    end
+
+    test "nor an archived child", ctx do
+      child_run = parked_child(ctx.account, ctx.child)
+      Repo.update_all(from(s in Norns.Subagents.Subagent, where: s.id == ^ctx.child.id), set: [archived_at: DateTime.utc_now()])
+
+      boot_parent_over(ctx, child_run)
+
+      assert_left_alone(ctx, child_run)
+      assert Registry.resume_subagent(child_run.id, ctx.child.id, ctx.account.id) == {:error, :archived}
+    end
+  end
+
+  describe "a death after accepting a message (review finding 4)" do
+    test "is not reported as busy: the run was taken, and recovery carries it on", ctx do
+      LLM.set_responses([text("Done.")])
+      test = self()
+
+      sender =
+        Task.async(fn ->
+          Registry.send_message(ctx.account.id, ctx.subagent.id, "do it",
+            conversation_key: "c-accepted",
+            test_pid: test,
+            test_hooks: [:before_send_reply]
+          )
+        end)
+
+      # The run has started and its first event is logged; the reply has
+      # not gone out.
+      assert_receive {:runtime_hook, :before_send_reply, %{run_id: run_id}}, 5000
+      assert "run_started" in Enum.map(Runs.list_events(run_id), & &1.event_type)
+      {:ok, pid} = Registry.lookup(ctx.account.id, ctx.subagent.id, "c-accepted")
+      send(pid, {:runtime_hook_reply, :before_send_reply, :crash})
+
+      assert Task.await(sender) == {:error, :indeterminate}
+
+      # Not refused: the accepted run finishes, and it is the only one.
+      assert_receive {:completed, %{run_id: ^run_id, output: "Done."}}, 5000
+      assert [%{id: ^run_id}] = Runs.list_runs(ctx.subagent.id)
+    end
+  end
+
+  describe "an orphan end against a process taking the run up (review finding 5)" do
+    test "a run a process has claimed is not ended under it", ctx do
+      c = %{id: conversation_id(ctx, "c-claimed")}
+      run = parked_fixture(ctx, c, "Go?")
+      test = self()
+
+      # A process mid-adoption: it has claimed the run and not yet read its log.
+      holder =
+        spawn(fn ->
+          :ok = Registry.claim_run(run.id)
+          send(test, :claimed)
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive :claimed
+      error = Norns.Runtime.Errors.classify({:policy, :recovery_exhausted, "gave up"})
+      assert Norns.Runs.Cancel.fail_orphan(Runs.get_run!(run.id), error) == {:error, :held}
+      assert Runs.get_run!(run.id).status == "waiting"
+      assert event_count(run.id, "run_failed") == 0
+      send(holder, :stop)
+    end
+
+    test "an orphan ended first is settled, never resurrected, by the process that comes for it", ctx do
+      c = %{id: conversation_id(ctx, "c-ended-first")}
+      run = parked_fixture(ctx, c, "Go?")
+
+      {:ok, _} = Norns.Runs.Cancel.cancel(Runs.get_run!(run.id))
+      {:ok, pid} = Registry.resume_subagent(run.id, ctx.subagent.id, ctx.account.id, conversation_key: "c-ended-first")
+      ref = Process.monitor(pid)
+      Process.sleep(300)
+
+      assert Runs.get_run!(run.id).status == "failed"
+      assert event_count(run.id, "run_failed") == 1
+      assert event_count(run.id, "llm_request") == 0
+      refute_received {:waiting_for_user, %{question: "Go?"}}
+
+      # Settled on the ended log: idle, nothing under way.
+      if Process.alive?(pid), do: assert(SubagentProcess.get_state(pid).status == :idle)
+      Process.demonitor(ref, [:flush])
+    end
+
+    test "racing many times, a run ends up either ended or held, never both", ctx do
+      for i <- 1..15 do
+        key = "c-race-#{i}"
+        run = parked_fixture(ctx, %{id: conversation_id(ctx, key)}, "Go #{i}?")
+        error = Norns.Runtime.Errors.classify({:policy, :recovery_exhausted, "gave up"})
+
+        ender = Task.async(fn -> Norns.Runs.Cancel.fail_orphan(Runs.get_run!(run.id), error) end)
+        resumer = Task.async(fn -> Registry.resume_subagent(run.id, ctx.subagent.id, ctx.account.id, conversation_key: key) end)
+        ended = Task.await(ender)
+        Task.await(resumer)
+        Process.sleep(150)
+
+        final = Runs.get_run!(run.id)
+
+        case ended do
+          {:ok, _} ->
+            assert final.status == "failed"
+            assert event_count(run.id, "llm_request") == 0
+            assert live_status(ctx, key) in [nil, :idle]
+
+          {:error, :held} ->
+            assert final.status == "waiting"
+            assert event_count(run.id, "run_failed") == 0
+            assert live_run_id(ctx, key) == run.id
+        end
+      end
+    end
+  end
+
+  describe "keyless sends (review finding 8)" do
+    test "never answer a parked run in a conversation an earlier boot's counter named", ctx do
+      next = System.unique_integer([:positive])
+
+      parked =
+        for n <- (next + 1)..(next + 50) do
+          parked_fixture(ctx, %{id: conversation_id(ctx, "run_#{n}")}, "Earlier #{n}?")
+        end
+
+      LLM.set_responses([text("Fresh.")])
+      {:ok, run_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "new work")
+      assert_receive {:completed, %{run_id: ^run_id, output: "Fresh."}}, 5000
+
+      run = Runs.get_run!(run_id) |> Repo.preload(:conversation)
+      assert run.conversation.key =~ ~r/^run_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+      refute run_id in Enum.map(parked, & &1.id)
+
+      for p <- parked do
+        assert Runs.get_run!(p.id).status == "waiting"
+        assert event_count(p.id, "user_message") == 0
       end
     end
   end

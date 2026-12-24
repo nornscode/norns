@@ -40,7 +40,12 @@ defmodule Norns.Subagents.Registry do
         conversation_key: conversation_key
       )
 
-    start_watched(child_opts, {account_id, subagent_id, conversation_key})
+    # Every way of resuming a run by id comes through here, so the gate is
+    # here: boot, the sweep, the watcher, a parent bringing back its child,
+    # a fork, a cancel settling an ended log.
+    with :ok <- Norns.Subagents.Recovery.gate(run_id) do
+      start_watched(child_opts, {account_id, subagent_id, conversation_key})
+    end
   end
 
   @doc """
@@ -50,7 +55,7 @@ defmodule Norns.Subagents.Registry do
   `{:error, :group_closed}` when the group takes no new runs.
   """
   def send_message(account_id, subagent_id, content, opts \\ []) do
-    conversation_key = Keyword.get(opts, :conversation_key) || "run_#{System.unique_integer([:positive])}"
+    conversation_key = Keyword.get(opts, :conversation_key) || Norns.Conversations.fresh_key("run_")
 
     with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
          :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
@@ -62,13 +67,19 @@ defmodule Norns.Subagents.Registry do
           Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
         )
       catch
-        # The process died before it answered (it took up the
-        # conversation's active run and failed doing it). Recovery has the
-        # run; the message was not taken. A timeout is not this: the
-        # message may yet be taken, so it exits as it always has.
-        :exit, {reason, _call} when reason != :timeout ->
-          Logger.warning("Message to #{inspect({subagent_id, conversation_key})} not taken: #{inspect(reason)}")
+        # The process was gone before the call reached it: the message was
+        # never taken, so it is a plain refusal.
+        :exit, {:noproc, _call} ->
           {:error, :busy}
+
+        # The process died while the call was with it. It may have taken
+        # the message (started the run, logged the answer) before it died,
+        # and recovery then carries that on, so this is not a refusal: a
+        # caller that retried would say it twice. A timeout exits, as it
+        # always has: the message may yet be taken.
+        :exit, {reason, _call} when reason != :timeout ->
+          Logger.warning("Message to #{inspect({subagent_id, conversation_key})}: its process died before answering (#{inspect(reason)})")
+          {:error, :indeterminate}
       end
     else
       %Norns.Agents.Agent{} -> {:error, :agent_paused}
@@ -121,12 +132,21 @@ defmodule Norns.Subagents.Registry do
   no process is registered for the run's conversation.
   """
   def cancel_run(account_id, run) do
-    with {:ok, key} <- conversation_key_for(run),
-         {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
+    with {:ok, pid} <- holder_or_conversation(account_id, run) do
       SubagentProcess.cancel(pid, run.id)
     else
       :error -> {:error, :not_running}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp holder_or_conversation(account_id, run) do
+    case run_holder(run.id) do
+      {:ok, pid} ->
+        {:ok, pid}
+
+      :error ->
+        with {:ok, key} <- conversation_key_for(run), do: lookup(account_id, run.subagent_id, key)
     end
   end
 
@@ -163,6 +183,45 @@ defmodule Norns.Subagents.Registry do
     |> Enum.count(fn pid ->
       DynamicSupervisor.terminate_child(Norns.SubagentSupervisor, pid) == :ok
     end)
+  end
+
+  @doc """
+  Claim `run_id` for the calling process: the registry's record that this
+  process holds the run, dropped when it dies. A process holds at most one
+  claim, so claiming a run releases the one before. `{:error, {:held, pid}}`
+  when another live process holds it.
+
+  A process claims a run before it acts on it, and claims it before it looks
+  at the run's log under the run's lock (`Process`). An orphan end checks
+  the claim under that same lock (`Norns.Runs.Cancel.end_orphan/3`), so the
+  two cannot both go ahead: either the end commits first and the process
+  finds it, or the claim is there and the end is refused.
+  """
+  def claim_run(run_id) do
+    me = self()
+
+    case Registry.register(Norns.SubagentRegistry, {:run, run_id}, nil) do
+      {:ok, _} ->
+        for {:run, other} <- Registry.keys(Norns.SubagentRegistry, me), other != run_id do
+          Registry.unregister(Norns.SubagentRegistry, {:run, other})
+        end
+
+        :ok
+
+      {:error, {:already_registered, ^me}} ->
+        :ok
+
+      {:error, {:already_registered, pid}} ->
+        {:error, {:held, pid}}
+    end
+  end
+
+  @doc "The live process that holds `run_id` (`claim_run/1`), if any."
+  def run_holder(run_id) do
+    case Registry.lookup(Norns.SubagentRegistry, {:run, run_id}) do
+      [{pid, _}] -> {:ok, pid}
+      [] -> :error
+    end
   end
 
   @doc "Look up a running subagent process."

@@ -8,22 +8,25 @@ defmodule Norns.Runs.ActiveRuns do
   the rule, `audit/0` finds the conversations with more than one active run
   and `reconcile/1` ends all but one of them.
 
-  The audit proposes, per conversation, one run to keep:
+  A row whose log already has an end (`run_completed`, `run_failed`,
+  `run_superseded`) is finished whatever its status says: the audit lists
+  it under `align`, and it is never a candidate to keep. Among the runs
+  still unfinished the audit proposes one to keep:
 
-    1. the run a live subagent process holds, if any;
+    1. the run a live subagent process holds (`Registry.run_holder/1`);
     2. else the newest `running` or `waiting` run;
     3. else the newest run (all `pending`).
 
   Reconciling is a dry run unless called with `apply: true` and the plans an
-  operator reviewed (`plans:`); nothing chooses a winner unseen. Applied,
-  every other run is ended with a `run_failed` event, policy code
-  `orphaned_duplicate`, through `Runs.end_run/4`. It leaves a run alone
-  when:
-
-    * the row is already terminal (someone else ended it): `:already_ended`;
-    * a live process now holds it: `:live_owner`;
-    * its log already has an end under an active row: the row is brought in
-      line with that end and no event is written (`:row_aligned`).
+  operator reviewed (`plans:`); nothing chooses a winner unseen. Applied, a
+  plan first brings its `align` rows in line with their logged end, without
+  writing to the log. Then it reads the keeper again: if the keeper has
+  ended since the audit, the plan is stale, and its other runs are left
+  as they are (`:stale_plan`). Otherwise every other unfinished run is ended
+  with a `run_failed` event, policy code `orphaned_duplicate`, through
+  `Runs.Cancel.end_orphan/3`. A run is left alone when its row is already
+  terminal (`:already_ended`), or when a live process holds it
+  (`:live_owner`, checked under the run's lock).
 
   So a second reconcile changes nothing, and a run is never ended twice.
   """
@@ -76,9 +79,10 @@ defmodule Norns.Runs.ActiveRuns do
 
   @doc """
   The conversations that have more than one active run. Read-only. Each
-  entry: `%{conversation_id, runs, keep, end}` where `runs` are the active
-  runs oldest first (with `live?`), `keep` the run reconcile would keep and
-  `end` the ones it would end.
+  entry: `%{conversation_id, runs, align, keep, end}` where `runs` are the
+  active runs oldest first (with `live?` and `logged_end`), `align` the rows
+  whose log already ended, `keep` the unfinished run reconcile would keep
+  (nil when none is) and `end` the unfinished ones it would end.
   """
   def audit do
     duplicate_conversation_ids()
@@ -95,9 +99,9 @@ defmodule Norns.Runs.ActiveRuns do
   afresh when given no plans; `apply: true` without plans is
   `{:error, :plans_required}`.
 
-  Returns `{:ok, %{dry_run?, conversations, ended, skipped}}`: `ended` and
-  `skipped` are `{run_id, reason}` lists; a dry run lists what it would end
-  under `ended` with reason `:would_end`.
+  Returns `{:ok, %{dry_run?, conversations, aligned, ended, skipped}}`,
+  each a list of `{run_id, reason}`; a dry run lists what it would do with
+  `:would_align` and `:would_end`.
   """
   def reconcile(opts \\ []) do
     apply? = Keyword.get(opts, :apply, false)
@@ -113,26 +117,49 @@ defmodule Norns.Runs.ActiveRuns do
   end
 
   defp run_plans(plans, apply?) do
+    {aligned, ended, skipped} =
+      Enum.reduce(plans, {[], [], []}, fn plan, {aligned, ended, skipped} ->
+        if apply? do
+          {a, e, sk} = apply_plan(plan)
+          {aligned ++ a, ended ++ e, skipped ++ sk}
+        else
+          {aligned ++ Enum.map(plan.align, &{&1, :would_align}), ended ++ Enum.map(plan.end, &{&1, :would_end}), skipped}
+        end
+      end)
+
+    {:ok, %{dry_run?: not apply?, conversations: length(plans), aligned: aligned, ended: ended, skipped: skipped}}
+  end
+
+  # Rows whose log already ended are brought in line first: they were never
+  # candidates to keep. Then the keeper is read again: a plan whose keeper
+  # has ended since the audit is stale, and ends nothing.
+  defp apply_plan(plan) do
+    aligned = Enum.map(plan.align, &{&1, align_row(&1)})
+
     {ended, skipped} =
-      for plan <- plans, run_id <- plan.end, reduce: {[], []} do
-        {ended, skipped} ->
-          if apply? do
+      cond do
+        plan.end == [] ->
+          {[], []}
+
+        not unfinished?(plan.keep) ->
+          {[], Enum.map(plan.end, &{&1, :stale_plan})}
+
+        true ->
+          Enum.reduce(plan.end, {[], []}, fn run_id, {ended, skipped} ->
             case end_duplicate(run_id, plan.keep) do
-              {:ok, reason} -> {[{run_id, reason} | ended], skipped}
-              {:skip, reason} -> {ended, [{run_id, reason} | skipped]}
+              {:ok, reason} -> {ended ++ [{run_id, reason}], skipped}
+              {:skip, reason} -> {ended, skipped ++ [{run_id, reason}]}
             end
-          else
-            {[{run_id, :would_end} | ended], skipped}
-          end
+          end)
       end
 
-    {:ok,
-     %{
-       dry_run?: not apply?,
-       conversations: length(plans),
-       ended: Enum.reverse(ended),
-       skipped: Enum.reverse(skipped)
-     }}
+    {aligned, ended, skipped}
+  end
+
+  defp unfinished?(nil), do: false
+
+  defp unfinished?(run_id) do
+    match?(%Run{status: status} when status in @active, Repo.get(Run, run_id)) and is_nil(Runs.terminal_event(run_id))
   end
 
   @doc """
@@ -166,19 +193,30 @@ defmodule Norns.Runs.ActiveRuns do
       Repo.all(
         from r in Run,
           where: r.conversation_id == ^conversation_id and r.status in @active,
-          order_by: [asc: r.id],
-          preload: :conversation
+          order_by: [asc: r.id]
       )
 
     if length(runs) > 1 do
-      runs = Enum.map(runs, &Map.put(&1, :live?, holder(&1) == :held))
-      keep = choose_keeper(runs)
+      runs =
+        Enum.map(runs, fn run ->
+          logged = Runs.terminal_event(run.id)
+
+          run
+          |> Map.put(:live?, match?({:ok, _}, Registry.run_holder(run.id)))
+          |> Map.put(:logged_end, logged && logged.event_type)
+        end)
+
+      # A row whose log has already ended is finished: it is brought in line,
+      # never kept, so it cannot cost the one run still under way.
+      {logged, unfinished} = Enum.split_with(runs, & &1.logged_end)
+      keep = if length(unfinished) > 1, do: choose_keeper(unfinished), else: List.first(unfinished)
 
       %{
         conversation_id: conversation_id,
-        runs: Enum.map(runs, &Map.take(&1, [:id, :status, :inserted_at, :live?])),
-        keep: keep.id,
-        end: for(r <- runs, r.id != keep.id, do: r.id)
+        runs: Enum.map(runs, &Map.take(&1, [:id, :status, :inserted_at, :live?, :logged_end])),
+        align: Enum.map(logged, & &1.id),
+        keep: keep && keep.id,
+        end: for(r <- unfinished, r.id != (keep && keep.id), do: r.id)
       }
     end
   end
@@ -189,53 +227,18 @@ defmodule Norns.Runs.ActiveRuns do
       List.last(runs)
   end
 
-  # Whether the live process registered for the run's conversation holds
-  # it: `:held`, `:free`, or `:unknown` when the process does not answer
-  # (busy in a callback, or dying), which counts as held for ending a run.
-  # Never called under a run's append lock: a process holding the run may
-  # be waiting on that lock, and would not answer.
-  defp holder(%Run{} = run) do
-    key = (run.conversation && run.conversation.key) || "default"
-
-    case Registry.lookup(run.account_id, run.subagent_id, key) do
-      :error ->
-        :free
-
-      {:ok, pid} ->
-        try do
-          if Norns.Subagents.Process.get_state(pid).run_id == run.id, do: :held, else: :free
-        catch
-          :exit, _ -> :unknown
-        end
-    end
-  end
-
   # -- End one duplicate --
 
+  # `Cancel.end_orphan/3` checks, under the run's lock, that no live
+  # process has claimed the run, so a run a process holds or has just taken
+  # up is never ended under it.
   defp end_duplicate(run_id, keep_id) do
-    run = Repo.get!(Run, run_id) |> Repo.preload(:conversation)
-
-    if run.status in @active and holder(run) != :free do
-      {:skip, :live_owner}
-    else
-      end_unheld(run_id, keep_id)
-    end
-  end
-
-  # A process that resumes the run between the check above and this write
-  # finds an ended log and settles on it (`Process.settle_ended_run`)
-  # rather than running on under an ended row.
-  defp end_unheld(run_id, keep_id) do
     run = Repo.get!(Run, run_id)
 
-    # Every end since `Runs.end_run/4` logs its event with its row, so a run
-    # ended after this read is caught there as `:ended`.
-    if run.status in @active, do: end_active(run, keep_id), else: {:skip, :already_ended}
+    if run.status in @active, do: end_unheld(run, keep_id), else: {:skip, :already_ended}
   end
 
-  defp end_active(run, keep_id) do
-    run_id = run.id
-
+  defp end_unheld(run, keep_id) do
     payload =
       error()
       |> Errors.to_metadata()
@@ -245,15 +248,19 @@ defmodule Norns.Runs.ActiveRuns do
     {:ok, event} = Events.run_failed(payload)
     attrs = %{status: "failed", failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())}
 
-    # `Runs.end_run/4` holds the run's append lock to the commit; the row is
-    # read again under it, so a run ended since the audit is left alone.
-    case Runs.end_run(run, event, attrs, fn _ended -> :ok end) do
-      {:ok, :ok} ->
-        notify(Repo.get!(Run, run_id))
+    case Norns.Runs.Cancel.end_orphan(run, event, attrs) do
+      {:ok, ended} ->
+        notify(ended)
         {:ok, :ended}
 
+      {:error, :held} ->
+        {:skip, :live_owner}
+
       {:error, :ended} ->
-        align_row(run_id)
+        case align_row(run.id) do
+          :row_aligned -> {:ok, :row_aligned}
+          other -> {:skip, other}
+        end
 
       {:error, reason} ->
         {:skip, reason}
@@ -267,9 +274,9 @@ defmodule Norns.Runs.ActiveRuns do
 
     if run.status in @active do
       {:ok, _} = Runs.end_run(run, nil, Runs.terminal_attrs(Runs.terminal_event(run_id)))
-      {:ok, :row_aligned}
+      :row_aligned
     else
-      {:skip, :already_ended}
+      :already_ended
     end
   end
 

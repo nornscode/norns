@@ -5,9 +5,10 @@ defmodule Norns.Repo.Migrations.OneActiveRunPerConversation do
   run before inserting its successor and `start_run` answers a conflict as
   busy (`docs/run-recovery.md`).
 
-  Refuses to run while duplicates exist, rather than choosing a winner:
-  run `Norns.Release.audit_active_runs/0`, then
-  `Norns.Release.reconcile_active_runs(apply: true)`, first.
+  Refuses to run while duplicates exist, rather than choosing a winner.
+  First, on the running node (`bin/norns remote`), review
+  `plans = Norns.Release.audit_active_runs()` and apply them with
+  `Norns.Release.reconcile_active_runs(apply: true, plans: plans)`.
   """
 
   use Ecto.Migration
@@ -26,8 +27,9 @@ defmodule Norns.Repo.Migrations.OneActiveRunPerConversation do
         execute(ActiveRuns.create_index_sql(concurrently: true))
 
       n ->
-        raise "#{n} conversation(s) have more than one active run. " <>
-                "Run Norns.Release.audit_active_runs() and reconcile_active_runs(apply: true) first."
+        raise "#{n} conversation(s) have more than one active run. On the running node " <>
+                "(bin/norns remote), review plans = Norns.Release.audit_active_runs() and apply them with " <>
+                "Norns.Release.reconcile_active_runs(apply: true, plans: plans) first."
     end
   end
 

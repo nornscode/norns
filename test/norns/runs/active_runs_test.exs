@@ -196,13 +196,65 @@ defmodule Norns.Runs.ActiveRunsTest do
       keep = run(ctx, c, "running")
       {:ok, _} = Runs.append_event(older, %{event_type: "run_completed", source: "system", payload: %{"output" => "ok"}})
 
-      assert {:ok, %{ended: [{id, :row_aligned}]}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
+      assert {:ok, %{aligned: [{id, :row_aligned}], ended: []}} = ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
       assert id == older.id
 
       older = Runs.get_run!(older.id)
       assert {older.status, older.output} == {"completed", "ok"}
       assert types(older.id) == ["run_started", "run_completed"]
       assert active_ids(c) == [keep.id]
+    end
+
+    test "never keeps a row whose log already ended: the run still under way stays", ctx do
+      c = conversation(ctx, "logged-newer")
+      unfinished = run(ctx, c, "waiting")
+      ended_newer = run(ctx, c, "running")
+      {:ok, _} = Runs.append_event(ended_newer, %{event_type: "run_completed", source: "system", payload: %{"output" => "ok"}})
+
+      assert %{align: [aligned_id], keep: keep, end: []} = plan_for(c)
+      assert {aligned_id, keep} == {ended_newer.id, unfinished.id}
+
+      assert {:ok, %{aligned: [{^aligned_id, :row_aligned}], ended: [], skipped: []}} =
+               ActiveRuns.reconcile(apply: true, plans: ActiveRuns.audit())
+
+      assert Runs.get_run!(ended_newer.id).status == "completed"
+      assert active_ids(c) == [unfinished.id]
+      refute "run_failed" in types(unfinished.id)
+    end
+
+    test "a plan whose keeper ended after the audit is stale and ends nothing", ctx do
+      c = conversation(ctx, "keeper-gone")
+      loser = run(ctx, c, "running")
+      keeper = run(ctx, c, "running")
+      plans = ActiveRuns.audit()
+      assert [%{keep: keep_id, end: [loser_id]}] = plans
+      assert {keep_id, loser_id} == {keeper.id, loser.id}
+
+      # The keeper finishes between the dry run and the apply.
+      {:ok, _} = Runs.end_run(keeper, %{event_type: "run_completed", source: "system", payload: %{"output" => "done"}}, %{status: "completed", output: "done"})
+
+      assert {:ok, %{ended: [], skipped: [{^loser_id, :stale_plan}]}} = ActiveRuns.reconcile(apply: true, plans: plans)
+      assert active_ids(c) == [loser.id]
+      refute "run_failed" in types(loser.id)
+    end
+
+    test "a run a process claimed is not ended under it", ctx do
+      c = conversation(ctx, "claimed")
+      claimed = run(ctx, c, "running")
+      keeper = run(ctx, c, "running")
+      plans = ActiveRuns.audit()
+      assert [%{keep: keep_id}] = plans
+      assert keep_id == keeper.id
+
+      # A process takes the loser up after the audit.
+      test = self()
+      holder = spawn(fn -> :ok = Registry.claim_run(claimed.id); send(test, :claimed); receive do: (:stop -> :ok) end)
+      assert_receive :claimed
+
+      claimed_id = claimed.id
+      assert {:ok, %{ended: [], skipped: [{^claimed_id, :live_owner}]}} = ActiveRuns.reconcile(apply: true, plans: plans)
+      refute "run_failed" in types(claimed.id)
+      send(holder, :stop)
     end
 
     test "touches no terminal row", ctx do
@@ -288,6 +340,55 @@ defmodule Norns.Runs.ActiveRunsTest do
     assert [{Norns.Repo.Migrations.OneActiveRunPerConversation, _}] = Code.compile_file(path)
     refute File.exists?(Path.join(:code.priv_dir(:norns), "repo/migrations/one_active_run_per_conversation.exs"))
     assert Path.wildcard(Path.join(:code.priv_dir(:norns), "repo/migrations/*one_active_run*")) == []
+  end
+
+  describe "release tasks off the running node" do
+    test "refuse, write nothing and start nothing (a second VM would resume live runs)", ctx do
+      c = conversation(ctx, "offline")
+      run(ctx, c, "running")
+      run(ctx, c, "running")
+      # An orphan that booting the application would resume.
+      orphan = run(ctx, conversation(ctx, "orphan"), "waiting")
+
+      offline = fn -> false end
+      before = snapshot()
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert {:error, :not_running_node} = Norns.Release.audit_active_runs(node_check: offline)
+        assert {:error, :not_running_node} = Norns.Release.reconcile_active_runs(node_check: offline)
+
+        assert {:error, :not_running_node} =
+                 Norns.Release.reconcile_active_runs(apply: true, plans: ActiveRuns.audit(), node_check: offline)
+      end)
+
+      assert snapshot() == before
+      assert Registry.run_holder(orphan.id) == :error
+      assert Registry.lookup(ctx.account.id, ctx.subagent.id, "orphan") == :error
+    end
+  end
+
+  test "on the running node the audit sees the live holder and keeps it", ctx do
+    LLM.set_responses([
+      %{content: [%{"type" => "tool_use", "id" => "call_ask", "name" => "ask_human", "input" => %{"question" => "Go?"}}], stop_reason: "tool_use"}
+    ])
+
+    Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{ctx.subagent.id}")
+    {:ok, held_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "hi", conversation_key: "rel-live")
+    assert_receive {:waiting_for_user, _}, 5000
+    {:ok, pid} = Registry.lookup(ctx.account.id, ctx.subagent.id, "rel-live")
+    assert SubagentProcess.get_state(pid).status == :waiting
+    c = conversation(ctx, "rel-live")
+    newer = run(ctx, c, "running")
+
+    ExUnit.CaptureIO.capture_io(fn ->
+      plans = Norns.Release.audit_active_runs()
+      assert [%{keep: ^held_id}] = plans
+      assert {:ok, _} = Norns.Release.reconcile_active_runs(apply: true, plans: plans)
+    end)
+
+    assert Runs.get_run!(newer.id).status == "failed"
+    assert active_ids(c) == [held_id]
+    assert SubagentProcess.get_state(pid).run_id == held_id
   end
 
   test "the release tasks print the audit and refuse to apply without reviewed plans", ctx do

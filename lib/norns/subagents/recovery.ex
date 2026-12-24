@@ -69,7 +69,7 @@ defmodule Norns.Subagents.Recovery do
     monitors =
       for {_, pid, _, _} <- DynamicSupervisor.which_children(Norns.SubagentSupervisor),
           is_pid(pid),
-          [key] <- [Elixir.Registry.keys(Norns.SubagentRegistry, pid)],
+          {_, _, _} = key <- Elixir.Registry.keys(Norns.SubagentRegistry, pid),
           into: %{},
           do: {Process.monitor(pid), key}
 
@@ -201,6 +201,35 @@ defmodule Norns.Subagents.Recovery do
   end
 
   defp one_run(ids, _conversation_id), do: ids
+
+  @doc """
+  Whether a process may take up `run` from its log: the one gate every
+  resume and adoption passes (`Registry.resume_subagent/4`, a process
+  taking up its conversation's run, a parent bringing back its child).
+
+    * A run whose log has already ended may always be taken up: the
+      process only settles it and runs nothing.
+    * `{:error, :archived}` or `{:error, :paused}` while its subagent is
+      archived or its Agent paused.
+    * `{:error, :duplicate_active_runs}` while its conversation has more
+      than one active run: nothing chooses between them
+      (`Norns.Runs.ActiveRuns`).
+  """
+  def gate(run_id) when is_integer(run_id) do
+    case Runs.get_run(run_id) do
+      nil -> {:error, :not_found}
+      run -> gate(run)
+    end
+  end
+
+  def gate(%Norns.Runs.Run{} = run) do
+    cond do
+      Runs.terminal_event(run.id) -> :ok
+      (reason = allowed(run)) != :ok -> {:error, reason}
+      length(Runs.active_run_ids(run.conversation_id)) > 1 -> {:error, :duplicate_active_runs}
+      true -> :ok
+    end
+  end
 
   @doc false
   def allowed(run) do
