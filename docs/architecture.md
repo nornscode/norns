@@ -78,14 +78,28 @@ answer it:
   conversations"). Neither is a cron trigger: one that fires into a parked
   conversation is refused as busy and that firing is skipped, so the question
   stays open for the human.
-- **Answer a specific run.** `POST /api/v1/runs/:id/reply` (`{"answer": "..."}`)
+- **Answer a specific run.** `POST /api/v2/runs/:id/reply` (`{"answer": "..."}`)
   targets one run explicitly — useful for programmatic clients and for agents
-  with several conversations parked at once.
+  with several conversations parked at once. The answer is for that run only:
+  if the conversation has moved on to a later run, it is refused with 409 and
+  nothing is logged. `"question_id"` (from `waiting_for`, the `run.waiting`
+  webhook, or the run page) names the question. It is core's, opaque, and
+  stable across a restart; the worker's `tool_call_id` is not unique, since
+  some providers number calls per response, so it names a question only
+  while no other question in the run had it. A reply may name neither only
+  while the run has asked one question. Otherwise it is refused with 409
+  `question_required`, since a retried answer to the earlier question would
+  look the same; naming a question that is not the open one is 409
+  `stale_question`. Both carry `message` and `waiting_for`, the question the
+  refusing process held, and change nothing. A malformed id (not a
+  non-empty string) is 422. The 202 is `{"status": "accepted", "run_id",
+  "tool_call_id", "question_id"}`. MCP `reply_to_run` takes the same ids and
+  returns the same bodies.
 
 The run's own `status` becomes `"waiting"` while parked, and the run JSON
-carries a `waiting_for` object (`question`, `tool_call_id`, `asked_at`), so
-polling clients can tell "working" from "waiting on you" without scraping the
-event log.
+carries a `waiting_for` object (`question`, `tool_call_id`, `question_id`,
+`asked_at`), so polling clients can tell "working" from "waiting on you"
+without scraping the event log.
 
 Because the pause is re-derived from the still-pending `ask_human` tool call, a
 parked run that crashes re-parks on resume and re-broadcasts its question

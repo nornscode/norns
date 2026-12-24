@@ -51,6 +51,19 @@ defmodule NornsWeb.RunLiveTest do
     assert has_element?(view, "#run-model", "claude-haiku-5-5")
   end
 
+  test "a question shows the id an explicit reply names", %{conn: conn, run: run} do
+    {:ok, _} =
+      Norns.Runs.append_event(run, %{
+        event_type: "waiting_for_user",
+        source: "system",
+        payload: %{"tool_call_id" => "call_q7", "question" => "Ship it?", "step" => 1}
+      })
+
+    {:ok, _view, html} = live(conn, "/runs/#{run.id}")
+    assert html =~ "Question id"
+    assert html =~ "call_q7"
+  end
+
   test "a run with no LLM call yet says so", %{conn: conn, run: run} do
     {:ok, view, _html} = live(conn, "/runs/#{run.id}")
     assert has_element?(view, "#run-model", "none yet")
