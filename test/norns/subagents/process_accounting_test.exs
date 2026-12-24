@@ -295,6 +295,124 @@ defmodule Norns.Subagents.ProcessAccountingTest do
     end
   end
 
+  describe "late answers log what they cost, nothing else" do
+    @sentinel "SENTINEL-PRIVATE-SUMMARY-7f3a"
+
+    defp compacting_subagent(account) do
+      subagent =
+        create_subagent(account, %{
+          model: "claude-sonnet-5",
+          model_config: %{"mode" => "conversation", "context_strategy" => "none", "context_policy" => %{"compact_at" => 50, "keep" => 2}}
+        })
+
+      {:ok, goal} =
+        Norns.Goals.create_goal(account.id, subagent, %{"title" => "Public goal", "target" => "t", "public_tools" => []}, "owner")
+
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      {subagent, goal}
+    end
+
+    defp assert_nothing_shown(run_id, goal) do
+      run = Runs.get_run!(run_id)
+      shown = NornsWeb.PublicGoalLive.items(run, goal) |> inspect()
+      refute shown =~ @sentinel
+      refute run_id |> Runs.list_events() |> inspect() =~ @sentinel
+    end
+
+    test "a compaction that times out and answers late is counted once and its summary is never logged", %{account: account} do
+      spy_usage()
+      {subagent, goal} = compacting_subagent(account)
+      LLM.set_responses([search("c1", u(100, 1)), {:hold, self()}, text("Done.", u(30, 3))])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      {:ok, run_id} = SubagentProcess.send_message(pid, "go")
+      llm = held_llm()
+      assert %{pending_compaction: %{}, pending_llm_task: task_id} = :sys.get_state(pid)
+      send(pid, {:task_timeout, task_id})
+      assert_receive {:completed, %{run_id: ^run_id}}, 5000
+
+      send(llm, {:release, text(@sentinel, u(7, 3))})
+      Process.sleep(300)
+
+      assert_run_owns_its_usage(run_id, {137, 7})
+      assert [late] = late_events(run_id)
+      assert late.payload["late"] == "timed_out" and late.payload["compaction"] == true
+      assert {late.payload["content"], late.payload["tool_calls"]} == {"", []}
+      assert late.payload["model"] == "claude-sonnet-5"
+      reported = for {:usage_reported, %{run_id: ^run_id, usage: usage}} <- drain(), do: usage["input_tokens"]
+      assert Enum.sort(reported) == [7, 30, 100]
+      assert_nothing_shown(run_id, goal)
+    end
+
+    test "a compaction cancelled mid-flight is counted once and its summary is never logged", %{account: account} do
+      spy_usage()
+      {subagent, goal} = compacting_subagent(account)
+      LLM.set_responses([search("c1", u(100, 1)), {:hold, self()}])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      {:ok, run_id} = SubagentProcess.send_message(pid, "go")
+      llm = held_llm()
+      assert %{pending_compaction: %{}} = :sys.get_state(pid)
+      :ok = SubagentProcess.cancel(pid, run_id)
+
+      send(llm, {:release, text(@sentinel, u(7, 3))})
+      Process.sleep(300)
+
+      assert_run_owns_its_usage(run_id, {107, 4})
+      assert [%{payload: %{"late" => "cancelled", "compaction" => true, "content" => ""}}] = late_events(run_id)
+      reported = for {:usage_reported, %{run_id: ^run_id, usage: usage}} <- drain(), do: usage["input_tokens"]
+      assert Enum.sort(reported) == [7, 100]
+      assert_nothing_shown(run_id, goal)
+    end
+
+    test "a late answer with no model is priced by the model it was sent to, after the definition changed", %{account: account} do
+      spy_usage()
+      subagent = create_subagent(account, %{model: "claude-sonnet-5"})
+      Phoenix.PubSub.subscribe(Norns.PubSub, "agent:#{subagent.id}")
+      LLM.set_responses([{:hold, self()}, text("next", u(5, 5))])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      {:ok, first} = SubagentProcess.send_message(pid, "one")
+      llm = held_llm()
+      :ok = SubagentProcess.cancel(pid, first)
+
+      {:ok, _} = Norns.Subagents.update_subagent(subagent, %{model: "claude-haiku-5-5"})
+      {:ok, second} = SubagentProcess.send_message(pid, "two")
+      assert_receive {:completed, %{run_id: ^second}}, 5000
+
+      # The test worker reports no model unless scripted to.
+      send(llm, {:release, Map.delete(text("late", u(10, 1)), :model)})
+      Process.sleep(300)
+
+      assert [%{payload: %{"model" => "claude-sonnet-5"}}] = late_events(first)
+      assert_receive {:usage_reported, %{run_id: ^first, model: "claude-sonnet-5"}}, 1000
+      assert Runs.cost(Runs.get_run!(first)).unpriced == []
+      assert Runs.get_run!(second) |> then(&{&1.input_tokens, &1.output_tokens}) == {5, 5}
+    end
+
+    test "a late answer keeps the model the worker says served it", %{account: account, subagent: subagent} do
+      LLM.set_responses([{:hold, self()}])
+
+      {:ok, pid} = SubagentProcess.start_link(subagent_id: subagent.id, account_id: account.id)
+      {:ok, run_id} = SubagentProcess.send_message(pid, "one")
+      llm = held_llm()
+      :ok = SubagentProcess.cancel(pid, run_id)
+
+      send(llm, {:release, Map.put(text("late", u(10, 1)), :model, "claude-opus-5-5")})
+      Process.sleep(300)
+
+      assert [%{payload: %{"model" => "claude-opus-5-5"}}] = late_events(run_id)
+    end
+  end
+
+  defp drain(acc \\ []) do
+    receive do
+      msg -> drain([msg | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   describe "replay" do
     test "a run resumed after its process is killed counts each logged call once, and the reused process starts the next run at zero",
          %{account: account, subagent: subagent} do

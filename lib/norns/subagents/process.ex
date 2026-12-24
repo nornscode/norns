@@ -202,7 +202,8 @@ defmodule Norns.Subagents.Process do
       # calls to come back (`%{policy, opts}`), the debounce window of a run
       # not yet sent to the model (`%{ms, deadline}`), and LLM calls given
       # up on (the run superseded or cancelled, or the call timed out) whose
-      # answers have not come back (task id -> {run id, step, reason}), so
+      # answers have not come back (task id -> run id, step, reason, model
+      # asked for, whether it was a compaction), so
       # their usage is still logged, once, on the run that made them.
       steer: nil,
       debounce: nil,
@@ -3457,30 +3458,51 @@ defmodule Norns.Subagents.Process do
 
   defp abandon_llm_task(%{pending_llm_task: nil} = state, _reason), do: state
 
+  # Kept with the call: what the run asked for, so a late answer is priced
+  # by the model it was sent to even if the worker does not say and the
+  # definition has changed since (`served_model/2` for a live answer).
   defp abandon_llm_task(%{pending_llm_task: task_id, run: %{id: run_id}} = state, reason) do
-    abandoned = state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {run_id, state.step, reason})
+    entry = %{
+      run_id: run_id,
+      step: state.step,
+      reason: reason,
+      model: state.subagent_def.model,
+      compaction: not is_nil(state.pending_compaction)
+    }
+
+    abandoned = state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, entry)
     %{state | abandoned_llm: abandoned}
   end
 
   # Logged as an `llm_response` marked `late` (and `superseded`, for a
   # supersede), so cost and budget readers count it and replay leaves it out
-  # of the history. When the run is still this process's, its usage goes
-  # through the process's counters: they are what the columns are written
-  # from, so a late call added to the row behind their back would be
-  # overwritten by the run's next call.
-  defp record_abandoned_llm(state, {run_id, step, reason}, {:ok, %{} = resp}) do
+  # of the history. Only what it cost is logged: the answer was discarded,
+  # and a compaction's answer is a summary of the history, so its words and
+  # calls never reach the log, where run views (a public goal page among
+  # them) would show them as the model's. When the run is still this
+  # process's, its usage goes through the process's counters: they are what
+  # the columns are written from, so a late call added to the row behind
+  # their back would be overwritten by the run's next call.
+  defp record_abandoned_llm(state, %{run_id: run_id, step: step, reason: reason} = entry, {:ok, %{} = resp}) do
     usage = worker_usage(resp["usage"])
+
+    model =
+      case resp["model"] do
+        served when is_binary(served) and served != "" -> served
+        _ -> entry.model
+      end
 
     payload =
       %{
-        "content" => resp["content"] || "",
-        "tool_calls" => resp["tool_calls"] || [],
+        "content" => "",
+        "tool_calls" => [],
         "finish_reason" => resp["finish_reason"],
         "usage" => usage,
-        "model" => resp["model"],
+        "model" => model,
         "step" => step,
         "late" => reason
       }
+      |> Map.merge(if(entry.compaction, do: %{"compaction" => true}, else: %{}))
       |> Map.merge(if(reason == "superseded", do: %{"superseded" => true}, else: %{}))
       |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
       |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))
