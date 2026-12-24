@@ -88,6 +88,12 @@ The gateway sends `connection_inbound` with one message:
 An email also carries `subject`, and its heading line reads `[Email via
 support, from Dana <dana@example.com>, subject: Invoice]`.
 
+Where a chat message is the wrong shape for the service, a second line says
+how the answer should read: `[Write your answer as an email: a greeting, …]`.
+Email and SMS have one; the chat services have none. A connection's `style`
+config replaces its connector's. A run started by a trigger with `post_to`
+gets the same note after its message, since no message came in to carry it.
+
 Core drops a redelivered `id`, finds the binding, and sends the text to the
 subagent in conversation `<connection>:<chat>[:<thread>]`. The text starts
 with a line naming where it came from, `[Slack via deeptree-slack, in #eng]`
