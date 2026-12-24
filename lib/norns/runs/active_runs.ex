@@ -101,26 +101,27 @@ defmodule Norns.Runs.ActiveRuns do
 
   Returns `{:ok, %{dry_run?, conversations, aligned, ended, skipped}}`,
   each a list of `{run_id, reason}`; a dry run lists what it would do with
-  `:would_align` and `:would_end`.
+  `:would_align` and `:would_end`. `apply:` must be `true` or `false`:
+  anything else is `{:error, {:invalid_apply, value}}`, and nothing is
+  read or written.
   """
   def reconcile(opts \\ []) do
-    apply? = Keyword.get(opts, :apply, false)
-
     # Applying ends runs, so it takes the plans an operator reviewed in a
     # dry run and applies exactly those: no winner is chosen unseen. Every
     # run in them is read again before it is ended.
-    case {apply?, Keyword.fetch(opts, :plans)} do
+    case {Keyword.get(opts, :apply, false), Keyword.fetch(opts, :plans)} do
+      {apply?, _} when not is_boolean(apply?) -> {:error, {:invalid_apply, apply?}}
       {true, :error} -> {:error, :plans_required}
-      {_, {:ok, plans}} -> run_plans(plans, apply?)
-      {false, :error} -> run_plans(audit(), false)
+      {apply?, {:ok, plans}} -> run_plans(plans, apply?, opts)
+      {false, :error} -> run_plans(audit(), false, opts)
     end
   end
 
-  defp run_plans(plans, apply?) do
+  defp run_plans(plans, apply?, opts) do
     {aligned, ended, skipped} =
       Enum.reduce(plans, {[], [], []}, fn plan, {aligned, ended, skipped} ->
         if apply? do
-          {a, e, sk} = apply_plan(plan)
+          {a, e, sk} = apply_plan(plan, opts)
           {aligned ++ a, ended ++ e, skipped ++ sk}
         else
           {aligned ++ Enum.map(plan.align, &{&1, :would_align}), ended ++ Enum.map(plan.end, &{&1, :would_end}), skipped}
@@ -133,7 +134,7 @@ defmodule Norns.Runs.ActiveRuns do
   # Rows whose log already ended are brought in line first: they were never
   # candidates to keep. Then the keeper is read again: a plan whose keeper
   # has ended since the audit is stale, and ends nothing.
-  defp apply_plan(plan) do
+  defp apply_plan(plan, opts) do
     aligned = Enum.map(plan.align, &{&1, align_row(&1)})
 
     {ended, skipped} =
@@ -146,7 +147,7 @@ defmodule Norns.Runs.ActiveRuns do
 
         true ->
           Enum.reduce(plan.end, {[], []}, fn run_id, {ended, skipped} ->
-            case end_duplicate(run_id, plan.keep) do
+            case end_duplicate(run_id, plan.keep, opts) do
               {:ok, reason} -> {ended ++ [{run_id, reason}], skipped}
               {:skip, reason} -> {ended, skipped ++ [{run_id, reason}]}
             end
@@ -232,12 +233,19 @@ defmodule Norns.Runs.ActiveRuns do
   # `Cancel.end_orphan/3` checks, under the run's lock, that no live
   # process has claimed the run, so a run a process holds or has just taken
   # up is never ended under it.
-  defp end_duplicate(run_id, keep_id) do
+  defp end_duplicate(run_id, keep_id, opts) do
     run = Repo.get!(Run, run_id)
+    # A test seam: what happens between the plan's checks and the write.
+    if before_end = Keyword.get(opts, :before_end), do: before_end.(run_id, keep_id)
 
     if run.status in @active, do: end_unheld(run, keep_id), else: {:skip, :already_ended}
   end
 
+  # The keeper is checked again under its lock, in the same transaction that
+  # ends the loser, so it cannot finish between the check and the write and
+  # leave the conversation with no run under way. Both locks are taken in ID
+  # order, as every writer that holds two of them takes them (a steer locks
+  # the old run before its successor).
   defp end_unheld(run, keep_id) do
     payload =
       error()
@@ -248,7 +256,17 @@ defmodule Norns.Runs.ActiveRuns do
     {:ok, event} = Events.run_failed(payload)
     attrs = %{status: "failed", failure_metadata: Map.put(payload, "schema_version", EventValidator.schema_version())}
 
-    case Norns.Runs.Cancel.end_orphan(run, event, attrs) do
+    Repo.transaction(fn ->
+      for id <- Enum.sort([run.id, keep_id]), do: Runs.lock_run!(id)
+      unless unfinished?(keep_id), do: Repo.rollback(:stale_plan)
+
+      case Norns.Runs.Cancel.end_orphan(run, event, attrs) do
+        {:ok, ended} -> ended
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      # Told only once the end has committed.
       {:ok, ended} ->
         notify(ended)
         {:ok, :ended}

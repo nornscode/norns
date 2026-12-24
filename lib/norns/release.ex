@@ -78,6 +78,10 @@ defmodule Norns.Release do
         {:error, :plans_required} = error ->
           IO.puts("Pass the plans you reviewed: reconcile_active_runs(apply: true, plans: plans)")
           error
+
+        {:error, {:invalid_apply, value}} = error ->
+          IO.puts("apply: must be true or false, not #{inspect(value)}; nothing was changed")
+          error
       end
     end
   end

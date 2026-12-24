@@ -257,6 +257,49 @@ defmodule Norns.Runs.ActiveRunsTest do
       send(holder, :stop)
     end
 
+    test "an apply: that is not a boolean is refused and changes nothing", ctx do
+      c = conversation(ctx, "not-boolean")
+      run(ctx, c, "running")
+      run(ctx, c, "running")
+      plans = ActiveRuns.audit()
+      before = snapshot()
+
+      for value <- ["false", "true", :dry_run, 1, nil] do
+        assert ActiveRuns.reconcile(apply: value, plans: plans) == {:error, {:invalid_apply, value}}
+      end
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert {:error, {:invalid_apply, "false"}} = Norns.Release.reconcile_active_runs(apply: "false", plans: plans)
+      end)
+
+      assert snapshot() == before
+    end
+
+    test "a keeper that ends between the plan's check and the write leaves its loser alone", ctx do
+      c = conversation(ctx, "keeper-races")
+      loser = run(ctx, c, "running")
+      keeper = run(ctx, c, "running")
+      plans = ActiveRuns.audit()
+      assert [%{keep: keep_id}] = plans
+      assert keep_id == keeper.id
+
+      # Past the plan's own check of the keeper, before the loser's write.
+      finish_keeper = fn _run_id, _keep_id ->
+        {:ok, _} =
+          Runs.end_run(Runs.get_run!(keeper.id), %{event_type: "run_completed", source: "system", payload: %{"output" => "done"}}, %{
+            status: "completed",
+            output: "done"
+          })
+      end
+
+      loser_id = loser.id
+      assert {:ok, %{ended: [], skipped: [{^loser_id, :stale_plan}]}} =
+               ActiveRuns.reconcile(apply: true, plans: plans, before_end: finish_keeper)
+
+      assert active_ids(c) == [loser.id]
+      refute "run_failed" in types(loser.id)
+    end
+
     test "touches no terminal row", ctx do
       c = conversation(ctx, "terminal")
       done = for s <- ["completed", "failed", "superseded"], do: run(ctx, c, s)

@@ -109,7 +109,9 @@ claims the run first, then reads its log's end under the run's lock. Every
 end for a run with no process (`Runs.Cancel.end_orphan/3`: an orphan cancel,
 `recovery_exhausted`, reconcile) checks the claim under that same lock.
 So either the end sees the claim and leaves the run to its process, or the
-resume sees the end and settles. A stale `pending` to `running` update
+resume sees the end and settles. An orphan end checks the log's end before
+the claim. An idle process keeps the claim on the run it finished, so a
+cancel of a stale snapshot is `finished` (409), not refused as held. A stale `pending` to `running` update
 cannot bring a failed row back. Boot, the sweep and reconcile read the
 claim from the registry and never call a process that may be busy.
 
@@ -144,8 +146,11 @@ more than one active run:
   never kept, so they cannot cost the one run still under way. On apply,
   each plan first aligns those rows, then reads its keeper again. A keeper
   that ended after the audit makes the plan stale, and the plan ends
-  nothing. Losers end through `Cancel.end_orphan/3`, which skips a run a
-  process has claimed.
+  nothing. Each loser ends in one transaction that locks the keeper and the
+  loser in ID order and checks the keeper again before the write, so the
+  keeper cannot finish in between. Losers end through
+  `Cancel.end_orphan/3`, which skips a run a process has claimed.
+  `apply:` must be exactly `true` or `false`.
 
 **Atomic steer.** `supersede/4` reserves the successor's id, then, in one
 transaction:

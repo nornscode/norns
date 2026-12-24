@@ -659,6 +659,27 @@ defmodule Norns.Subagents.ProcessDeathTest do
       Process.demonitor(ref, [:flush])
     end
 
+    test "cancelling a stale snapshot of a run its idle process finished is :finished", ctx do
+      LLM.set_responses([{:hold, self()}])
+      {:ok, run_id} = Registry.send_message(ctx.account.id, ctx.subagent.id, "quick one", conversation_key: "c-stale")
+      assert_receive {:llm_held, llm}, 5000
+      stale = Runs.get_run!(run_id)
+      assert stale.status == "running"
+
+      send(llm, {:release, text("Done.")})
+      assert_receive {:completed, %{run_id: ^run_id}}, 5000
+      {:ok, pid} = Registry.lookup(ctx.account.id, ctx.subagent.id, "c-stale")
+      assert SubagentProcess.get_state(pid).status == :idle
+      # The idle process still holds its claim on the finished run.
+      assert Registry.run_holder(run_id) == {:ok, pid}
+
+      assert Norns.Runs.Cancel.cancel(stale) == {:error, :finished}
+      assert Runs.get_run!(run_id).status == "completed"
+      assert event_count(run_id, "run_failed") == 0
+      assert event_count(run_id, "run_completed") == 1
+      assert SubagentProcess.get_state(pid).status == :idle
+    end
+
     test "racing many times, a run ends up either ended or held, never both", ctx do
       for i <- 1..15 do
         key = "c-race-#{i}"

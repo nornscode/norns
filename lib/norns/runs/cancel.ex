@@ -82,8 +82,12 @@ defmodule Norns.Runs.Cancel do
         Norns.Connections.Outbound.notify(run.account_id, run, :error, notification)
         {:ok, run}
 
+      # Only a row still active under an ended log needs a resume to bring it
+      # in line; a run that finished on its own is left alone.
       {:error, :ended} ->
-        Norns.Workers.ResumeSubagents.resume(run)
+        if Runs.get_run!(run.id).status in ["pending", "running", "waiting"],
+          do: Norns.Workers.ResumeSubagents.resume(run)
+
         {:error, :finished}
 
       {:error, :held} ->
@@ -93,7 +97,8 @@ defmodule Norns.Runs.Cancel do
 
   @doc """
   `Runs.end_run/4` for a run no process holds. Under the run's lock it
-  checks that no live process has claimed the run
+  checks the log has no end yet (`{:error, :ended}`), then that no live
+  process has claimed the run
   (`Norns.Subagents.Registry.claim_run/1`); if one has, nothing is written
   and the answer is `{:error, :held}`. A process claims a run before it
   reads the run's log under the same lock, so either this end commits
@@ -103,6 +108,10 @@ defmodule Norns.Runs.Cancel do
   def end_orphan(run, event, attrs) do
     Norns.Repo.transaction(fn ->
       Runs.lock_run!(run.id)
+
+      # An ended log first: a process may still hold the claim on a run it
+      # has finished, and that run is finished, not held.
+      if Runs.terminal_event(run.id), do: Norns.Repo.rollback(:ended)
 
       with :error <- Norns.Subagents.Registry.run_holder(run.id),
            {:ok, ended} <- Runs.end_run(run, event, attrs) do
