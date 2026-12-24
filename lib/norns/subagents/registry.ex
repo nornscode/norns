@@ -74,15 +74,16 @@ defmodule Norns.Subagents.Registry do
   conversation key.
 
   The answer is for `run` only: when the conversation has moved on to another
-  run, it is refused with `{:error, :not_waiting}`. With `:tool_call_id` it is
-  for that question only; another open question is refused with
-  `{:error, {:stale_question, open_tool_call_id}}`. Without it, it is taken
-  only while the open question is the run's first; once the run has asked
-  another, it is refused with `{:error, {:question_required,
-  open_tool_call_id}}`. A refusal logs nothing.
+  run, it is refused with `{:error, :not_waiting}`. `:question_id` (or, while
+  it names one question, `:tool_call_id`) says which question; without one
+  it is taken only while the run has asked one question. Otherwise
+  `{:error, {:stale_question, open}}` or `{:error, {:question_required,
+  open}}`, where `open` is the question still open; a malformed id is
+  `{:error, {:invalid_question_id, key}}`. A `nil` value is left out. A
+  refusal logs nothing. The rules are `SubagentProcess.reply_to_human/3`'s.
 
   Returns `:ok`, as it always has; `answer_question/4` is the same call and
-  names the question it answered.
+  returns `{:ok, answered}`, the question it answered, shaped like `open`.
   """
   def reply_to_human(account_id, run, answer, opts \\ []) do
     case answer_question(account_id, run, answer, opts) do
@@ -91,9 +92,14 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
-  @doc "`reply_to_human/4`, returning `{:ok, tool_call_id}` for the question it answered."
+  @doc "`reply_to_human/4`, returning `{:ok, answered}` for the question it answered."
   def answer_question(account_id, run, answer, opts \\ []) do
-    expect = Map.new(Keyword.take(opts, [:tool_call_id])) |> Map.put(:run_id, run.id)
+    expect =
+      opts
+      |> Keyword.take([:tool_call_id, :question_id])
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.new()
+      |> Map.put(:run_id, run.id)
 
     with true <- run.account_id == account_id || {:error, :not_found},
          {:ok, key} <- conversation_key_for(run),

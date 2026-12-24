@@ -99,52 +99,66 @@ defmodule NornsWeb.RunController do
 
   @doc """
   Answer the question a run is parked on. `answer` is required.
-  `tool_call_id` (the `waiting_for.tool_call_id` of the run, or of its
-  `run.waiting` webhook) names the question. It may be left out only while
-  the open question is the first the run asked; after that the reply must
-  name it, since a retried answer to an earlier question would otherwise
-  answer this one. Every refusal is a 409 that changes nothing:
 
-    * `{"error": "run is not waiting for input"}` — this run is not the one
-      waiting (it finished, or its conversation moved on).
-    * `{"error": "stale_question", "message", "waiting_for"}` — the named
-      question is not the open one.
-    * `{"error": "question_required", "message", "waiting_for"}` — no
-      question named, and the run has asked more than one.
+  `question_id` (the run's `waiting_for.question_id`, or its `run.waiting`
+  webhook's) names the question. `tool_call_id` names it too, but only
+  while no other question in the run had that id: some providers number
+  calls per response, so a later question can reuse it. Either may be left
+  out only while the open question is the only one the run has asked. A
+  value that is present must be a non-empty string; `null` counts as left
+  out. Every refusal changes nothing:
 
-  `waiting_for` is the open question, as on the run. Accepted: 202
-  `{"status": "accepted", "run_id", "tool_call_id"}`, the question answered.
+    * 422 `{"error": "answer is required"}`, or `{"error":
+      "question_id must be a string"}` (or `tool_call_id`).
+    * 409 `{"error": "run is not waiting for input"}` — this run is not the
+      one waiting (it finished, or its conversation moved on).
+    * 409 `{"error": "agent is not running"}`.
+    * 409 `{"error": "stale_question", "message", "waiting_for"}` — the
+      named question is not the open one.
+    * 409 `{"error": "question_required", "message", "waiting_for"}` — no
+      question named, or a reused `tool_call_id`, and the run has asked
+      more than one.
+
+  `waiting_for` is the open question (`question`, `tool_call_id`,
+  `question_id`, `asked_at`) as the process that refused held it. Accepted:
+  202 `{"status": "accepted", "run_id", "tool_call_id", "question_id"}`, the
+  question answered.
   """
   def reply(conn, %{"id" => id} = params) do
     account = conn.assigns.current_account
     answer = params["answer"]
-    tool_call_id = params["tool_call_id"]
+    refs = Map.take(params, ["question_id", "tool_call_id"]) |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
     with {:ok, run} <- fetch_run(conn, id) do
       cond do
         is_nil(answer) or not is_binary(answer) ->
           conn |> put_status(422) |> json(%{error: "answer is required"})
 
-        not (is_nil(tool_call_id) or (is_binary(tool_call_id) and tool_call_id != "")) ->
-          conn |> put_status(422) |> json(%{error: "tool_call_id must be a string"})
+        bad = Enum.find(refs, fn {_k, v} -> not (is_binary(v) and v != "") end) ->
+          conn |> put_status(422) |> json(%{error: "#{elem(bad, 0)} must be a string"})
 
         true ->
-          opts = if tool_call_id, do: [tool_call_id: tool_call_id], else: []
+          opts = Enum.map(refs, fn {k, v} -> {String.to_existing_atom(k), v} end)
 
           case Registry.answer_question(account.id, run, answer, opts) do
             {:ok, answered} ->
-              conn |> put_status(202) |> json(%{status: "accepted", run_id: run.id, tool_call_id: answered})
+              conn
+              |> put_status(202)
+              |> json(%{status: "accepted", run_id: run.id, tool_call_id: answered["tool_call_id"], question_id: answered["question_id"]})
 
-            {:error, {:stale_question, _open}} ->
-              question_conflict(conn, run, "stale_question", "that question is no longer open")
+            {:error, {:stale_question, open}} ->
+              question_conflict(conn, open, "stale_question", "that question is no longer open")
 
-            {:error, {:question_required, _open}} ->
+            {:error, {:question_required, open}} ->
               question_conflict(
                 conn,
-                run,
+                open,
                 "question_required",
-                "this run has asked more than one question; send the open question's tool_call_id"
+                "this run has asked more than one question; send the open question's question_id"
               )
+
+            {:error, {:invalid_question_id, key}} ->
+              conn |> put_status(422) |> json(%{error: "#{key} must be a string"})
 
             {:error, :not_waiting} ->
               conn |> put_status(409) |> json(%{error: "run is not waiting for input"})
@@ -159,10 +173,10 @@ defmodule NornsWeb.RunController do
     end
   end
 
-  defp question_conflict(conn, run, error, message) do
-    conn
-    |> put_status(409)
-    |> json(%{error: error, message: message, waiting_for: Runs.pending_question(Runs.get_run!(run.id))})
+  # `open` is what the refusing process held: rereading the run here could
+  # find it finished (no question) or already parked on a newer one.
+  defp question_conflict(conn, open, error, message) do
+    conn |> put_status(409) |> json(%{error: error, message: message, waiting_for: open})
   end
 
   @doc """

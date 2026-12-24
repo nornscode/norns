@@ -81,20 +81,24 @@ answer it:
   targets one run explicitly — useful for programmatic clients and for agents
   with several conversations parked at once. The answer is for that run only:
   if the conversation has moved on to a later run, it is refused with 409 and
-  nothing is logged. `"tool_call_id"` (from `waiting_for`, the `run.waiting`
-  webhook, or the question's id on the run page) names the question. It may
-  be left out only for the run's first question; once the run has asked
-  another, a reply without it is refused with 409 `question_required`, since
-  a retried answer to the earlier question would look the same. Naming a
-  question that is not the open one is 409 `stale_question`. Both carry
-  `message` and the open `waiting_for`, and change nothing. The 202 is
-  `{"status": "accepted", "run_id", "tool_call_id"}`. MCP `reply_to_run`
-  takes the same `tool_call_id` and returns the same bodies.
+  nothing is logged. `"question_id"` (from `waiting_for`, the `run.waiting`
+  webhook, or the run page) names the question. It is core's, opaque, and
+  stable across a restart; the worker's `tool_call_id` is not unique, since
+  some providers number calls per response, so it names a question only
+  while no other question in the run had it. A reply may name neither only
+  while the run has asked one question. Otherwise it is refused with 409
+  `question_required`, since a retried answer to the earlier question would
+  look the same; naming a question that is not the open one is 409
+  `stale_question`. Both carry `message` and `waiting_for`, the question the
+  refusing process held, and change nothing. A malformed id (not a
+  non-empty string) is 422. The 202 is `{"status": "accepted", "run_id",
+  "tool_call_id", "question_id"}`. MCP `reply_to_run` takes the same ids and
+  returns the same bodies.
 
 The run's own `status` becomes `"waiting"` while parked, and the run JSON
-carries a `waiting_for` object (`question`, `tool_call_id`, `asked_at`), so
-polling clients can tell "working" from "waiting on you" without scraping the
-event log.
+carries a `waiting_for` object (`question`, `tool_call_id`, `question_id`,
+`asked_at`), so polling clients can tell "working" from "waiting on you"
+without scraping the event log.
 
 Because the pause is re-derived from the still-pending `ask_human` tool call, a
 parked run that crashes re-parks on resume and re-broadcasts its question

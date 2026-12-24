@@ -113,18 +113,27 @@ defmodule Norns.Subagents.Process do
 
     * `:run_id` — the run the answer is for. Another run in the same
       conversation is refused with `{:error, :not_waiting}`.
-    * `:tool_call_id` — the question (its `waiting_for_user` event's
-      `tool_call_id`). Any other open question is refused with
-      `{:error, {:stale_question, open_tool_call_id}}`. Without it, the
-      answer is taken only while the open question is the first the run
-      asked; after that a repeat of an earlier answer would look the same
-      as a new one, so it is refused with
-      `{:error, {:question_required, open_tool_call_id}}`.
+    * `:question_id` — the question (`Norns.Runs.question_id/2`, as the
+      `waiting_for_user` broadcast and the run's `waiting_for` give it).
+      Another open question is refused with `{:error, {:stale_question,
+      open}}`.
+    * `:tool_call_id` — the question by its worker id. Refused as stale when
+      the open question has another; refused with `{:error,
+      {:question_required, open}}` when the run has asked more than one
+      question under this id, since it cannot say which.
+    * Neither: taken only while the open question is the only one the run
+      has asked; otherwise a repeat of an earlier answer would look the same
+      as a new one, so it is `{:error, {:question_required, open}}`.
+
+  A key that is present must be a non-empty string: anything else is
+  `{:error, {:invalid_question_id, key}}`, never read as left out. `open` is
+  the question this process holds (`question`, `tool_call_id`,
+  `question_id`, `asked_at`), read at the refusal, not after it.
 
   A refusal changes nothing. With no `expect` (the two-argument form, for
   internal callers that hold the process themselves) it answers whatever
-  question is open, and replies `:ok`; with one, `{:ok, tool_call_id}`
-  names the question it answered.
+  question is open, and replies `:ok`; with one, `{:ok, open}` names the
+  question it answered.
   """
   def reply_to_human(pid, answer, expect \\ nil) when is_binary(answer) or is_map(answer) do
     case expect do
@@ -340,21 +349,41 @@ defmodule Norns.Subagents.Process do
   # the answer to the question open now (docs/reliability.md, guarantee 1).
   def handle_call({:reply_to_human, answer, expect}, _from, %{status: :waiting, pending_human: pending, run: %{id: run_id}} = state)
       when not is_nil(pending) do
+    open = open_question(pending)
+    question_id = Map.get(expect, :question_id)
+    tool_call_id = Map.get(expect, :tool_call_id)
+
     cond do
       Map.has_key?(expect, :run_id) and expect.run_id != run_id ->
         {:reply, {:error, :not_waiting}, state}
 
-      is_binary(expect[:tool_call_id]) and expect.tool_call_id != pending.tool_call_id ->
-        {:reply, {:error, {:stale_question, pending.tool_call_id}}, state}
+      bad = Enum.find([:question_id, :tool_call_id], &invalid_question_ref?(expect, &1)) ->
+        {:reply, {:error, {:invalid_question_id, bad}}, state}
+
+      question_id && question_id != open["question_id"] ->
+        {:reply, {:error, {:stale_question, open}}, state}
+
+      tool_call_id && tool_call_id != pending.tool_call_id ->
+        {:reply, {:error, {:stale_question, open}}, state}
+
+      question_id ->
+        deliver_human_answer(state, answer, {:ok, open})
+
+      # Read from the log, so these hold across a restart. The worker's id
+      # names one question only if no other question in the run had it.
+      tool_call_id && Enum.count(Runs.questions(run_id), &(elem(&1, 1) == tool_call_id)) != 1 ->
+        {:reply, {:error, {:question_required, open}}, state}
+
+      tool_call_id ->
+        deliver_human_answer(state, answer, {:ok, open})
 
       # No question named, and this run has asked more than one: a retry of
-      # the answer to an earlier question would land here too. Read from
-      # the log, so it holds across a restart.
-      not is_binary(expect[:tool_call_id]) and Runs.question_ids(run_id) != [pending.tool_call_id] ->
-        {:reply, {:error, {:question_required, pending.tool_call_id}}, state}
+      # the answer to an earlier question would land here too.
+      is_nil(open["question_id"]) or Runs.question_ids(run_id) != [open["question_id"]] ->
+        {:reply, {:error, {:question_required, open}}, state}
 
       true ->
-        deliver_human_answer(state, answer, {:ok, pending.tool_call_id})
+        deliver_human_answer(state, answer, {:ok, open})
     end
   end
 
@@ -429,6 +458,24 @@ defmodule Norns.Subagents.Process do
     }
 
     {:reply, reply, state}
+  end
+
+  # Present but not a non-empty string. Absent is fine; this is not.
+  defp invalid_question_ref?(expect, key) do
+    case Map.fetch(expect, key) do
+      :error -> false
+      {:ok, value} -> not (is_binary(value) and value != "")
+    end
+  end
+
+  # The question this process is parked on, as the run's `waiting_for` shows it.
+  defp open_question(pending) do
+    %{
+      "question" => pending.question,
+      "tool_call_id" => pending.tool_call_id,
+      "question_id" => Map.get(pending, :question_id),
+      "asked_at" => Map.get(pending, :asked_at)
+    }
   end
 
   # Not a sub-agent launch and not a trigger: someone talking.
@@ -2133,13 +2180,24 @@ defmodule Norns.Subagents.Process do
           }))
         end
 
-        append(state.run, Events.build("waiting_for_user", Messages.maybe_put(%{
-          "tool_call_id" => ask_block["id"],
-          "question" => question,
-          "step" => state.step
-        }, "credential", ask_block["credential"])))
+        # Derived from the step and the id (`Runs.question_id/2`), so the
+        # resumed process re-parks under the same identity.
+        question_id = Runs.question_id(state.step, ask_block["id"])
 
-        broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question: question})
+        asked =
+          append(state.run, Events.build("waiting_for_user", Messages.maybe_put(%{
+            "tool_call_id" => ask_block["id"],
+            "question" => question,
+            "step" => state.step
+          }, "credential", ask_block["credential"])))
+
+        asked_at =
+          case asked do
+            {:ok, %{inserted_at: at}} -> at
+            _ -> DateTime.utc_now()
+          end
+
+        broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question_id: question_id, question: question})
 
         # Surface the pause on the run itself so polling clients can tell
         # "working" from "waiting on you" without scraping the event log.
@@ -2151,6 +2209,8 @@ defmodule Norns.Subagents.Process do
              status: :waiting,
              pending_human: %{
                tool_call_id: ask_block["id"],
+               question_id: question_id,
+               asked_at: asked_at,
                name: name,
                credential: ask_block["credential"],
                question: question,

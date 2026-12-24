@@ -179,8 +179,11 @@ defmodule NornsWeb.MCPTest do
       assert %{"isError" => true, "structuredContent" => %{"error" => "stale_question", "waiting_for" => %{"tool_call_id" => "call_q1"}}} =
                call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", tool_call_id: "call_old"})
 
-      assert %{"isError" => false, "structuredContent" => %{"tool_call_id" => "call_q1"}} =
-               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", tool_call_id: "call_q1"})
+      assert %{"isError" => true, "structuredContent" => %{"error" => "stale_question"}} =
+               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", question_id: "9:call_q1"})
+
+      assert %{"isError" => false, "structuredContent" => %{"tool_call_id" => "call_q1", "question_id" => "1:call_q1"}} =
+               call_tool(conn, "reply_to_run", %{run_id: run_id, answer: "yes", question_id: "1:call_q1"})
 
       assert_receive {:completed, _}, 5000
     end

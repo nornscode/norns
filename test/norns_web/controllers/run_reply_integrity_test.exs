@@ -220,11 +220,149 @@ defmodule NornsWeb.RunReplyIntegrityTest do
       assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
 
       # Re-parking logs the question again under the same id: still one question.
-      assert Runs.question_ids(run_id) == ["call_q1"]
+      assert Runs.question_ids(run_id) == ["1:call_q1"]
 
       LLM.set_responses([text("Done.")])
       assert %{"tool_call_id" => "call_q1"} = json_response(reply(conn, run_id, %{"answer" => "yes"}), 202)
       assert_receive {:completed, _}, 5000
+    end
+  end
+
+  # Review of db5829c: some providers number tool calls per response, so a
+  # run's second question can reuse the first one's tool_call_id.
+  describe "a tool_call_id reused by a later question" do
+    defp park_twice_on_call_1(ctx, key) do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_1", "One?"), ask("call_1", "Two?"), text("Done.")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: key)
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_1", question_id: q1}}, 5000
+      assert %{"question_id" => ^q1} = json_response(reply(conn, run_id, %{"answer" => "first"}), 202)
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_1", question_id: q2}}, 5000
+      assert q1 != q2
+      {run_id, q1, q2}
+    end
+
+    test "names each question apart, on the run and in the log", ctx do
+      {run_id, q1, q2} = park_twice_on_call_1(ctx, "reuse-ids")
+
+      assert %{"data" => %{"waiting_for" => %{"question_id" => ^q2, "tool_call_id" => "call_1"}}} =
+               json_response(get(build_authed(ctx), "/api/v2/runs/#{run_id}"), 200)
+
+      assert Enum.sort(Runs.question_ids(run_id)) == Enum.sort([q1, q2])
+    end
+
+    test "the reused tool_call_id cannot answer the newer question", ctx do
+      {run_id, _q1, q2} = park_twice_on_call_1(ctx, "reuse-stale")
+      before = events(run_id)
+
+      assert %{"error" => "question_required", "waiting_for" => %{"question_id" => ^q2}} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "first", "tool_call_id" => "call_1"}), 409)
+
+      assert events(run_id) == before
+    end
+
+    test "a retry with no id cannot answer the newer question", ctx do
+      {run_id, _q1, q2} = park_twice_on_call_1(ctx, "reuse-retry")
+      before = events(run_id)
+
+      assert %{"error" => "question_required", "waiting_for" => %{"question_id" => ^q2}} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "first"}), 409)
+
+      assert events(run_id) == before
+    end
+
+    test "the first question's id is stale; the open one's answers", ctx do
+      {run_id, q1, q2} = park_twice_on_call_1(ctx, "reuse-qid")
+      before = events(run_id)
+
+      assert %{"error" => "stale_question"} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "x", "question_id" => q1}), 409)
+
+      assert events(run_id) == before
+
+      assert %{"question_id" => ^q2, "tool_call_id" => "call_1"} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "second", "question_id" => q2}), 202)
+
+      assert_receive {:completed, _}, 5000
+    end
+
+    test "the identity survives a restart, and the reused id still fails closed", ctx do
+      {run_id, q1, q2} = park_twice_on_call_1(ctx, "reuse-crash")
+      %{account: account, subagent: subagent} = ctx
+
+      {:ok, pid} = Registry.lookup(account.id, subagent.id, "reuse-crash")
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+
+      {:ok, _pid} = Registry.resume_subagent(run_id, subagent.id, account.id, conversation_key: "reuse-crash")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_1", question_id: ^q2}}, 5000
+      before = events(run_id)
+
+      for params <- [%{"answer" => "x"}, %{"answer" => "x", "tool_call_id" => "call_1"}, %{"answer" => "x", "question_id" => q1}] do
+        assert json_response(reply(build_authed(ctx), run_id, params), 409)
+      end
+
+      assert events(run_id) == before
+
+      assert %{"question_id" => ^q2} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "second", "question_id" => q2}), 202)
+
+      assert_receive {:completed, _}, 5000
+    end
+  end
+
+  describe "malformed question ids" do
+    test "are refused, not taken as left out", ctx do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_q1", "Go?"), text("Done.")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "malformed")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+      run = Runs.get_run!(run_id)
+      before = events(run_id)
+
+      for opts <- [[tool_call_id: 123], [tool_call_id: ""], [question_id: 123], [question_id: ""], [question_id: %{}]] do
+        assert {:error, {:invalid_question_id, _}} = Registry.answer_question(account.id, run, "yes", opts)
+        assert {:error, {:invalid_question_id, _}} = Registry.reply_to_human(account.id, run, "yes", opts)
+      end
+
+      for params <- [%{"tool_call_id" => 123}, %{"tool_call_id" => ""}, %{"question_id" => 5}, %{"question_id" => ""}] do
+        assert json_response(reply(conn, run_id, Map.put(params, "answer", "yes")), 422)
+      end
+
+      assert events(run_id) == before
+      assert Runs.get_run!(run_id).status == "waiting"
+    end
+  end
+
+  describe "a refusal's waiting_for" do
+    test "is the question the refusing process holds, not a later read", ctx do
+      %{conn: conn, account: account, subagent: subagent} = ctx
+      LLM.set_responses([ask("call_q1", "Go?"), ask("call_q2", "Really?"), text("Done.")])
+
+      {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "snapshot")
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
+      assert json_response(reply(conn, run_id, %{"answer" => "yes"}), 202)
+      assert_receive {:waiting_for_user, %{tool_call_id: "call_q2", question_id: q2}}, 5000
+
+      # The log moves on between the refusal and any reread: here a newer
+      # question is logged behind the process's back.
+      run = Runs.get_run!(run_id)
+
+      {:ok, _} =
+        Runs.append_event(run, %{
+          event_type: "waiting_for_user",
+          source: "system",
+          payload: %{"tool_call_id" => "call_q9", "question" => "Newer?", "step" => 9}
+        })
+
+      assert %{"error" => "question_required", "waiting_for" => %{"question_id" => ^q2, "tool_call_id" => "call_q2", "question" => "Really?"}} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "yes"}), 409)
+
+      assert %{"error" => "stale_question", "waiting_for" => %{"question_id" => ^q2}} =
+               json_response(reply(build_authed(ctx), run_id, %{"answer" => "yes", "question_id" => "1:call_q1"}), 409)
     end
   end
 
