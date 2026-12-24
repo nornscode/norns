@@ -94,6 +94,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - Code mode (`run_code`, `Norns.Tools.Code`) runs a model-written program on a code worker; every tool call the program makes is a normal core-dispatched call tagged `parent_tool_call_id`, and the program resumes by replay against that journal
 - Follow standard Phoenix project conventions
 - Keep contexts in `lib/norns/`, web layer in `lib/norns_web/`
+- Create migrations with `mix ecto.gen.migration name`; never make up a version. Parallel branches that pick round numbers clash
 - Every table has `account_id` — multi-tenancy enforced at the data model level
 - Subagents and runs also have `agent_id`; controllers narrow every read and write to the key's agent scope (`NornsWeb.AgentScope`)
 - Provider-neutral LLM format on the wire — workers translate to their LLM provider
