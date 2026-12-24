@@ -51,7 +51,8 @@ defmodule Norns.TestWorker do
     {:ok,
      %{
        tools: tools,
-       completed: %{},
+       # What a durable worker kept from before it went away: key => result.
+       completed: Keyword.get(opts, :completed, %{}),
        caches?: :message_cache in features,
        history: %{},
        observer: Keyword.get(opts, :observer)

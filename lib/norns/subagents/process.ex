@@ -458,12 +458,9 @@ defmodule Norns.Subagents.Process do
   def handle_continue({:resume, run_id}, state) do
     case Replay.rebuild_state(run_id, state) do
       {:ok, resumed_state} ->
-        broadcast(resumed_state, :agent_resumed, %{run_id: run_id})
-        action = resumed_state.resume_action || :llm_loop
-        resumed_state = %{resumed_state | resume_action: nil}
-
-        case action do
-          _ -> {:noreply, resumed_state, {:continue, action}}
+        case Runs.terminal_event(run_id) do
+          nil -> resume_from_log(resumed_state, run_id)
+          ended -> {:noreply, settle_ended_run(%{resumed_state | resume_action: nil}, ended)}
         end
 
       {:error, reason} ->
@@ -472,12 +469,20 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # A model's calls, fresh from its response: only replay may add the
+  # fields dispatch acts on beyond the call itself (`Replay.from_model/1`).
   def handle_continue({:execute_tools, tool_use_blocks}, state) do
-    dispatch_tool_execution(state, tool_use_blocks, true)
+    dispatch_tool_execution(state, Enum.map(tool_use_blocks, &Replay.from_model/1), true)
   end
 
   def handle_continue({:resume_tools, tool_use_blocks}, state) do
     dispatch_tool_execution(state, tool_use_blocks, false)
+  end
+
+  defp resume_from_log(resumed_state, run_id) do
+    broadcast(resumed_state, :agent_resumed, %{run_id: run_id})
+    action = resumed_state.resume_action || :llm_loop
+    {:noreply, %{resumed_state | resume_action: nil}, {:continue, action}}
   end
 
   # Re-reads the subagent record before every LLM dispatch so REST updates to
@@ -500,6 +505,13 @@ defmodule Norns.Subagents.Process do
   # serving right now (one dropped between offer and dispatch, or before a
   # resume) — is dispatched on the run's gard, which is the strict choice:
   # it queues for the gard's worker rather than reaching past it.
+  #
+  # A call resumed from the log goes where its first dispatch went
+  # (`dispatch_gard`, see Replay): the worker that may have done it is the
+  # one that can answer for it, and an empty catalog during recovery cannot
+  # say which worker that was.
+  defp tool_gard(_offered, %{"dispatch_gard" => gard}, _state), do: gard
+
   defp tool_gard(offered, tc, state) do
     case Enum.find(offered, &(&1.name == tc["name"])) do
       %Tool{source: {:remote, _}, gard: gard} -> gard
@@ -507,12 +519,19 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # A call resumed from the log carries the key its first dispatch recorded
+  # (Replay): that key is the call's name to the worker, and recomputing it
+  # from the catalog gives no key at all while the worker is not back yet.
   defp idempotency_keys(state, blocks, offered) do
-    Map.new(blocks, fn tc ->
-      case Enum.find(offered, &(&1.name == tc["name"])) do
-        nil -> {tc["id"], %{}}
-        tool -> {tc["id"], Idempotency.context(state.run, state.step, tc, tool)}
-      end
+    Map.new(blocks, fn
+      %{"idempotency_key" => key} = tc when is_binary(key) ->
+        {tc["id"], %{run_id: state.run.id, step: state.step, tool_call_id: tc["id"], tool_name: tc["name"], side_effect?: true, idempotency_key: key}}
+
+      tc ->
+        case destination_tool(state, offered, tc) do
+          nil -> {tc["id"], %{}}
+          tool -> {tc["id"], Idempotency.context(state.run, state.step, tc, tool)}
+        end
     end)
   end
 
@@ -570,7 +589,7 @@ defmodule Norns.Subagents.Process do
 
     {denied_blocks, tool_use_blocks} =
       Enum.split_with(tool_use_blocks, fn block ->
-        Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, packs, block["name"])) != :ok
+        Policy.authorize(state.subagent_def, block["name"], call_policy_ctx(state, packs, block)) != :ok
       end)
 
     {wait_blocks, remaining} =
@@ -600,7 +619,7 @@ defmodule Norns.Subagents.Process do
     {ask_agent_blocks, regular_blocks} =
       Enum.split_with(remaining, fn block -> block["name"] == "ask_agent" end)
 
-    denied_results = resolve_denied_tools(state, denied_blocks, log_calls?)
+    denied_results = resolve_denied_tools(state, denied_blocks, log_calls?, packs)
 
     # Resolve list_subagents synchronously — results go into the pool immediately
     list_subagents_results = resolve_list_subagents(state, list_subagents_blocks, log_calls?)
@@ -695,7 +714,12 @@ defmodule Norns.Subagents.Process do
             "arguments" => tc["arguments"],
             "step" => state.step,
             "side_effect" => Map.get(idempotency, :side_effect?, false),
-            "idempotency_key" => Map.get(idempotency, :idempotency_key)
+            "idempotency_key" => Map.get(idempotency, :idempotency_key),
+            # Where the call is sent and the pack it was allowed by, so a
+            # resume sends it there again and judges it by that pack while
+            # its worker is not back.
+            "gard" => tool_gard(offered, tc, state),
+            "pack" => tool_pack(offered, tc["name"])
           })
         )
 
@@ -742,8 +766,22 @@ defmodule Norns.Subagents.Process do
 
   # Send one tool call to the worker that serves it, with the settings of
   # its pack and stand-ins for the credentials it may use.
+  #
+  # Where the pack matters (the policy allows by pack, or configures one),
+  # the task names the pack it was allowed by and configured for, and the
+  # registry hands it only to a worker serving the tool under that pack. A
+  # worker that comes back with the tool in another pack gets nothing: the
+  # call fails closed, its key kept on the call and its result.
   defp dispatch_worker_call(state, offered, tc, idempotency_key) do
-    settings = ToolPolicy.settings_for(state.subagent_def.tool_policy, tool_pack(offered, tc["name"]))
+    policy = state.subagent_def.tool_policy
+
+    known = call_pack(state, offered, tc)
+    pack = if known == :unknown, do: nil, else: known
+    settings = ToolPolicy.settings_for(policy, pack)
+
+    expect_pack =
+      if (ToolPolicy.uses_packs?(policy) or policy.settings != %{}) and known != :unknown,
+        do: {:pack, pack}
 
     credentials =
       Norns.Credentials.stand_ins(
@@ -769,7 +807,8 @@ defmodule Norns.Subagents.Process do
         settings: settings,
         gard: tool_gard(offered, tc, state),
         agent: subagent_agent(state),
-        idempotency_key: idempotency_key
+        idempotency_key: idempotency_key,
+        expect_pack: expect_pack
       )
 
     task_id
@@ -785,11 +824,18 @@ defmodule Norns.Subagents.Process do
   # such call, and a call with no person behind it or no app set up, gets an
   # error result the model can act on. The token itself reaches the tool
   # only through the gateway, as for any credential.
+  defp declared_credentials(state, offered, block) do
+    case destination_tool(state, offered, block) do
+      nil -> []
+      tool -> Map.get(tool, :credentials) || []
+    end
+  end
+
   defp resolve_sign_ins(state, blocks, offered, ask_blocks, log_calls?) do
-    declared = Map.new(offered, &{&1.name, Map.get(&1, :credentials) || []})
+    declared = Map.new(blocks, &{&1["id"], declared_credentials(state, offered, &1)})
     named = state.subagent_def.tool_policy.credentials || []
 
-    if Enum.all?(blocks, &((Map.get(declared, &1["name"], []) -- (Map.get(declared, &1["name"], []) -- named)) == [])) do
+    if Enum.all?(blocks, &((Map.get(declared, &1["id"], []) -- (Map.get(declared, &1["id"], []) -- named)) == [])) do
       {blocks, [], ask_blocks}
     else
       agent_id = subagent_agent(state)
@@ -798,7 +844,7 @@ defmodule Norns.Subagents.Process do
 
       {ready, results, asks} =
         Enum.reduce(blocks, {[], [], ask_blocks}, fn block, {ready, results, asks} ->
-          wanted = (declared[block["name"]] || []) |> Enum.map(&providers[&1]) |> Enum.reject(&is_nil/1)
+          wanted = (declared[block["id"]] || []) |> Enum.map(&providers[&1]) |> Enum.reject(&is_nil/1)
 
           case sign_in_state(wanted, state.account_id, agent_id, person) do
             :ok ->
@@ -903,7 +949,8 @@ defmodule Norns.Subagents.Process do
   # A denied tool call gets an error result back to the LLM (recoverable — it
   # can pick an allowed tool) and a tool_call_denied audit event, mirroring
   # the child decision trail.
-  defp resolve_denied_tools(state, blocks, log_calls?) do
+  defp resolve_denied_tools(state, blocks, log_calls?, packs) do
+
     Enum.map(blocks, fn block ->
       if log_calls? do
         append(state.run, Events.tool_call(%{
@@ -914,7 +961,7 @@ defmodule Norns.Subagents.Process do
         }))
       end
 
-      {:error, policy, reason} = Policy.authorize(state.subagent_def, block["name"], policy_ctx(state, tool_packs(state), block["name"]))
+      {:error, policy, reason} = Policy.authorize(state.subagent_def, block["name"], call_policy_ctx(state, packs, block))
 
       # `mode` is the allowlist's for an allowlist refusal, "caller" for a
       # caller rule's, so older readers of the event still make sense of it.
@@ -952,6 +999,38 @@ defmodule Norns.Subagents.Process do
       |> Map.new(&{&1.name, Map.get(&1, :pack)})
     else
       %{}
+    end
+  end
+
+  # The policy context of one call. A call resumed from the log is judged by
+  # the tool at its recorded destination (`call_pack/3`), not whatever the
+  # catalog offers under its name.
+  defp call_policy_ctx(state, packs, block) do
+    %{caller: state.run && state.run.caller, pack: if(Map.has_key?(block, "dispatch_gard") and packs != %{}, do: call_pack(state, [], block), else: packs[block["name"]])}
+  end
+
+  # The tool a call is sent to. A call resumed from the log goes to the gard
+  # its first dispatch recorded (`tool_gard/3`), so it is that gard's
+  # worker's tool, which a same-named tool elsewhere can shadow in the
+  # offer: the gard's tool shadows the account-wide one, and a resumed
+  # process's def lists the account-wide ones first. nil while that worker
+  # is not back. Any other call goes to the tool on offer.
+  defp destination_tool(state, _offered, %{"dispatch_gard" => gard, "name" => name}) do
+    state.account_id
+    |> WorkerRegistry.available_tools(gard: gard, agent: subagent_agent(state))
+    |> Enum.find(&(&1.name == name and &1.gard == gard))
+  end
+
+  defp destination_tool(_state, offered, tc), do: Enum.find(offered, &(&1.name == tc["name"]))
+
+  # The pack a call is allowed by and configured for: its destination
+  # tool's, or, while that worker is not back, the one its first dispatch
+  # recorded (`dispatch_pack`, see Replay), under the policy as it stands
+  # now. `:unknown` when neither says.
+  defp call_pack(state, offered, tc) do
+    case destination_tool(state, offered, tc) do
+      nil -> if Map.has_key?(tc, "dispatch_pack"), do: tc["dispatch_pack"], else: :unknown
+      tool -> Map.get(tool, :pack)
     end
   end
 
@@ -1743,18 +1822,44 @@ defmodule Norns.Subagents.Process do
     task_id
   end
 
+  defp diverged?(call, recorded) do
+    case Map.fetch(recorded, call["seq"]) do
+      {:ok, first} ->
+        arguments = if is_map(call["arguments"]), do: call["arguments"], else: %{}
+        to_string(call["name"]) != first["name"] or arguments != first["arguments"]
+
+      :error ->
+        false
+    end
+  end
+
   defp code_paused(state, pending, task_id, tc, calls, remaining_tasks) do
     journal = Runs.code_journal(state.run.id, tc["id"])
     answered = MapSet.new(for(e <- journal, Map.has_key?(e, "result"), do: e["seq"]))
     logged = MapSet.new(journal, & &1["seq"])
+    recorded = Map.new(journal, &{&1["seq"], &1})
 
     calls =
       calls
       |> Enum.filter(&(is_map(&1) and is_integer(&1["seq"]) and &1["seq"] > 0))
-      |> Enum.reject(&MapSet.member?(answered, &1["seq"]))
       |> Enum.uniq_by(& &1["seq"])
 
+    # A seq names one call for good: its key, its gard and its result are
+    # that call's. A program that now makes a different call there (other
+    # code, or a program whose choices changed) is not resuming, and gets
+    # none of them.
+    diverged = Enum.find(calls, &diverged?(&1, recorded))
+    calls = Enum.reject(calls, &MapSet.member?(answered, &1["seq"]))
+
     cond do
+      diverged ->
+        handle_info(
+          {:task_result, task_id,
+           {:error,
+            "The program's call #{diverged["seq"]} (#{diverged["name"]}) is not the call on record at that point (#{recorded[diverged["seq"]]["name"]}), so the program cannot be resumed. Run it again as a new program."}},
+          state
+        )
+
       calls == [] ->
         # Nothing new to run: the worker paused on calls already answered.
         handle_info({:task_result, task_id, {:error, "The program paused without a new tool call."}}, state)
@@ -1787,8 +1892,20 @@ defmodule Norns.Subagents.Process do
               "code_call" => tc
             }
 
+            # A call already in the journal goes out again with the key and
+            # to the gard its first dispatch recorded, as a model's call
+            # resumed from the log does (`idempotency_keys/3`, `tool_gard/3`).
+            first = Map.get(recorded, call["seq"], %{})
+            block = if Map.has_key?(first, "gard"), do: Map.put(block, "dispatch_gard", first["gard"]), else: block
             tool = Enum.find(offered, &(&1.name == block["name"]))
-            idempotency = if tool, do: Idempotency.context(state.run, state.step, block, tool), else: %{}
+
+            idempotency =
+              cond do
+                is_binary(first["idempotency_key"]) -> %{side_effect?: true, idempotency_key: first["idempotency_key"]}
+                tool -> Idempotency.context(state.run, state.step, block, tool)
+                true -> %{}
+              end
+
             key = Map.get(idempotency, :idempotency_key)
 
             unless MapSet.member?(logged, call["seq"]) do
@@ -1799,6 +1916,7 @@ defmodule Norns.Subagents.Process do
                 "step" => state.step,
                 "side_effect" => Map.get(idempotency, :side_effect?, false),
                 "idempotency_key" => key,
+                "gard" => tool_gard(offered, block, state),
                 "parent_tool_call_id" => tc["id"],
                 "seq" => call["seq"]
               }))
@@ -3008,17 +3126,12 @@ defmodule Norns.Subagents.Process do
   defp complete_successfully(state, response) do
     output = response.final_output || response.content || ""
 
-    append(state.run, Events.run_completed(%{"output" => output}))
-
-    {:ok, run} =
-      Runs.update_run(state.run, %{status: "completed", output: Content.to_column(output), failure_metadata: %{}})
-
-    state = %{state | run: run}
-    state = persist_conversation_messages(state)
-    Norns.Subagents.ChildNotice.enqueue(run)
-
-    broadcast(state, :completed, %{output: output})
-    finish_run(state)
+    end_run(
+      state,
+      Events.run_completed(%{"output" => output}),
+      %{status: "completed", output: Content.to_column(output), failure_metadata: %{}},
+      fn state -> broadcast(state, :completed, %{output: output}) end
+    )
   end
 
   defp complete_with_error(state, reason) when is_binary(reason) do
@@ -3033,21 +3146,110 @@ defmodule Norns.Subagents.Process do
       Errors.to_metadata(error)
       |> Map.put("retry_decision", retry_decision)
 
-    append(state.run, Events.run_failed(payload))
+    end_run(
+      state,
+      Events.run_failed(payload),
+      %{status: "failed", failure_metadata: Map.put(payload, "schema_version", Norns.Runtime.EventValidator.schema_version())},
+      fn state -> broadcast(state, :error, %{error: error.message}) end
+    )
+  end
 
-    {:ok, run} =
-      Runs.update_run(state.run, %{
-        status: "failed",
-        failure_metadata: Map.put(payload, "schema_version", Norns.Runtime.EventValidator.schema_version())
-      })
+  # The end of a run is one write (`Runs.end_run/4`): its terminal event, its
+  # row and the saved conversation commit together, so recovery never finds
+  # an end in the log under an active row. The notice to a waiting lead and
+  # the broadcast follow the commit. A log that already has an end (an
+  # orphan cancel got there first) keeps it, and the process settles on it.
+  defp end_run(state, {:ok, event}, attrs, announce) do
+    case Runs.end_run(state.run, event, attrs, &persist_conversation_messages(%{state | run: &1})) do
+      {:ok, state} ->
+        Norns.Subagents.ChildNotice.enqueue(state.run)
+        announce.(state)
+        finish_run(state)
 
-    state = %{state | run: run}
-    state = persist_conversation_messages(state)
-    Norns.Subagents.ChildNotice.enqueue(run)
+      {:error, :ended} ->
+        settle_ended_run(state, Runs.terminal_event(state.run.id))
+    end
+  end
 
-    broadcast(state, :error, %{error: error.message})
+  # An event that fails validation is not logged, as before; the row still ends.
+  defp end_run(state, {:error, reason}, attrs, announce) do
+    Logger.error("Run #{state.run.id} ended with an invalid terminal event: #{inspect(reason)}")
+    {:ok, state} = Runs.end_run(state.run, nil, attrs, &persist_conversation_messages(%{state | run: &1}))
+    Norns.Subagents.ChildNotice.enqueue(state.run)
+    announce.(state)
     finish_run(state)
   end
+
+  # Resumed onto a log that already has an end: a crash between the end's
+  # writes, from before they were one, or an orphan cancel. The log is the
+  # record, so the row and the saved conversation are brought in line with it
+  # and the process goes idle, without asking the model or a worker anything
+  # again. Only a row still active is announced: a row that already ended
+  # announced itself when it did.
+  defp settle_ended_run(%{run: run} = state, event) do
+    current = Runs.get_run!(run.id)
+
+    if current.status in ["completed", "failed", "superseded"] do
+      # Its end saved the conversation; the process goes on from what was saved.
+      finish_run(reload_conversation(%{state | run: current, interjections: []}))
+    else
+      attrs = Runs.terminal_attrs(event)
+
+      {:ok, state} =
+        Runs.end_run(run, nil, attrs, fn run ->
+          case event.event_type do
+            # A superseded run's history went on in its successor, which owns
+            # the conversation now: what was said to interrupt it is there,
+            # and the process takes it up from there.
+            "run_superseded" ->
+              reload_conversation(%{state | run: run})
+
+            # A run cancelled or failed with calls still out (an orphan
+            # cancel settles none): each gets a result in the saved history,
+            # the one the live end would give it, so every call is paired.
+            # The log already ended: nothing is logged, sent or broadcast.
+            "run_failed" ->
+              state
+              |> pair_open_tool_calls(event.payload["error"] || "The run ended.")
+              |> Map.put(:run, run)
+              |> persist_conversation_messages()
+
+            _ ->
+              persist_conversation_messages(%{state | run: run})
+          end
+        end)
+
+      # A lead hears from a child that completed or failed. A superseded run
+      # sends no notice live (`mark_superseded/3`), so none here either.
+      if event.event_type != "run_superseded", do: Norns.Subagents.ChildNotice.enqueue(state.run)
+
+      state =
+        case event.event_type do
+          "run_completed" ->
+            broadcast(state, :completed, %{output: event.payload["output"]})
+            state
+
+          "run_failed" ->
+            broadcast(state, :error, %{error: event.payload["error"]})
+            # A cancel is the person's word on the run; what they said into
+            # it goes with it, as the live cancel drops it.
+            if event.payload["error_code"] == "cancelled", do: %{state | interjections: []}, else: state
+
+          "run_superseded" ->
+            broadcast(state, :superseded, %{superseded_by_run_id: event.payload["superseded_by_run_id"], input_policy: event.payload["input_policy"]})
+            %{state | interjections: []}
+        end
+
+      finish_run(state)
+    end
+  end
+
+  defp reload_conversation(%{conversation: %{id: id}} = state) do
+    conversation = Conversations.get_conversation!(id)
+    %{state | conversation: conversation, messages: Messages.normalize(conversation.messages), summary: conversation.summary}
+  end
+
+  defp reload_conversation(state), do: state
 
   defp finish_run(state) do
     # What was said into the run and never reached the model is the next
@@ -3227,12 +3429,18 @@ defmodule Norns.Subagents.Process do
   defp mark_superseded(%{run: run} = state, policy, successor_id) do
     payload = %{"input_policy" => Atom.to_string(policy), "step" => state.step}
     payload = if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
-    append(run, Events.run_superseded(payload))
+    {:ok, event} = Events.run_superseded(payload)
 
-    {:ok, run} = Runs.update_run(run, %{status: "superseded", superseded_by_run_id: successor_id})
-    state = %{state | run: run}
-    broadcast(state, :superseded, %{superseded_by_run_id: successor_id, input_policy: policy})
-    state
+    case Runs.end_run(run, event, %{status: "superseded", superseded_by_run_id: successor_id}) do
+      {:ok, run} ->
+        state = %{state | run: run}
+        broadcast(state, :superseded, %{superseded_by_run_id: successor_id, input_policy: policy})
+        state
+
+      # Ended behind its back since `supersede_allowed/1` looked: that end stands.
+      {:error, :ended} ->
+        %{state | run: Runs.get_run!(run.id)}
+    end
   end
 
   # A worker that never answers would leave its entry forever.
@@ -3355,6 +3563,17 @@ defmodule Norns.Subagents.Process do
 
         %{state | messages: state.messages ++ results}
     end
+  end
+
+  # `settle_open_tool_calls/2` for a run whose log has already ended: the
+  # same results, in the history only.
+  defp pair_open_tool_calls(state, reason) do
+    results =
+      for tc <- open_tool_calls(state.messages) do
+        %{role: "tool", tool_call_id: tc["id"], name: tc["name"], content: reason, kind: "unanswered", data: %{}, is_error: true}
+      end
+
+    %{state | messages: state.messages ++ results}
   end
 
   # `send_after` takes at most 2^32 - 1 ms; past that it raises.

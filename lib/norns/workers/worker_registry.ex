@@ -483,6 +483,10 @@ defmodule Norns.Workers.WorkerRegistry do
       # (`Norns.Subagents.ToolPolicy`), so a shared worker scopes itself
       # per subagent. Set by the definition, never by the model.
       settings: Keyword.get(opts, :settings) || %{},
+      # `{:pack, pack}`: the pack the call was allowed by and configured
+      # for; only a worker serving the tool under it may take the task
+      # (`pack_ok?/2`). nil: any worker serving the tool.
+      expect_pack: Keyword.get(opts, :expect_pack),
       attempts: 1
     }
 
@@ -736,14 +740,29 @@ defmodule Norns.Workers.WorkerRegistry do
   # serve the same name while the gard's worker is reconnecting — the task
   # waits for its gard instead. The :default-account fallback in pick_worker
   # only ever holds no-gard workers, so it can only fire when gard is nil.
+  #
+  # A task that names its pack (`expect_pack`) takes only a worker serving
+  # the tool under that pack. One that serves it under another is refused
+  # the task, and the call fails closed (`reject_pack/2`) rather than wait
+  # for a worker that may never come.
   defp place_tool_task(state, task) do
+    serving = fn w ->
+      dispatchable?(w) and w.gard == task.gard and serves_agent?(w, Map.get(task, :agent)) and
+        Enum.any?(w.tools, &(tool_name(&1) == task.tool_name))
+    end
+
     {worker, state} =
-      pick_worker(state, task.account_id, task.tool_name, nil, fn w ->
-        dispatchable?(w) and w.gard == task.gard and serves_agent?(w, Map.get(task, :agent)) and
-          Enum.any?(w.tools, &(tool_name(&1) == task.tool_name))
-      end)
+      pick_worker(state, task.account_id, task.tool_name, nil, &(serving.(&1) and pack_ok?(task, &1)))
+
+    other_pack? =
+      worker == nil and
+        Enum.any?(state.workers, fn {{tid, _}, w} -> tid in [task.account_id, :default] and serving.(w) end)
 
     case worker do
+      _ when other_pack? ->
+        reject_pack(task)
+        state
+
       {key, w} ->
         push_to_worker(w.channel_pid, {:push_tool_task, task_payload(task)})
 
@@ -759,6 +778,24 @@ defmodule Norns.Workers.WorkerRegistry do
         TaskQueue.enqueue(task.account_id, task)
         wake_for(state, task.account_id, task.gard, Map.get(task, :agent), task.tool_name)
     end
+  end
+
+  defp pack_ok?(task, worker) do
+    case Map.get(task, :expect_pack) do
+      {:pack, pack} -> Enum.any?(worker.tools, &(tool_name(&1) == task.tool_name and tool_def_pack(&1) == pack))
+      _ -> true
+    end
+  end
+
+  defp tool_def_pack(%{"pack" => pack}), do: pack
+  defp tool_def_pack(_tool_def), do: nil
+
+  defp reject_pack(%{expect_pack: {:pack, pack}} = task) do
+    send(
+      task.from_pid,
+      {:task_result, task.task_id,
+       {:error, "#{task.tool_name} is no longer served in the #{pack || "no"} pack it was allowed by, so the call was not sent."}}
+    )
   end
 
   # Hand a worker the queued tasks it can take: its tools', and LLM tasks if
@@ -783,15 +820,20 @@ defmodule Norns.Workers.WorkerRegistry do
         # the affinity invariant right when the run resumes.
         |> TaskQueue.flush(name, gard: gard, agents: agents)
         |> Enum.reduce(acc, fn task, pending_state ->
-          push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
+          if pack_ok?(task, worker) do
+            push_to_worker(channel_pid, {:push_tool_task, task_payload(task)})
 
-          put_in(pending_state.pending[task.task_id], %{
-            from_pid: task.from_pid,
-            account_id: account_id,
-            type: :tool,
-            worker_key: key,
-            task: Map.merge(%{account_id: account_id, attempts: 1}, task)
-          })
+            put_in(pending_state.pending[task.task_id], %{
+              from_pid: task.from_pid,
+              account_id: account_id,
+              type: :tool,
+              worker_key: key,
+              task: Map.merge(%{account_id: account_id, attempts: 1}, task)
+            })
+          else
+            reject_pack(task)
+            pending_state
+          end
         end)
       end)
 
