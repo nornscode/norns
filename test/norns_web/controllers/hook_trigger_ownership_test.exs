@@ -204,6 +204,20 @@ defmodule NornsWeb.HookTriggerOwnershipTest do
       assert Repo.aggregate("held_messages", :count) == 0
     end
 
+    test "forking a run whose subagent is in another account is not found and writes nothing", %{admin: conn, account: account} do
+      victim = create_subagent(create_account())
+
+      run =
+        Repo.insert!(%Norns.Runs.Run{account_id: account.id, subagent_id: victim.id, agent_id: victim.agent_id, trigger_type: "message", status: "completed", input: %{}})
+
+      {:ok, _} = Runs.append_event(run, %{event_type: "run_started", source: "system"})
+      before = for t <- ~w(subagents conversations runs run_events), do: Repo.aggregate(t, :count)
+
+      assert json_response(post(conn, "/api/v2/runs/#{run.id}/fork", %{step: 0}), 404)
+      assert json_response(post(conn, "/api/v2/runs/#{run.id}/fork", %{step: 0, system_prompt: "variant"}), 404)
+      assert before == for(t <- ~w(subagents conversations runs run_events), do: Repo.aggregate(t, :count))
+    end
+
     test "a mismatched trigger row is never fired by hand", %{admin: conn, account: account} do
       victim = create_subagent(create_account())
       allow_legacy_rows()

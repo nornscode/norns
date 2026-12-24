@@ -163,6 +163,9 @@ defmodule NornsWeb.RunController do
         {:error, {:invalid, message}} ->
           conn |> put_status(422) |> json(%{error: message})
 
+        {:error, :not_found} ->
+          conn |> put_status(404) |> json(%{error: "not found"})
+
         {:error, %Ecto.Changeset{} = changeset} ->
           conn |> put_status(422) |> json(%{error: inspect(changeset.errors)})
 

@@ -12,6 +12,7 @@ defmodule Norns.OwnershipTest do
   alias Norns.Agents.{Definition, Grants}
   alias Norns.Events.{Delivery, Event}
   alias Norns.Hooks.Hook
+  alias Norns.Runs.Fork
   alias Norns.Subagents.Registry
   alias Norns.Subagents.Process, as: SubagentProcess
   alias Norns.Triggers.Trigger
@@ -230,6 +231,66 @@ defmodule Norns.OwnershipTest do
     end
   end
 
+  describe "forking a run" do
+    setup %{account: account} do
+      {:ok, second} = Agents.create_agent(account.id, %{name: "Second", slug: "second-#{System.unique_integer([:positive])}"})
+      %{second: second}
+    end
+
+    # A parent run as older data could hold it: written around the changeset,
+    # which would take `agent_id` from the subagent.
+    defp legacy_run(account_id, subagent, agent_id) do
+      run =
+        Repo.insert!(%Runs.Run{
+          account_id: account_id,
+          subagent_id: subagent.id,
+          agent_id: agent_id,
+          trigger_type: "message",
+          status: "completed",
+          input: %{"user_message" => "hi"}
+        })
+
+      {:ok, _} = Runs.append_event(run, %{event_type: "run_started", source: "system"})
+      Runs.get_run!(run.id)
+    end
+
+    defp counts do
+      for t <- ~w(subagents conversations runs run_events), into: %{}, do: {t, Repo.aggregate(t, :count)}
+    end
+
+    test "a parent whose subagent is in another account forks nothing, with or without overrides", %{account: account, victim: victim} do
+      parent = legacy_run(account.id, victim, victim.agent_id)
+      before = counts()
+
+      assert {:error, :not_found} = Fork.fork(parent, step: 0)
+      assert {:error, :not_found} = Fork.fork(parent, step: 0, system_prompt: "variant", model: "other-model")
+      assert counts() == before
+      refute Repo.exists?(from s in Norns.Subagents.Subagent, where: like(s.name, ^"#{victim.name}-fork-%"))
+    end
+
+    test "a parent recorded under another Agent than its subagent's forks nothing", %{account: account, own: own, second: second} do
+      parent = legacy_run(account.id, own, second.id)
+      before = counts()
+
+      assert {:error, :not_found} = Fork.fork(parent, step: 0)
+      assert {:error, :not_found} = Fork.fork(parent, step: 0, system_prompt: "variant")
+      assert counts() == before
+    end
+
+    test "the owner's forks still work, with and without overrides", %{account: account, own: own} do
+      parent = legacy_run(account.id, own, own.agent_id)
+      LLM.set_responses([text("one"), text("two")])
+
+      assert {:ok, %{run: plain, subagent: same}} = Fork.fork(parent, step: 0)
+      assert same.id == own.id and plain.account_id == account.id and plain.agent_id == own.agent_id
+
+      assert {:ok, %{run: variant_run, subagent: variant}} = Fork.fork(parent, step: 0, system_prompt: "variant")
+      assert variant.id != own.id
+      assert {variant.account_id, variant.agent_id} == {account.id, own.agent_id}
+      assert {variant_run.account_id, variant_run.agent_id} == {account.id, own.agent_id}
+    end
+  end
+
   describe "same owner" do
     test "a schedule, a hook and an event still start runs", %{account: account, own: own} do
       LLM.set_responses([text("a"), text("b"), text("c")])
@@ -279,9 +340,38 @@ defmodule Norns.OwnershipTest do
       delivery = waiting_delivery(account, steward, trigger)
 
       {:ok, _} = Grants.revoke(steward, grant.id)
+      Phoenix.PubSub.subscribe(Norns.PubSub, Events.topic(account.id))
       assert :dropped = Events.retry(delivery.id)
       assert Repo.reload!(delivery).status == "dropped"
+      assert_received :events_changed
       assert runs_in(manager) == []
+    end
+
+    test "a waiting delivery is dropped, and the page told, once the grant expires", ctx do
+      %{account: account, steward: steward, pls: pls, manager: manager, trigger: trigger} = ctx
+      {:ok, grant} = Grants.create(steward, pls.slug, "events")
+      Repo.update_all(from(g in Norns.Agents.Grant, where: g.id == ^grant.id), set: [expires_at: DateTime.add(DateTime.utc_now(), -60)])
+      delivery = waiting_delivery(account, steward, trigger)
+      Phoenix.PubSub.subscribe(Norns.PubSub, Events.topic(account.id))
+
+      assert :dropped = Events.retry(delivery.id)
+      assert %{status: "dropped", last_error: "not granted"} = Repo.reload!(delivery)
+      assert_received :events_changed
+      assert runs_in(manager) == []
+    end
+
+    test "the other drops tell the page too", %{account: account, steward: steward, trigger: trigger} do
+      Phoenix.PubSub.subscribe(Norns.PubSub, Events.topic(account.id))
+
+      stale = waiting_delivery(account, steward, %{trigger | event: trigger.event})
+      Repo.update_all(from(e in Event, where: e.id == ^stale.event_id), set: [inserted_at: DateTime.add(DateTime.utc_now(), -2 * 86_400), source: "api"])
+      assert :dropped = Events.retry(stale.id)
+      assert_received :events_changed
+
+      gone = waiting_delivery(account, steward, trigger)
+      Repo.update_all(from(t in Trigger, where: t.id == ^trigger.id), set: [enabled: false])
+      assert :dropped = Events.retry(gone.id)
+      assert_received :events_changed
     end
 
     test "a waiting delivery still goes through while the grant holds", ctx do

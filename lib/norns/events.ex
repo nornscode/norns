@@ -155,18 +155,15 @@ defmodule Norns.Events do
 
       cond do
         is_nil(trigger) or not Triggers.live?(trigger) ->
-          finish(delivery, "dropped", %{last_error: "trigger gone"})
-          :dropped
+          drop(delivery, event, "trigger gone")
 
         # Who may receive it is asked again: a grant revoked or expired
         # while the delivery waited stops it.
         not still_receives?(event, trigger) ->
-          finish(delivery, "dropped", %{last_error: "not granted"})
-          :dropped
+          drop(delivery, event, "not granted")
 
         DateTime.diff(DateTime.utc_now(), event.inserted_at) > 86_400 ->
-          finish(delivery, "dropped", %{last_error: "still waiting after a day"})
-          :dropped
+          drop(delivery, event, "still waiting after a day")
 
         true ->
           result = attempt(delivery, trigger, event, enqueue: false)
@@ -263,6 +260,13 @@ defmodule Norns.Events do
       inc: [attempts: 1],
       set: [last_error: word, updated_at: DateTime.utc_now()]
     )
+  end
+
+  # A dropped delivery is a change the events page shows, like any other.
+  defp drop(delivery, event, reason) do
+    finish(delivery, "dropped", %{last_error: reason})
+    broadcast(event.account_id)
+    :dropped
   end
 
   defp finish(delivery, status, fields) do
