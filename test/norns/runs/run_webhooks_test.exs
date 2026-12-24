@@ -163,7 +163,8 @@ defmodule Norns.Runs.RunWebhooksTest do
 
     assert_receive {:run_webhook, %{event: "run.waiting", body: body, signature: sig}}, 5000
     assert :ok = HttpSignature.verify(webhook.secret, body, sig)
-    assert %{"run_id" => ^run_id, "question" => "Proceed?", "trigger_type" => "message"} = Jason.decode!(body)
+    assert %{"run_id" => ^run_id, "question" => "Proceed?", "trigger_type" => "message", "question_id" => "1:toolu_ask"} =
+             Jason.decode!(body)
 
     run = Norns.Runs.get_run!(run_id)
     :ok = Norns.Subagents.Registry.reply_to_human(account.id, run, "yes")

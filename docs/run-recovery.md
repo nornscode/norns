@@ -228,15 +228,19 @@ two reasons:
 
 * #207 (`Runs.end_run/4`, `terminal_event/1`, `terminal_attrs/1`) is
   merged, and everything here uses it.
-* The approval-integrity branch (guarantee 1) makes `reply_to_human` and
-  `credential_connected` check the run ID inside the process. This change
-  does not touch those calls. After a death, the next message now meets the
-  original run, so a newer run cannot exist to take its answer. A reply
-  naming a run that the conversation has moved past is still refused only
-  once that branch lands.
-* Idle eviction belongs to the lifecycle work (guarantee 7). A process
-  stopped deliberately exits with a shutdown, which recovery ignores. An
-  eviction must stop processes that way, not kill them.
+* Approval integrity (guarantee 1, #203) is merged. A reply names its run
+  and question, and a recovered run re-parks its question under the same
+  `question_id`, so an answer naming it lands on the recovered run, and a
+  stale one is refused.
+* Tenant isolation (#206) is merged. `Registry.resume_subagent/4` checks
+  ownership before the gate, with `start_link`'s answers (`:not_found`, then
+  `:run_not_found`), so the gate says nothing about another account's run.
+* Late usage (#215) is merged. The handover records the LLM call in flight
+  as abandoned (`superseded`) inside the state it commits. A rolled-back
+  handover leaves the call live.
+* Idle eviction belongs to the lifecycle work (guarantee 7). It stops a
+  quiescent process with `:normal`, which recovery ignores, as it ignores
+  a shutdown. An eviction must never kill a process.
 
 ## Risks and open questions
 

@@ -139,4 +139,44 @@ defmodule Norns.Subagents.ProcessHandoverTest do
     users = for {"user", c} <- history(Runs.get_run!(second).conversation_id), do: c
     assert users == ["book the table", "actually make it 8pm", "and for four people"]
   end
+
+  describe "with late usage (merged from main)" do
+    test "a rolled-back handover leaves the call in flight live: its answer is the run's, not late", ctx do
+      pid = start(ctx, [:supersede_commit])
+      LLM.set_responses([{:hold, self()}, text("second answer")])
+
+      {:ok, first} = SubagentProcess.send_message(pid, "first question")
+      assert_receive {:llm_held, llm}, 5000
+
+      reply = Task.async(fn -> SubagentProcess.send_message(pid, "second question") end)
+      assert_receive {:runtime_hook, :supersede_commit, _}, 5000
+      send(pid, {:runtime_hook_reply, :supersede_commit, {:fail, "forced rollback"}})
+      assert {:ok, ^first} = Task.await(reply)
+      assert :sys.get_state(pid).abandoned_llm == %{}
+
+      send(llm, {:release, text("Answer to the first.")})
+      assert_receive {:completed, %{run_id: ^first, output: "Answer to the first."}}, 5000
+
+      responses = Runs.list_events(first) |> Enum.filter(&(&1.event_type == "llm_response"))
+      assert Enum.all?(responses, &is_nil(&1.payload["late"]))
+    end
+
+    test "a committed handover logs the old call's answer once on the old run, as late usage", ctx do
+      pid = start(ctx, [])
+      LLM.set_responses([{:hold, self()}, text("Steered.")])
+
+      {:ok, first} = SubagentProcess.send_message(pid, "first question")
+      assert_receive {:llm_held, llm}, 5000
+      {:ok, second} = SubagentProcess.send_message(pid, "actually this")
+      assert_receive {:completed, %{run_id: ^second}}, 5000
+
+      send(llm, {:release, text("never delivered")})
+      Process.sleep(200)
+
+      late = Runs.list_events(first) |> Enum.filter(&(&1.event_type == "llm_response"))
+      assert [%{payload: %{"late" => "superseded", "superseded" => true, "content" => ""}}] = late
+      assert Enum.all?(Runs.list_events(second), &(&1.payload["late"] == nil))
+      refute_received {:completed, %{run_id: ^first}}
+    end
+  end
 end

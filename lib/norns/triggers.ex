@@ -242,17 +242,24 @@ defmodule Norns.Triggers do
   """
   def fire(%Trigger{} = trigger) do
     cond do
+      not owned?(trigger) -> {:error, :not_found}
       not Repo.exists?(from(t in Trigger, where: t.id == ^trigger.id) |> live()) -> {:error, :subagent_archived}
       trigger.kind == "event" -> start_run(trigger, render_message(trigger, trigger.event, %{}))
       true -> start_run(trigger, trigger.message)
     end
   end
 
-  # Only triggers of a live subagent in a live Agent.
+  # Whether the trigger's account owns its subagent. The changesets make
+  # sure of it; a row written around them must still never fire.
+  defp owned?(%Trigger{account_id: account_id, subagent_id: subagent_id}) do
+    Repo.exists?(from s in Norns.Subagents.Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id)
+  end
+
+  # Only triggers of a live subagent in a live Agent, of the trigger's own account.
   defp live(query) do
     from t in query,
       join: s in Norns.Subagents.Subagent,
-      on: s.id == t.subagent_id,
+      on: s.id == t.subagent_id and s.account_id == t.account_id,
       join: a in Norns.Agents.Agent,
       on: a.id == s.agent_id,
       where: is_nil(s.archived_at) and is_nil(a.archived_at)
@@ -335,6 +342,7 @@ defmodule Norns.Triggers do
   # in a new conversation; the goal and its status note carry what the run
   # needs, and replies still go where the origin says.
   defp start_run(trigger, message) do
+    message = with_style(trigger, message)
     type = if trigger.kind == "event", do: "event", else: "schedule"
     opts = [trigger_type: type, origin: origin(trigger, type)]
 
@@ -355,6 +363,24 @@ defmodule Norns.Triggers do
         Registry.send_message(trigger.account_id, trigger.subagent_id, message, opts)
     end
   end
+
+  # A run whose answer goes out on a connection where a chat message is the
+  # wrong shape (an email, a text) is told so, as a message that came in
+  # there is (`Norns.Connections.Router`). The note goes after the message,
+  # so the run still opens with what the trigger says.
+  defp with_style(%Trigger{reply_to: %{"connection_id" => id}} = trigger, message) when is_binary(message) do
+    alias Norns.Connections.Catalog
+
+    with %{} = connection <- Norns.Connections.get_connection(trigger.account_id, id),
+         style when is_binary(style) <- Catalog.style(connection) do
+      service = (Catalog.get(connection.connector) || %{})["title"] || connection.connector
+      "#{message}\n\n[Your answer goes out by #{service} via #{connection.name}. #{style}]"
+    else
+      _ -> message
+    end
+  end
+
+  defp with_style(_trigger, message), do: message
 
   # What the run records as having started it. A subagent's own follow-up
   # also names the run that scheduled it; a one-time one is that run's

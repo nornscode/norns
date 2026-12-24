@@ -42,22 +42,38 @@ defmodule Norns.Subagents.Registry do
 
     # Every way of resuming a run by id comes through here, so the gate is
     # here: boot, the sweep, the watcher, a parent bringing back its child,
-    # a fork, a cancel settling an ended log.
-    with :ok <- Norns.Subagents.Recovery.gate(run_id) do
+    # a fork, a cancel settling an ended log. Ownership comes first, so the
+    # gate says nothing about another account's run.
+    with {:ok, run} <- run_owned_by(run_id, subagent_id, account_id),
+         :ok <- Norns.Subagents.Recovery.gate(run) do
       start_watched(child_opts, {account_id, subagent_id, conversation_key})
+    end
+  end
+
+  # The answers `SubagentProcess.start_link/1` gives, in its order: a
+  # subagent of another account is `:not_found`, a run that is not the
+  # subagent's (in its account and Agent) `:run_not_found`.
+  defp run_owned_by(run_id, subagent_id, account_id) do
+    with :ok <- owned(account_id, subagent_id) do
+      case Norns.Repo.get(Norns.Runs.Run, run_id) do
+        %Norns.Runs.Run{subagent_id: ^subagent_id, account_id: ^account_id} = run -> {:ok, run}
+        _ -> {:error, :run_not_found}
+      end
     end
   end
 
   @doc """
   Send a message to a running subagent. `{:error, :agent_paused}` while its
   Agent is paused (`Norns.Agents.Control`): nothing new starts then.
+  `{:error, :not_found}` when `account_id` does not own the subagent.
   With `:group_id`, the run joins that run group (`Norns.Runs.Groups`);
   `{:error, :group_closed}` when the group takes no new runs.
   """
   def send_message(account_id, subagent_id, content, opts \\ []) do
     conversation_key = Keyword.get(opts, :conversation_key) || Norns.Conversations.fresh_key("run_")
 
-    with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
+    with :ok <- owned(account_id, subagent_id),
+         nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
          :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
          {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
       try do
@@ -104,11 +120,39 @@ defmodule Norns.Subagents.Registry do
   The run's conversation persists the key the process registered under, so the
   exact parked process is recoverable even for runs started without an explicit
   conversation key.
+
+  The answer is for `run` only: when the conversation has moved on to another
+  run, it is refused with `{:error, :not_waiting}`. `:question_id` (or, while
+  it names one question, `:tool_call_id`) says which question; without one
+  it is taken only while the run has asked one question. Otherwise
+  `{:error, {:stale_question, open}}` or `{:error, {:question_required,
+  open}}`, where `open` is the question still open; a malformed id is
+  `{:error, {:invalid_question_id, key}}`. A `nil` value is left out. A
+  refusal logs nothing. The rules are `SubagentProcess.reply_to_human/3`'s.
+
+  Returns `:ok`, as it always has; `answer_question/4` is the same call and
+  returns `{:ok, answered}`, the question it answered, shaped like `open`.
   """
-  def reply_to_human(account_id, run, answer) do
-    with {:ok, key} <- conversation_key_for(run),
+  def reply_to_human(account_id, run, answer, opts \\ []) do
+    case answer_question(account_id, run, answer, opts) do
+      {:ok, _tool_call_id} -> :ok
+      error -> error
+    end
+  end
+
+  @doc "`reply_to_human/4`, returning `{:ok, answered}` for the question it answered."
+  def answer_question(account_id, run, answer, opts \\ []) do
+    expect =
+      opts
+      |> Keyword.take([:tool_call_id, :question_id])
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.new()
+      |> Map.put(:run_id, run.id)
+
+    with true <- run.account_id == account_id || {:error, :not_found},
+         {:ok, key} <- conversation_key_for(run),
          {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
-      SubagentProcess.reply_to_human(pid, answer)
+      SubagentProcess.reply_to_human(pid, answer, expect)
     else
       :error -> {:error, :not_running}
       {:error, reason} -> {:error, reason}
@@ -119,7 +163,7 @@ defmodule Norns.Subagents.Registry do
   def credential_connected(account_id, run, provider, answer) do
     with {:ok, key} <- conversation_key_for(run),
          {:ok, pid} <- lookup(account_id, run.subagent_id, key) do
-      SubagentProcess.credential_connected(pid, provider, answer)
+      SubagentProcess.credential_connected(pid, run.id, provider, answer)
     else
       :error -> {:error, :not_running}
       {:error, reason} -> {:error, reason}
@@ -254,4 +298,14 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
+  # A process refuses to start for an account that does not own its subagent
+  # (`SubagentProcess.init/1`); this asks first, so a message is not held
+  # for a paused Agent of another account either.
+  defp owned(account_id, subagent_id) do
+    import Ecto.Query, only: [from: 2]
+
+    if Norns.Repo.exists?(from s in Norns.Subagents.Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id),
+      do: :ok,
+      else: {:error, :not_found}
+  end
 end

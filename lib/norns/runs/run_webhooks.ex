@@ -9,7 +9,7 @@ defmodule Norns.Runs.RunWebhooks do
 
       {"type": "run.waiting", "run_id": 42, "subagent_id": 7, "conversation_id": 9,
        "trigger_type": "message", "status": "waiting",
-       "question": "Proceed?", "tool_call_id": "toolu_..."}
+       "question": "Proceed?", "tool_call_id": "toolu_...", "question_id": "1:toolu_..."}
 
   with `output` in place of the question for `run.completed`, `error` for
   `run.failed`, and `superseded_by_run_id` and `input_policy` for
@@ -131,7 +131,7 @@ defmodule Norns.Runs.RunWebhooks do
 
     case type do
       "run.waiting" ->
-        Map.merge(base, %{question: payload[:question], tool_call_id: payload[:tool_call_id]})
+        Map.merge(base, %{question: payload[:question], tool_call_id: payload[:tool_call_id], question_id: payload[:question_id]})
 
       "run.completed" ->
         Map.put(base, :output, payload[:output])

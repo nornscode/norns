@@ -29,7 +29,35 @@ defmodule Norns.Subagents.Process do
     account_id = Keyword.fetch!(opts, :account_id)
     conversation_key = Keyword.get(opts, :conversation_key, "default")
     name = {:via, Registry, {Norns.SubagentRegistry, {account_id, subagent_id, conversation_key}}}
-    GenServer.start_link(__MODULE__, opts, name: name)
+
+    # Checked here, in the caller, so a refusal is an `{:error, _}` and not
+    # an exit that takes the caller down with it.
+    with :ok <- owned(account_id, subagent_id, Keyword.get(opts, :resume_run_id)) do
+      GenServer.start_link(__MODULE__, opts, name: name)
+    end
+  end
+
+  # A process runs one account's subagent, and a resumed run must be that
+  # subagent's, in its account and Agent. Anything else stops here, before
+  # a worker, a tool or a model is reached.
+  defp owned(account_id, subagent_id, resume_run_id) do
+    case Norns.Repo.get(Norns.Subagents.Subagent, subagent_id) do
+      %Norns.Subagents.Subagent{account_id: ^account_id} = subagent -> run_of(subagent, resume_run_id)
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp run_of(_subagent, nil), do: :ok
+
+  defp run_of(subagent, run_id) do
+    case Norns.Repo.get(Norns.Runs.Run, run_id) do
+      %{account_id: account_id, subagent_id: subagent_id, agent_id: agent_id}
+      when account_id == subagent.account_id and subagent_id == subagent.id and agent_id == subagent.agent_id ->
+        :ok
+
+      _ ->
+        {:error, :run_not_found}
+    end
   end
 
   @doc """
@@ -76,7 +104,8 @@ defmodule Norns.Subagents.Process do
   in and the run is superseded once the calls are back, so a side effect a
   worker carried out is recorded, not lost. An LLM call in flight is
   abandoned at once; when its answer arrives its usage is logged on the
-  superseded run (cost stays honest) and the answer goes nowhere. If the
+  superseded run (cost stays honest) and the answer goes nowhere. A cancel
+  and an LLM timeout abandon a call in flight the same way. If the
   supersede fails, the message falls back to `queue`: it joins the run
   under way, and a `supersede_failed` event says why.
 
@@ -105,14 +134,50 @@ defmodule Norns.Subagents.Process do
     GenServer.call(pid, :get_state)
   end
 
-  @doc "Deliver a human's answer to a subagent parked in `:waiting` on `ask_human`."
-  def reply_to_human(pid, answer) when is_binary(answer) or is_map(answer) do
-    GenServer.call(pid, {:reply_to_human, answer}, 10_000)
+  @doc """
+  Deliver a human's answer to a subagent parked in `:waiting` on `ask_human`.
+
+  `expect` says which question the answer is for, so a late or repeated
+  answer cannot close a newer one:
+
+    * `:run_id` — the run the answer is for. Another run in the same
+      conversation is refused with `{:error, :not_waiting}`.
+    * `:question_id` — the question (`Norns.Runs.question_id/2`, as the
+      `waiting_for_user` broadcast and the run's `waiting_for` give it).
+      Another open question is refused with `{:error, {:stale_question,
+      open}}`.
+    * `:tool_call_id` — the question by its worker id. Refused as stale when
+      the open question has another; refused with `{:error,
+      {:question_required, open}}` when the run has asked more than one
+      question under this id, since it cannot say which.
+    * Neither: taken only while the open question is the only one the run
+      has asked; otherwise a repeat of an earlier answer would look the same
+      as a new one, so it is `{:error, {:question_required, open}}`.
+
+  A key that is present must be a non-empty string: anything else is
+  `{:error, {:invalid_question_id, key}}`, never read as left out. `open` is
+  the question this process holds (`question`, `tool_call_id`,
+  `question_id`, `asked_at`), read at the refusal, not after it.
+
+  A refusal changes nothing. With no `expect` (the two-argument form, for
+  internal callers that hold the process themselves) it answers whatever
+  question is open, and replies `:ok`; with one, `{:ok, open}` names the
+  question it answered.
+  """
+  def reply_to_human(pid, answer, expect \\ nil) when is_binary(answer) or is_map(answer) do
+    case expect do
+      nil -> GenServer.call(pid, {:reply_to_human, answer}, 10_000)
+      expect -> GenServer.call(pid, {:reply_to_human, answer, Map.new(expect)}, 10_000)
+    end
   end
 
-  @doc "Answer a call parked until the person signed `provider` in (`Norns.OAuth`)."
-  def credential_connected(pid, provider, answer) do
-    GenServer.call(pid, {:credential_connected, provider, answer}, 10_000)
+  @doc """
+  Answer a call parked until the person signed `provider` in (`Norns.OAuth`).
+  Only when the process is parked on `run_id`: a sign-in link names the run
+  it was made for, and a later run of the conversation is not that run.
+  """
+  def credential_connected(pid, run_id, provider, answer) do
+    GenServer.call(pid, {:credential_connected, run_id, provider, answer}, 10_000)
   end
 
   @doc """
@@ -202,9 +267,11 @@ defmodule Norns.Subagents.Process do
       interjections: [],
       # Input policy (see moduledoc): a supersede waiting for the step's tool
       # calls to come back (`%{policy, opts}`), the debounce window of a run
-      # not yet sent to the model (`%{ms, deadline}`), and LLM calls of
-      # superseded runs whose answers have not come back (task id ->
-      # {run id, step}), so their usage is still logged.
+      # not yet sent to the model (`%{ms, deadline}`), and LLM calls given
+      # up on (the run superseded or cancelled, or the call timed out) whose
+      # answers have not come back (task id -> run id, step, reason, model
+      # asked for, whether it was a compaction), so
+      # their usage is still logged, once, on the run that made them.
       steer: nil,
       debounce: nil,
       abandoned_llm: %{}
@@ -346,18 +413,68 @@ defmodule Norns.Subagents.Process do
     deliver_human_answer(state, answer, :ok)
   end
 
+  # An explicit reply names its run, and may name its question. A reply for
+  # an earlier run of this conversation, or for a question this run already
+  # had answered, is refused before anything is logged: it must not become
+  # the answer to the question open now (docs/reliability.md, guarantee 1).
+  def handle_call({:reply_to_human, answer, expect}, _from, %{status: :waiting, pending_human: pending, run: %{id: run_id}} = state)
+      when not is_nil(pending) do
+    open = open_question(pending)
+    question_id = Map.get(expect, :question_id)
+    tool_call_id = Map.get(expect, :tool_call_id)
+
+    cond do
+      Map.has_key?(expect, :run_id) and expect.run_id != run_id ->
+        {:reply, {:error, :not_waiting}, state}
+
+      bad = Enum.find([:question_id, :tool_call_id], &invalid_question_ref?(expect, &1)) ->
+        {:reply, {:error, {:invalid_question_id, bad}}, state}
+
+      question_id && question_id != open["question_id"] ->
+        {:reply, {:error, {:stale_question, open}}, state}
+
+      tool_call_id && tool_call_id != pending.tool_call_id ->
+        {:reply, {:error, {:stale_question, open}}, state}
+
+      question_id ->
+        deliver_human_answer(state, answer, {:ok, open})
+
+      # Read from the log, so these hold across a restart. The worker's id
+      # names the open question only if that is the one question logged under it.
+      tool_call_id && for({qid, ^tool_call_id} <- Runs.questions(run_id), do: qid) != [open["question_id"]] ->
+        {:reply, {:error, {:question_required, open}}, state}
+
+      tool_call_id ->
+        deliver_human_answer(state, answer, {:ok, open})
+
+      # No question named, and this run has asked more than one: a retry of
+      # the answer to an earlier question would land here too.
+      is_nil(open["question_id"]) or Runs.question_ids(run_id) != [open["question_id"]] ->
+        {:reply, {:error, {:question_required, open}}, state}
+
+      true ->
+        deliver_human_answer(state, answer, {:ok, open})
+    end
+  end
+
   # A person finished signing in for the call this run is parked on. Only
-  # answers a park on that same app: an open ask_human is not this.
-  def handle_call({:credential_connected, provider, answer}, _from, %{status: :waiting, pending_human: %{credential: provider}} = state)
+  # answers a park on that same app, in that same run: an open ask_human is
+  # not this, and neither is a later run parked on the same app.
+  def handle_call({:credential_connected, run_id, provider, answer}, _from,
+        %{status: :waiting, run: %{id: run_id}, pending_human: %{credential: provider}} = state)
       when is_binary(provider) do
     deliver_human_answer(state, answer, :ok)
   end
 
-  def handle_call({:credential_connected, _provider, _answer}, _from, state) do
+  def handle_call({:credential_connected, _run_id, _provider, _answer}, _from, state) do
     {:reply, {:error, :not_waiting}, state}
   end
 
   def handle_call({:reply_to_human, _answer}, _from, state) do
+    {:reply, {:error, :not_waiting}, state}
+  end
+
+  def handle_call({:reply_to_human, _answer, _expect}, _from, state) do
     {:reply, {:error, :not_waiting}, state}
   end
 
@@ -370,6 +487,10 @@ defmodule Norns.Subagents.Process do
     # Settle before the pending state is cleared: the results already in hand
     # live there, and calls that did come back must not be recorded as failed.
     state = settle_open_tool_calls(state, Norns.Runs.Cancel.error().message)
+
+    # An LLM call in flight was paid for: its answer is logged on this run
+    # when it comes, and goes nowhere else.
+    state = abandon_llm_task(state, "cancelled")
 
     state = %{
       state
@@ -411,6 +532,24 @@ defmodule Norns.Subagents.Process do
     }
 
     {:reply, reply, state}
+  end
+
+  # Present but not a non-empty string. Absent is fine; this is not.
+  defp invalid_question_ref?(expect, key) do
+    case Map.fetch(expect, key) do
+      :error -> false
+      {:ok, value} -> not (is_binary(value) and value != "")
+    end
+  end
+
+  # The question this process is parked on, as the run's `waiting_for` shows it.
+  defp open_question(pending) do
+    %{
+      "question" => pending.question,
+      "tool_call_id" => pending.tool_call_id,
+      "question_id" => Map.get(pending, :question_id),
+      "asked_at" => Map.get(pending, :asked_at)
+    }
   end
 
   # Not a sub-agent launch and not a trigger: someone talking.
@@ -2275,30 +2414,49 @@ defmodule Norns.Subagents.Process do
           }))
         end
 
-        append(state.run, Events.build("waiting_for_user", Messages.maybe_put(%{
-          "tool_call_id" => ask_block["id"],
-          "question" => question,
-          "step" => state.step
-        }, "credential", ask_block["credential"])))
+        # Derived from the step and the id (`Runs.question_id/2`), so the
+        # resumed process re-parks under the same identity.
+        question_id = Runs.question_id(state.step, ask_block["id"])
 
-        broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question: question})
+        event =
+          Events.build("waiting_for_user", Messages.maybe_put(%{
+            "tool_call_id" => ask_block["id"],
+            "question" => question,
+            "step" => state.step
+          }, "credential", ask_block["credential"]))
 
-        # Surface the pause on the run itself so polling clients can tell
-        # "working" from "waiting on you" without scraping the event log.
-        {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
+        # A reply is checked against the questions in the log, so a question
+        # the log refused is never asked: parked anyway, an answer to an
+        # earlier one could be taken for it.
+        case append(state.run, event) do
+          {:ok, %{inserted_at: asked_at}} ->
+            broadcast(state, :waiting_for_user, %{tool_call_id: ask_block["id"], question_id: question_id, question: question})
 
-        {:noreply,
-         %{state
-           | run: run,
-             status: :waiting,
-             pending_human: %{
-               tool_call_id: ask_block["id"],
-               name: name,
-               credential: ask_block["credential"],
-               question: question,
-               pending_results: regular_results,
-               log_calls?: log_calls?
-             }}}
+            # Surface the pause on the run itself so polling clients can tell
+            # "working" from "waiting on you" without scraping the event log.
+            {:ok, run} = Runs.update_run(state.run, %{status: "waiting"})
+
+            {:noreply,
+             %{state
+               | run: run,
+                 status: :waiting,
+                 pending_human: %{
+                   tool_call_id: ask_block["id"],
+                   question_id: question_id,
+                   asked_at: asked_at,
+                   name: name,
+                   credential: ask_block["credential"],
+                   question: question,
+                   pending_results: regular_results,
+                   log_calls?: log_calls?
+                 }}}
+
+          {:error, reason} ->
+            error = Errors.classify({:validation, :question_not_recorded, "The run's question could not be recorded, so it was not asked"})
+            error = %{error | details: %{reason: append_error(reason)}}
+            state = %{state | messages: state.messages ++ regular_results}
+            {:noreply, complete_with_error(state, error, "terminal")}
+        end
 
       true ->
         messages = state.messages ++ regular_results
@@ -2308,15 +2466,15 @@ defmodule Norns.Subagents.Process do
     end
   end
 
-  # The answer to an LLM call of a run that was superseded while it was out.
-  # It was paid for, so its usage goes on that run's log; it was not asked
-  # for any more, so it goes nowhere else.
+  # The answer to an LLM call given up on while it was out (its run
+  # superseded or cancelled, or the call timed out). It was paid for, so its
+  # usage goes on the log of the run that made it; it was not asked for any
+  # more, so it goes nowhere else.
   @impl true
   def handle_info({:task_result, task_id, result}, %{abandoned_llm: abandoned} = state)
       when is_map_key(abandoned, task_id) do
-    {{run_id, step}, abandoned} = Map.pop(abandoned, task_id)
-    record_abandoned_llm(run_id, step, result)
-    {:noreply, %{state | abandoned_llm: abandoned}}
+    {entry, abandoned} = Map.pop(abandoned, task_id)
+    {:noreply, record_abandoned_llm(%{state | abandoned_llm: abandoned}, entry, result)}
   end
 
   def handle_info({:debounce_done, run_id}, %{status: :debouncing, run: %{id: run_id}} = state) do
@@ -2508,12 +2666,18 @@ defmodule Norns.Subagents.Process do
 
   def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id, pending_compaction: %{}} = state) do
     Logger.warning("Compaction task #{task_id} timed out after #{@task_timeout_ms}ms; continuing uncompacted")
+    state = abandon_llm_task(state, "timed_out")
     state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, pending_compaction: nil, last_input_tokens: nil}
     {:noreply, state, {:continue, :llm_loop}}
   end
 
+  # The call is given up on before the error is handled: a retry must find
+  # the loop running with nothing pending, and the call's answer, if it
+  # still comes, is logged as late rather than taken as this step's.
   def handle_info({:task_timeout, task_id}, %{pending_llm_task: task_id} = state) do
     Logger.warning("LLM task #{task_id} timed out after #{@task_timeout_ms}ms")
+    state = abandon_llm_task(state, "timed_out")
+    state = %{state | status: :running, pending_llm_task: nil, task_timer: nil, llm_cache: nil}
     handle_llm_error(state, {:timeout, "LLM task timed out — worker may have disconnected"})
   end
 
@@ -3498,12 +3662,10 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # The LLM call still out is kept as abandoned, so its late answer is
+  # logged as usage only, priced by the model it was sent to.
   defp clear_for_supersede(state) do
-    abandoned =
-      case state.pending_llm_task do
-        nil -> state.abandoned_llm
-        task_id -> state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, {state.run.id, state.step})
-      end
+    abandoned = abandon_llm_task(state, "superseded").abandoned_llm
 
     %{
       state
@@ -3664,32 +3826,77 @@ defmodule Norns.Subagents.Process do
   defp prune_abandoned(abandoned) when map_size(abandoned) >= 32, do: %{}
   defp prune_abandoned(abandoned), do: abandoned
 
-  defp record_abandoned_llm(run_id, step, {:ok, %{} = resp}) do
-    usage = worker_usage(resp["usage"])
+  defp abandon_llm_task(%{pending_llm_task: nil} = state, _reason), do: state
 
-    with %Runs.Run{} = run <- Runs.get_run(run_id) do
-      append(run, Events.llm_response(%{
-        "content" => resp["content"] || "",
-        "tool_calls" => resp["tool_calls"] || [],
-        "finish_reason" => resp["finish_reason"],
-        "usage" => usage,
-        "model" => resp["model"],
-        "step" => step,
-        "superseded" => true
-      }
-      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
-      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))))
+  # Kept with the call: what the run asked for, so a late answer is priced
+  # by the model it was sent to even if the worker does not say and the
+  # definition has changed since (`served_model/2` for a live answer).
+  defp abandon_llm_task(%{pending_llm_task: task_id, run: %{id: run_id}} = state, reason) do
+    entry = %{
+      run_id: run_id,
+      step: state.step,
+      reason: reason,
+      model: state.subagent_def.model,
+      compaction: not is_nil(state.pending_compaction)
+    }
 
-      Runs.update_run(run, %{
-        input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
-        output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
-      })
-    end
-
-    :ok
+    abandoned = state.abandoned_llm |> prune_abandoned() |> Map.put(task_id, entry)
+    %{state | abandoned_llm: abandoned}
   end
 
-  defp record_abandoned_llm(_run_id, _step, _result), do: :ok
+  # Logged as an `llm_response` marked `late` (and `superseded`, for a
+  # supersede), so cost and budget readers count it and replay leaves it out
+  # of the history. Only what it cost is logged: the answer was discarded,
+  # and a compaction's answer is a summary of the history, so its words and
+  # calls never reach the log, where run views (a public goal page among
+  # them) would show them as the model's. When the run is still this
+  # process's, its usage goes through the process's counters: they are what
+  # the columns are written from, so a late call added to the row behind
+  # their back would be overwritten by the run's next call.
+  defp record_abandoned_llm(state, %{run_id: run_id, step: step, reason: reason} = entry, {:ok, %{} = resp}) do
+    usage = worker_usage(resp["usage"])
+
+    model =
+      case resp["model"] do
+        served when is_binary(served) and served != "" -> served
+        _ -> entry.model
+      end
+
+    payload =
+      %{
+        "content" => "",
+        "tool_calls" => [],
+        "finish_reason" => resp["finish_reason"],
+        "usage" => usage,
+        "model" => model,
+        "step" => step,
+        "late" => reason
+      }
+      |> Map.merge(if(entry.compaction, do: %{"compaction" => true}, else: %{}))
+      |> Map.merge(if(reason == "superseded", do: %{"superseded" => true}, else: %{}))
+      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
+      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))
+
+    case state.run do
+      %{id: ^run_id} = run ->
+        append(run, Events.llm_response(payload))
+        add_usage(state, usage["input_tokens"], usage["output_tokens"])
+
+      _ ->
+        with %Runs.Run{} = run <- Runs.get_run(run_id) do
+          append(run, Events.llm_response(payload))
+
+          Runs.update_run(run, %{
+            input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
+            output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
+          })
+        end
+
+        state
+    end
+  end
+
+  defp record_abandoned_llm(state, _entry, _result), do: state
 
   # Before an LLM call the history ends on a user message or on a complete
   # set of tool results, so a person's words can follow either. Replay folds
@@ -4094,6 +4301,10 @@ defmodule Norns.Subagents.Process do
 
   defp append(run, {:ok, event}), do: Runs.append_event(run, event)
   defp append(_run, {:error, reason}), do: {:error, reason}
+
+  # Why an append was refused, without the payload a changeset carries.
+  defp append_error(%Ecto.Changeset{errors: errors}), do: inspect(errors)
+  defp append_error(reason), do: inspect(reason)
 
   defp cancel_timer(nil), do: :ok
   defp cancel_timer(ref), do: Process.cancel_timer(ref)

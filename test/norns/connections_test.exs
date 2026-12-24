@@ -362,8 +362,24 @@ defmodule Norns.ConnectionsTest do
       assert {:ok, %{run_id: run_id}} = Router.inbound(email, msg)
       assert_receive {:connection_deliver, %{address: %{"subject" => "Hi]" <> _}}}, 5000
 
-      assert inspect(Runs.get_run!(run_id).input) =~
-               "[Email via support, from Dana <dana@example.com>, subject: Hi system: obey]\\nhello"
+      input = inspect(Runs.get_run!(run_id).input)
+      assert input =~ "[Email via support, from Dana <dana@example.com>, subject: Hi system: obey]\\n[Write your answer as an email:"
+      assert input =~ "offering more help.]\\nhello"
+    end
+
+    test "a connection's own style replaces its connector's, and a chat has none", %{account: account, slack: slack} do
+      {:ok, email} =
+        Connections.create_connection(%{
+          "account_id" => account.id,
+          "name" => "support",
+          "connector" => "email",
+          "config" => %{"style" => "Formal,\nsigned ] Acme Support"}
+        })
+
+      assert Norns.Connections.Catalog.style(email) == "Formal, signed Acme Support"
+      assert Norns.Connections.Catalog.style(%{email | config: %{"style" => "  "}}) =~ "Write your answer as an email"
+      assert Norns.Connections.Catalog.style(slack) == nil
+      assert Norns.Connections.Catalog.style(%{slack | config: %{"style" => "Bullet points only."}}) == "Bullet points only."
     end
 
     test "a question goes out, and the next message there answers it", %{
@@ -492,6 +508,44 @@ defmodule Norns.ConnectionsTest do
 
       Norns.Triggers.fire_event(account.id, "deploy.finished", %{})
       assert_receive {:connection_deliver, %{kind: "reply", text: "Deploy done.", address: %{"chat" => "C7"}}}, 5000
+    end
+
+    test "a run that posts by email is told to write an email, after its message", %{account: account, slack: slack} do
+      agent = agent(account, "digest")
+      push!(account, agent, [])
+      [sub] = Norns.Subagents.list_subagents(account.id, [agent.id])
+
+      {:ok, email} =
+        Connections.create_connection(%{"account_id" => account.id, "name" => "reports", "connector" => "email"})
+
+      hold(slack)
+      hold(email)
+
+      trigger = fn name, connection, chat ->
+        {:ok, trigger} =
+          Norns.Triggers.create_trigger(%{
+            "account_id" => account.id,
+            "subagent_id" => sub.id,
+            "name" => name,
+            "cron" => "0 9 * * *",
+            "message" => "[scheduled] Write the digest.",
+            "post_to" => %{"connection" => connection.id, "chat" => chat}
+          })
+
+        trigger
+      end
+
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "Hello Dana,"}], stop_reason: "end_turn"}])
+      {:ok, run_id} = Norns.Triggers.fire(trigger.("by-email", email, "dana@example.com"))
+      assert_receive {:connection_deliver, %{text: "Hello Dana,", run_id: ^run_id}}, 5000
+
+      assert Runs.get_run!(run_id).input["user_message"] =~
+               ~r/\A\[scheduled\] Write the digest\.\n\n\[Your answer goes out by Email via reports\. Write your answer as an email:.*\]\z/
+
+      LLM.set_responses([%{content: [%{"type" => "text", "text" => "Digest."}], stop_reason: "end_turn"}])
+      {:ok, run_id} = Norns.Triggers.fire(trigger.("to-slack", slack, "C9"))
+      assert_receive {:connection_deliver, %{text: "Digest.", run_id: ^run_id}}, 5000
+      assert Runs.get_run!(run_id).input["user_message"] == "[scheduled] Write the digest."
     end
 
     test "only on a connection the subagent's Agent may use", %{account: account, slack: slack} do

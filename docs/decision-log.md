@@ -458,6 +458,17 @@ history), an LLM call in flight is abandoned and its usage logged when it
 returns (paid for once, delivered never). A debounce window turns a burst
 into one run. See `docs/architecture.md`.
 
+2026-12-23: a cancel and an LLM task timeout abandon a call in flight the
+same way. The late answer is logged on its run as an `llm_response` marked
+`late` (`cancelled`, `timed_out`, `superseded`). Only its usage, the model
+(the one it was sent to when the worker does not say) and step are kept,
+never its words or calls: a late compaction answer is a summary of the
+history, and run views would show it as the model's. It counts toward cost
+and the run's token columns once, and replay leaves it out of the history. A
+timeout now clears the pending call before the error is handled, so
+`retry_last_step` actually retries instead of leaving the run `running`
+with no timer.
+
 ### Realms and realm-scoped keys (decided 2026-12-08)
 
 A tenant was the only isolation boundary, so every new agent shared
@@ -813,6 +824,15 @@ that.
 - 2026-12-16 later: MCP also builds and wires Agents (create_agent, connections, routes, grants, triggers, hooks, api keys), so Claude can set one up in one conversation. Secrets stay out of MCP: connection tokens and credentials are pasted on the dashboard page a result links to. Writing and hosting new tool code is not part of this.
 - Read-mostly: reads, plus send_message, reply_to_run, record_outcome, retry/fork, fire_trigger, pause/resume. Tools that stop or remove things (cancel_run, archive_subagent, pause_agent, push_agent_definition) carry `destructiveHint`. No key, gard, worker or Agent create/delete tools.
 - Auth: bearer api key (worker keys refused). OAuth for clients that need it (claude.ai) plugs in via `config :norns, NornsWeb.MCP, authenticate:, resource_metadata_url:`, so the cloud can verify its own tokens without core knowing about WorkOS.
+
+### An explicit reply answers only its own question (decided 2026-12-22)
+- Reliability guarantee 1 (`reliability.md`). Before, `reply_to_human` found the process by the run's conversation and answered whatever was open there: a late reply to a finished run answered the next run's question, and a retried reply answered the run's next question. A sign-in callback had the same gap across runs.
+- The process now checks the run id on every explicit reply and on `credential_connected`, and the question when the caller names one. A refusal logs nothing and leaves the open question open.
+- Question identity is `question_id`, `"<step>:<tool_call_id>"` (`Runs.question_id/2`), opaque to clients. The worker's `tool_call_id` alone is not enough: providers that number calls per response give a run's second question its first one's id, and in review a stale id then answered the newer question. A step is one model turn (both step rollbacks, the LLM retry and the cache-miss resend, happen before any response is logged), and ids are unique within a turn. It is derived rather than stored, so a resumed run, which replays the step and re-logs the question, keeps it, and runs parked before it existed have one too. `tool_call_id` is still accepted while it names one question in the run; once reused it fails closed with `question_required`.
+- A question is asked only once it is logged. If its `waiting_for_user` event is refused (a model can pass a question that is not text), the run fails with `question_not_recorded` before anything is broadcast; parking on it would leave the log's last question answering for one it never saw.
+- Compatibility: a reply may name no question while the run has asked one, so a client that answers one question per run keeps working. Once the run has asked a second, a reply without an id is refused (409 `question_required`): a retry of the first answer is otherwise indistinguishable from a new answer. Read from the run's `waiting_for_user` events, so it holds across a restart. An id that is present must be a non-empty string (422 otherwise; the Registry refuses it too, never reading it as left out); `null` counts as left out.
+- Return shapes: the 202 keeps `status` and `run_id` and adds `tool_call_id` and `question_id`; existing 409 bodies are unchanged and the two new ones add `message` and `waiting_for`, which is the question the refusing process held, not a reread. `waiting_for` and the `run.waiting` webhook gain `question_id`. `Registry.reply_to_human` still returns `:ok`; `Registry.answer_question` is the same call returning `{:ok, answered}` with the `waiting_for` keys.
+- Unchanged: a plain message into a parked conversation is still the answer, whichever question is open (chat clients don't track question ids), and schedules, event triggers, child notices and launches are still refused as busy. `SubagentProcess.reply_to_human/2` keeps its unchecked form for internal callers holding the process. The run page shows each question's id so a person using the API can name it.
 
 ## Open
 

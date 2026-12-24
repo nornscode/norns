@@ -486,12 +486,48 @@ defmodule Norns.Runs do
         %{
           "question" => event.payload["question"],
           "tool_call_id" => event.payload["tool_call_id"],
+          "question_id" => question_id(event.payload["step"], event.payload["tool_call_id"]),
           "asked_at" => event.inserted_at
         }
     end
   end
 
   def pending_question(%Run{}), do: nil
+
+  @doc """
+  A question's identity within its run: the step of the model turn that
+  asked it and the call's `tool_call_id`. The id alone is the worker's, and
+  some providers number calls per response, so a run's second question can
+  reuse its first one's; a step is one model turn, so the pair cannot. It is
+  derived, not stored, so a resumed run (which replays the step and re-logs
+  the question) and events logged before it existed give the same answer.
+  Opaque to clients. `nil` when either part is missing.
+  """
+  def question_id(step, tool_call_id) when is_integer(step) and is_binary(tool_call_id),
+    do: "#{step}:#{tool_call_id}"
+
+  def question_id(_step, _tool_call_id), do: nil
+
+  @doc """
+  Every question the run has parked on (`waiting_for_user` events), as
+  `{question_id, tool_call_id}`, each once. A re-logged question after a
+  resume is the same question. An event whose identity cannot be derived
+  stands for a question of its own (`{nil, tool_call_id}`, once per event),
+  so a caller relying on there being one question fails closed.
+  """
+  def questions(run_id) do
+    RunEvent
+    |> where([e], e.run_id == ^run_id and e.event_type == "waiting_for_user")
+    |> order_by([e], asc: e.sequence)
+    |> select([e], {e.sequence, e.payload})
+    |> Repo.all()
+    |> Enum.map(fn {seq, p} -> {question_id(p["step"], p["tool_call_id"]), p["tool_call_id"], seq} end)
+    |> Enum.uniq_by(fn {qid, _id, seq} -> qid || {:unknown, seq} end)
+    |> Enum.map(fn {qid, id, _seq} -> {qid, id} end)
+  end
+
+  @doc "The `question_id`s of `questions/1`."
+  def question_ids(run_id), do: Enum.map(questions(run_id), &elem(&1, 0))
 
   defp next_sequence(run_id) do
     RunEvent

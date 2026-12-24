@@ -709,6 +709,37 @@ defmodule Norns.Subagents.ProcessDeathTest do
     end
   end
 
+  describe "with approval identity and ownership (merged from main)" do
+    test "a recovered run takes an answer naming its question, and refuses a stale one", ctx do
+      {run, pid} = parked_on_question(ctx, "c-qid", "Proceed?")
+      [{question_id, _}] = Runs.questions(run.id)
+      kill(pid)
+
+      # Recovery re-parks the same question under the same identity.
+      assert_receive {:waiting_for_user, %{question: "Proceed?", question_id: ^question_id}}, 5000
+      eventually(fn -> live_run_id(ctx, "c-qid") == run.id end)
+
+      assert {:error, {:stale_question, %{"question_id" => ^question_id}}} =
+               Registry.answer_question(ctx.account.id, run, "yes", question_id: "9:call_other")
+
+      LLM.set_responses([text("Proceeding.")])
+      assert {:ok, %{"question_id" => ^question_id}} = Registry.answer_question(ctx.account.id, run, "yes", question_id: question_id)
+      assert_receive {:completed, %{run_id: run_id, output: "Proceeding."}}, 5000
+      assert run_id == run.id
+      assert [_] = Runs.list_runs(ctx.subagent.id)
+    end
+
+    test "no resume path starts a run under a subagent that does not own it", ctx do
+      other = create_subagent(ctx.account)
+      run = parked_fixture(ctx, %{id: conversation_id(ctx, "c-foreign")}, "Go?")
+
+      assert {:error, :run_not_found} = Registry.resume_subagent(run.id, other.id, ctx.account.id, conversation_key: "c-foreign")
+      assert Registry.run_holder(run.id) == :error
+      assert Registry.lookup(ctx.account.id, other.id, "c-foreign") == :error
+      assert Runs.get_run!(run.id).status == "waiting"
+    end
+  end
+
   describe "keyless sends (review finding 8)" do
     test "never answer a parked run in a conversation an earlier boot's counter named", ctx do
       next = System.unique_integer([:positive])
