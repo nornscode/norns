@@ -29,7 +29,35 @@ defmodule Norns.Subagents.Process do
     account_id = Keyword.fetch!(opts, :account_id)
     conversation_key = Keyword.get(opts, :conversation_key, "default")
     name = {:via, Registry, {Norns.SubagentRegistry, {account_id, subagent_id, conversation_key}}}
-    GenServer.start_link(__MODULE__, opts, name: name)
+
+    # Checked here, in the caller, so a refusal is an `{:error, _}` and not
+    # an exit that takes the caller down with it.
+    with :ok <- owned(account_id, subagent_id, Keyword.get(opts, :resume_run_id)) do
+      GenServer.start_link(__MODULE__, opts, name: name)
+    end
+  end
+
+  # A process runs one account's subagent, and a resumed run must be that
+  # subagent's, in its account and Agent. Anything else stops here, before
+  # a worker, a tool or a model is reached.
+  defp owned(account_id, subagent_id, resume_run_id) do
+    case Norns.Repo.get(Norns.Subagents.Subagent, subagent_id) do
+      %Norns.Subagents.Subagent{account_id: ^account_id} = subagent -> run_of(subagent, resume_run_id)
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp run_of(_subagent, nil), do: :ok
+
+  defp run_of(subagent, run_id) do
+    case Norns.Repo.get(Norns.Runs.Run, run_id) do
+      %{account_id: account_id, subagent_id: subagent_id, agent_id: agent_id}
+      when account_id == subagent.account_id and subagent_id == subagent.id and agent_id == subagent.agent_id ->
+        :ok
+
+      _ ->
+        {:error, :run_not_found}
+    end
   end
 
   @doc """

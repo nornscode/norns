@@ -90,6 +90,9 @@ defmodule NornsWeb.RunController do
             {:error, :agent_paused} ->
               conn |> put_status(409) |> json(%{error: "agent_paused", message: "its Agent is paused"})
 
+            {:error, :not_found} = not_found ->
+              not_found
+
             {:error, reason} ->
               conn |> put_status(500) |> json(%{error: inspect(reason)})
           end
@@ -219,6 +222,9 @@ defmodule NornsWeb.RunController do
 
         {:error, {:invalid, message}} ->
           conn |> put_status(422) |> json(%{error: message})
+
+        {:error, :not_found} ->
+          conn |> put_status(404) |> json(%{error: "not found"})
 
         {:error, %Ecto.Changeset{} = changeset} ->
           conn |> put_status(422) |> json(%{error: inspect(changeset.errors)})

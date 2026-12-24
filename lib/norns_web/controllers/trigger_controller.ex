@@ -66,6 +66,7 @@ defmodule NornsWeb.TriggerController do
       case Triggers.fire(trigger) do
         {:ok, run_id} -> conn |> put_status(202) |> json(%{status: "accepted", run_id: run_id})
         {:error, :busy} -> conn |> put_status(409) |> json(%{error: "agent is busy"})
+        {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not found"})
         {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
       end
     end

@@ -107,6 +107,7 @@ defmodule Norns.Triggers.Trigger do
     |> validate_timezone()
     |> unique_constraint([:account_id, :name])
     |> foreign_key_constraint(:subagent_id)
+    |> foreign_key_constraint(:subagent_id, name: :triggers_subagent_account_fkey, message: "does not exist")
   end
 
   @doc """

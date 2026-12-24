@@ -35,13 +35,15 @@ defmodule Norns.Subagents.Registry do
   @doc """
   Send a message to a running subagent. `{:error, :agent_paused}` while its
   Agent is paused (`Norns.Agents.Control`): nothing new starts then.
+  `{:error, :not_found}` when `account_id` does not own the subagent.
   With `:group_id`, the run joins that run group (`Norns.Runs.Groups`);
   `{:error, :group_closed}` when the group takes no new runs.
   """
   def send_message(account_id, subagent_id, content, opts \\ []) do
     conversation_key = Keyword.get(opts, :conversation_key) || "run_#{System.unique_integer([:positive])}"
 
-    with nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
+    with :ok <- owned(account_id, subagent_id),
+         nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
          :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
          {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
       SubagentProcess.send_message(
@@ -202,4 +204,14 @@ defmodule Norns.Subagents.Registry do
     end
   end
 
+  # A process refuses to start for an account that does not own its subagent
+  # (`SubagentProcess.init/1`); this asks first, so a message is not held
+  # for a paused Agent of another account either.
+  defp owned(account_id, subagent_id) do
+    import Ecto.Query, only: [from: 2]
+
+    if Norns.Repo.exists?(from s in Norns.Subagents.Subagent, where: s.id == ^subagent_id and s.account_id == ^account_id),
+      do: :ok,
+      else: {:error, :not_found}
+  end
 end

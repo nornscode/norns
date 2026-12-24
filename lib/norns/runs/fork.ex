@@ -27,11 +27,13 @@ defmodule Norns.Runs.Fork do
 
   @type opts :: [step: non_neg_integer(), message: term(), system_prompt: String.t() | nil, model: String.t() | nil]
 
-  @spec fork(Run.t(), opts()) :: {:ok, %{run: Run.t(), subagent: Subagents.Subagent.t()}} | {:error, {:invalid, String.t()} | term()}
+  @spec fork(Run.t(), opts()) ::
+          {:ok, %{run: Run.t(), subagent: Subagents.Subagent.t()}} | {:error, :not_found | {:invalid, String.t()} | term()}
   def fork(%Run{} = parent, opts) do
-    with {:ok, step} <- parse_step(Keyword.get(opts, :step), parent),
+    with {:ok, base} <- parent_subagent(parent),
+         {:ok, step} <- parse_step(Keyword.get(opts, :step), parent),
          {:ok, message} <- parse_message(Keyword.get(opts, :message)),
-         {:ok, subagent} <- subagent_for(parent, opts) do
+         {:ok, subagent} <- subagent_for(base, opts) do
       history = Replay.history_at(parent, step)
       messages = history.messages |> drop_unanswered(history.pending_tools?) |> append_message(message)
 
@@ -128,8 +130,17 @@ defmodule Norns.Runs.Fork do
   defp append_message(messages, nil), do: messages
   defp append_message(messages, message), do: messages ++ [%{role: "user", content: message}]
 
-  defp subagent_for(parent, opts) do
-    base = Subagents.get_subagent!(parent.subagent_id)
+  # The parent's subagent, if it is in the parent's account and Agent. A
+  # row that disagrees (older data) forks nothing: no variant, conversation
+  # or run is written for it, and it reads as not found.
+  defp parent_subagent(%Run{account_id: account_id, agent_id: agent_id, subagent_id: subagent_id}) do
+    case Norns.Repo.get(Subagents.Subagent, subagent_id) do
+      %Subagents.Subagent{account_id: ^account_id, agent_id: ^agent_id} = subagent -> {:ok, subagent}
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp subagent_for(base, opts) do
     overrides = Enum.reject([system_prompt: opts[:system_prompt], model: opts[:model]], fn {_k, v} -> v in [nil, ""] end)
 
     if overrides == [] do
