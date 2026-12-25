@@ -164,6 +164,8 @@ defmodule NornsWeb.RunReplyIntegrityTest do
   end
 
   describe "restart between question and answer" do
+    setup :hold_recovery
+
     test "the question survives a crash and a stale id is still refused", ctx do
       %{conn: conn, account: account, subagent: subagent} = ctx
       LLM.set_responses([ask("call_q1", "First?"), ask("call_q2", "Second?")])
@@ -173,10 +175,7 @@ defmodule NornsWeb.RunReplyIntegrityTest do
       assert json_response(reply(conn, run_id, %{"answer" => "a", "tool_call_id" => "call_q1"}), 202)
       assert_receive {:waiting_for_user, %{tool_call_id: "call_q2"}}, 5000
 
-      {:ok, pid} = Registry.lookup(account.id, subagent.id, "crashy")
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+      kill_parked(account, subagent, "crashy")
 
       # Not running: the reply is refused, nothing logged.
       before = events(run_id)
@@ -204,6 +203,8 @@ defmodule NornsWeb.RunReplyIntegrityTest do
   end
 
   describe "restart before the first answer" do
+    setup :hold_recovery
+
     test "the first question can still be answered without its id, and with it", ctx do
       %{conn: conn, account: account, subagent: subagent} = ctx
       LLM.set_responses([ask("call_q1", "First?")])
@@ -211,10 +212,7 @@ defmodule NornsWeb.RunReplyIntegrityTest do
       {:ok, run_id} = Registry.send_message(account.id, subagent.id, "go", conversation_key: "crash-first")
       assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
 
-      {:ok, pid} = Registry.lookup(account.id, subagent.id, "crash-first")
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+      kill_parked(account, subagent, "crash-first")
 
       {:ok, _pid} = Registry.resume_subagent(run_id, subagent.id, account.id, conversation_key: "crash-first")
       assert_receive {:waiting_for_user, %{tool_call_id: "call_q1"}}, 5000
@@ -288,13 +286,11 @@ defmodule NornsWeb.RunReplyIntegrityTest do
     end
 
     test "the identity survives a restart, and the reused id still fails closed", ctx do
+      hold_recovery(ctx)
       {run_id, q1, q2} = park_twice_on_call_1(ctx, "reuse-crash")
       %{account: account, subagent: subagent} = ctx
 
-      {:ok, pid} = Registry.lookup(account.id, subagent.id, "reuse-crash")
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
+      kill_parked(account, subagent, "reuse-crash")
 
       {:ok, _pid} = Registry.resume_subagent(run_id, subagent.id, account.id, conversation_key: "reuse-crash")
       assert_receive {:waiting_for_user, %{tool_call_id: "call_1", question_id: ^q2}}, 5000
@@ -486,5 +482,29 @@ defmodule NornsWeb.RunReplyIntegrityTest do
   # A fresh conn with the setup conn's key: the key's token is shown once.
   defp build_authed(%{conn: conn}) do
     Enum.reduce(conn.req_headers, build_conn(), fn {k, v}, acc -> Plug.Conn.put_req_header(acc, k, v) end)
+  end
+
+  # The tests that restart a process by hand. The recovery watcher would
+  # restart it first, within 0 ms under the test config, and the reply
+  # meant for the gap would land, or the manual resume would find the
+  # process already started. ProcessDeathTest covers recovery doing the
+  # restart ("a recovered run takes an answer naming its question").
+  defp hold_recovery(_ctx) do
+    saved = Application.get_env(:norns, Norns.Subagents.Recovery, [])
+    Application.put_env(:norns, Norns.Subagents.Recovery, Keyword.put(saved, :backoff_ms, [600_000]))
+    on_exit(fn -> Application.put_env(:norns, Norns.Subagents.Recovery, saved) end)
+    :ok
+  end
+
+  # Kill a process parked on its question. The `waiting_for_user` broadcast
+  # goes out before the row turns "waiting"; a call returns only once that
+  # callback has finished, so the kill never lands mid-query, where it would
+  # take the sandbox's shared connection down with it.
+  defp kill_parked(account, subagent, key) do
+    {:ok, pid} = Registry.lookup(account.id, subagent.id, key)
+    assert Norns.Subagents.Process.get_state(pid).status == :waiting
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5000
   end
 end
