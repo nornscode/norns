@@ -151,4 +151,63 @@ defmodule Norns.Runs.ForkTest do
     [call] = LLM.calls()
     assert call.system_prompt =~ "Summary of earlier conversation: S"
   end
+
+  describe "the recovery sweep at the fork's boundary (PR #217 review, finding 6)" do
+    test "a sweep that starts the fork first is the fork running, not a failure", %{account: account, subagent: subagent} do
+      parent = parent_run(account, subagent)
+      LLM.set_responses([text("Forked answer.")])
+
+      # The sweep runs the moment the fork is published, before the fork
+      # starts its own process.
+      sweep = fn run ->
+        assert [{"checkpoint_saved", _}, {"run_started", _}] =
+                 Runs.list_events(run.id) |> Enum.map(&{&1.event_type, &1.id}) |> Enum.sort()
+
+        Norns.Workers.ResumeSubagents.resume_orphans()
+      end
+
+      assert {:ok, %{run: fork}} = Fork.fork(parent, step: 1, after_publish: sweep)
+      await_completion(fork.id)
+
+      # One process ran it, on the fork's history.
+      [call] = LLM.calls()
+      assert length(call.messages) == 3
+      assert Runs.get_run!(fork.id).output == "Forked answer."
+      assert Enum.count(Runs.list_events(fork.id), &(&1.event_type == "llm_request")) == 1
+    end
+  end
+
+  describe "fork conversation keys (PR #217 review, finding 8)" do
+    test "a fork never lands in an existing conversation, whatever this VM's counter says", %{account: account, subagent: subagent} do
+      parent = parent_run(account, subagent)
+      next = System.unique_integer([:positive])
+
+      # Conversations an earlier boot's forks left, with keys the counter of
+      # this one will hand out again.
+      existing =
+        for n <- (next + 1)..(next + 50) do
+          {:ok, c} =
+            Conversations.create_conversation(%{
+              subagent_id: subagent.id,
+              account_id: account.id,
+              key: "fork_#{parent.id}_#{n}",
+              messages: [%{"role" => "user", "content" => "earlier fork #{n}"}]
+            })
+
+          c
+        end
+
+      LLM.set_responses([text("Forked answer.")])
+      assert {:ok, %{run: fork}} = Fork.fork(parent, step: 1)
+      await_completion(fork.id)
+
+      key = Conversations.get_conversation!(fork.conversation_id).key
+      assert key =~ ~r/^fork_#{parent.id}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+      refute fork.conversation_id in Enum.map(existing, & &1.id)
+
+      for c <- existing do
+        assert Conversations.get_conversation!(c.id).messages == c.messages
+      end
+    end
+  end
 end

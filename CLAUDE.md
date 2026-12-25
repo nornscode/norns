@@ -27,7 +27,7 @@ docker compose run --rm -e MIX_ENV=test -e POSTGRES_HOST=db app mix test
 lib/norns/
   accounts/         — Account + ApiKey schemas; context (multi-tenancy, api/worker keys)
   agents/           — Agent schema; Agents context (isolation between account and subagents)
-  subagents/        — Subagent, SubagentDef, Process (state machine), Replay (rebuild from the log), Messages, Registry
+  subagents/        — Subagent, SubagentDef, Process (state machine), Replay (rebuild from the log), Messages, Registry, Recovery (resumes a run whose process died)
   conversations/    — Conversation schema + context (persistent chat history)
   runs/             — Run + RunEvent schemas, Runs context (event log)
   runtime/          — Event contracts, error taxonomy, retry policy
@@ -106,7 +106,7 @@ When debugging a failing run, start with `nornsctl runs show <id>` to check the 
 - **Workers** connect via `/worker` WebSocket, register capabilities `[:llm, :tools]`, receive task pushes
 - **Conversations:** persistent chat history, keyed by external ID (auto-generated if not provided)
 - **Events:** versioned (`schema_version: 1`), validated, provider-neutral format
-- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` or `ask_agent` reattaches to its in-flight child run instead of relaunching
+- **Crash recovery:** replay from last checkpoint, re-dispatch pending tools; a pending `launch_agent` or `ask_agent` reattaches to its in-flight child run instead of relaunching. A process that dies while the node is up is resumed by `Subagents.Recovery`; a conversation has at most one active run (`docs/run-recovery.md`)
 - **Idempotency:** deterministic keys for side-effecting tools; core issues and records them, the worker skips the repeat and reports `tool_duplicate`
 
 ## User docs

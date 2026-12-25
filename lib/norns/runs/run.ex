@@ -60,6 +60,13 @@ defmodule Norns.Runs.Run do
     |> foreign_key_constraint(:conversation_id)
     |> foreign_key_constraint(:group_id)
     |> foreign_key_constraint(:account_id)
+    # One active run per conversation (`Norns.Runs.ActiveRuns`). Inert until
+    # the index exists; with it, a second active run is a changeset error
+    # the caller answers as busy, not a raise.
+    |> unique_constraint(:conversation_id,
+      name: :runs_one_active_per_conversation,
+      message: "already has an active run"
+    )
   end
 
   defp put_agent_from_subagent(changeset) do

@@ -34,3 +34,7 @@ config :norns, :gateway_req_options, plug: NornsWeb.GatewayStub
 config :norns, :github_app_req_options, plug: NornsWeb.GatewayStub
 
 config :logger, level: :warning
+
+# Recovery of a dead subagent process (`Norns.Subagents.Recovery`): quick
+# retries a test can wait out, and no periodic sweep across tests.
+config :norns, Norns.Subagents.Recovery, backoff_ms: [0, 50, 100], window_ms: 60_000, sweep_ms: nil

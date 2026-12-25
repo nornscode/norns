@@ -351,7 +351,7 @@ defmodule Norns.Triggers do
         {:error, :goal_paused}
 
       {:fresh, goal_id} ->
-        key = "goal-#{goal_id}-#{System.unique_integer([:positive])}"
+        key = Norns.Conversations.fresh_key("goal-#{goal_id}-")
         Registry.send_message(trigger.account_id, trigger.subagent_id, message, Keyword.put(opts, :conversation_key, key))
 
       :as_is ->

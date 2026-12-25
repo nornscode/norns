@@ -57,10 +57,11 @@ returns `{:error, :finished}` and resumes the run, so this path settles it.
 ## What this does not own
 
 Recovery and input policy own which run is active in a conversation
-(guarantee 2) and the order of the steer transition: the successor run is
-created, then the old run is marked superseded. `end_run` makes the
-supersede write atomic and refuses it if the old run already ended. It does
-not choose the order or enforce one active run per conversation.
+(guarantee 2, `docs/run-recovery.md`). A steer ends the old run with
+`end_run` and inserts its successor in the same transaction, in that order,
+under an id reserved first so the `run_superseded` event can name it.
+`end_run` makes each end atomic and refuses a second; it does not enforce one
+active run per conversation.
 
 ## Effects after the commit (known risk)
 

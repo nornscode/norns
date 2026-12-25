@@ -122,10 +122,45 @@ defmodule Norns.Runs do
   defp maybe_filter(query, _field, nil), do: query
   defp maybe_filter(query, field, value), do: where(query, [r], field(r, ^field) == ^value)
 
-  def create_run(attrs) do
-    %Run{}
+  @doc """
+  Insert a run. `id:` inserts it under an id `reserve_run_id/0` handed out,
+  so a write that must name the run before it exists (a steer's
+  `run_superseded`) can.
+  """
+  def create_run(attrs, opts \\ []) do
+    %Run{id: Keyword.get(opts, :id)}
     |> Run.changeset(attrs)
     |> Repo.insert()
+  end
+
+  @doc """
+  Take the run's append lock until the transaction this runs in commits.
+  Every write to the run's log takes it; so does `end_run/4`, and so do the
+  two sides that decide who owns an active run (`Norns.Runs.Cancel.end_orphan/3`
+  and a process taking the run up), which is what keeps them apart.
+  """
+  def lock_run!(run_id), do: Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@append_lock_class, run_id])
+
+  @doc "A fresh run id from the table's sequence, for `create_run(attrs, id: id)`."
+  def reserve_run_id do
+    %{rows: [[id]]} = Repo.query!("SELECT nextval(pg_get_serial_sequence('runs', 'id'))")
+    id
+  end
+
+  @doc """
+  The ids of a conversation's active runs (pending, running or waiting),
+  oldest first. More than one is a conversation `Norns.Runs.ActiveRuns`
+  reports, and nothing picks between them on its own.
+  """
+  def active_run_ids(nil), do: []
+
+  def active_run_ids(conversation_id) do
+    Repo.all(
+      from r in Run,
+        where: r.conversation_id == ^conversation_id and r.status in ["pending", "running", "waiting"],
+        order_by: [asc: r.id],
+        select: r.id
+    )
   end
 
   def update_run(%Run{} = run, attrs) do

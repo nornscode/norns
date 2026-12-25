@@ -7,6 +7,8 @@ import { TabItem, Tabs } from "@astrojs/starlight/components";
 
 A **conversation** is a series of runs that share a history. Pass a key to continue one. The key is any string you choose, such as a Slack thread or a user ID.
 
+Send without a key and the run starts a new conversation with a random key. It never joins an earlier one.
+
 <Tabs syncKey="language">
 <TabItem label="Python">
 ```python

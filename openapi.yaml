@@ -225,6 +225,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          description: >-
+            `indeterminate`: the subagent's process stopped while it was taking the message. The
+            message may have been accepted, and recovery carries an accepted run on. Check the
+            conversation's runs before sending again.
         "404":
           $ref: "#/components/responses/NotFound"
         "422":
@@ -473,6 +478,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          description: >-
+            `indeterminate`: the subagent's process stopped while it was taking the retry. The
+            retry may have been accepted. Check the conversation's runs before retrying again.
         "422":
           description: Run has no user_message to retry
           content:
@@ -2304,6 +2313,8 @@ paths:
           description: "The new run, its `run_id` and `subagent_id`"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: "The run's Agent is paused (`agent_paused`) or its subagent archived (`agent_archived`)"
         "422":
           description: "No such step, or an invalid override"
 
@@ -2876,6 +2887,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: "The subagent is busy"
+        "503":
+          description: >-
+            `indeterminate`: the subagent's process stopped while it was taking the message. The
+            message may have been accepted, and recovery carries an accepted run on. Check the
+            conversation's runs before sending again.
 
   /events:
     get:

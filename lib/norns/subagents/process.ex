@@ -246,6 +246,9 @@ defmodule Norns.Subagents.Process do
       # (HistoryDelta). nil until a caching worker has served the run.
       llm_cache: nil,
       test_pid: Keyword.get(opts, :test_pid),
+      # Hooks a test names to be stopped at, beyond the ones every test_pid
+      # gets (`opt_in_hook/3`).
+      test_hooks: Keyword.get(opts, :test_hooks, []),
       input_tokens: 0,
       output_tokens: 0,
       # Compaction (context_policy): the running summary of folded history,
@@ -276,6 +279,15 @@ defmodule Norns.Subagents.Process do
 
     state = load_conversation_state(state)
 
+    # A process starting on a conversation takes up the run already active
+    # in it, if one is: the run a dead process held, which its next message
+    # must meet rather than a second run beside it (`docs/run-recovery.md`).
+    resume_run_id =
+      case resume_run_id do
+        nil -> with({:one, id} <- adoptable(state), do: id, else: (_ -> nil))
+        id -> id
+      end
+
     if resume_run_id do
       {:ok, state, {:continue, {:resume, resume_run_id}}}
     else
@@ -284,12 +296,39 @@ defmodule Norns.Subagents.Process do
   end
 
   @impl true
-  def handle_call({:send_message, content, opts}, _from, %{status: :idle} = state) do
-    state = start_run(state, content, opts)
+  def handle_call({:send_message, content, opts}, from, %{status: :idle} = state) do
+    case adoptable(state) do
+      :none ->
+        case start_run(state, content, opts) do
+          {:ok, state} ->
+            opt_in_hook(state, :before_send_reply, %{run_id: state.run.id})
 
-    case debounce_ms(state, opts) do
-      0 -> {:reply, {:ok, state.run.id}, state, {:continue, :llm_loop}}
-      ms -> {:reply, {:ok, state.run.id}, begin_debounce(state, ms)}
+            case debounce_ms(state, opts) do
+              0 -> {:reply, {:ok, state.run.id}, state, {:continue, :llm_loop}}
+              ms -> {:reply, {:ok, state.run.id}, begin_debounce(state, ms)}
+            end
+
+          {:error, :busy} ->
+            {:reply, {:error, :busy}, state}
+        end
+
+      # The conversation has a run this process does not hold (its process
+      # died, and this one was already here). Take it up first, then answer
+      # the message against it, as a message to the run's own process would
+      # be: the resume's continues all run before the message comes back.
+      {:one, run_id} ->
+        if Keyword.get(opts, :adopted) do
+          {:reply, {:error, :busy}, state}
+        else
+          send(self(), {:deferred_send, from, content, Keyword.put(opts, :adopted, true)})
+          {:noreply, state, {:continue, {:resume, run_id}}}
+        end
+
+      {:many, _ids} ->
+        {:reply, {:error, :busy}, state}
+
+      {:gated, _id, _reason} ->
+        {:reply, {:error, :busy}, state}
     end
   end
 
@@ -594,13 +633,22 @@ defmodule Norns.Subagents.Process do
     end
   end
 
+  # The run is claimed before anything else (`Registry.claim_run/1`), and
+  # its log's end is read under the run's lock after that, so an orphan end
+  # (`Runs.Cancel.end_orphan/3`) either committed before this read, and the
+  # run is settled on it, or is refused because of the claim. A run another
+  # live process holds is left to it.
   def handle_continue({:resume, run_id}, state) do
-    case Replay.rebuild_state(run_id, state) do
-      {:ok, resumed_state} ->
-        case Runs.terminal_event(run_id) do
-          nil -> resume_from_log(resumed_state, run_id)
-          ended -> {:noreply, settle_ended_run(%{resumed_state | resume_action: nil}, ended)}
-        end
+    with :ok <- Norns.Subagents.Registry.claim_run(run_id),
+         {:ok, resumed_state} <- Replay.rebuild_state(run_id, state) do
+      case locked_terminal_event(run_id) do
+        nil -> resume_from_log(resumed_state, run_id)
+        ended -> {:noreply, settle_ended_run(%{resumed_state | resume_action: nil}, ended)}
+      end
+    else
+      {:error, {:held, pid}} ->
+        Logger.warning("Run #{run_id} is already held by #{inspect(pid)}; not resuming it here")
+        {:stop, {:shutdown, :run_held}, state}
 
       {:error, reason} ->
         Logger.error("Failed to resume run #{run_id}: #{inspect(reason)}")
@@ -618,7 +666,28 @@ defmodule Norns.Subagents.Process do
     dispatch_tool_execution(state, tool_use_blocks, false)
   end
 
+  defp locked_terminal_event(run_id) do
+    {:ok, event} =
+      Norns.Repo.transaction(fn ->
+        Runs.lock_run!(run_id)
+        Runs.terminal_event(run_id)
+      end)
+
+    event
+  end
+
   defp resume_from_log(resumed_state, run_id) do
+    # A run that died between its insert and its start is under way now.
+    resumed_state =
+      case resumed_state.run do
+        %{status: "pending"} = run ->
+          {:ok, run} = Runs.update_run(run, %{status: "running"})
+          %{resumed_state | run: run}
+
+        _ ->
+          resumed_state
+      end
+
     broadcast(resumed_state, :agent_resumed, %{run_id: run_id})
     action = resumed_state.resume_action || :llm_loop
     {:noreply, %{resumed_state | resume_action: nil}, {:continue, action}}
@@ -1549,16 +1618,28 @@ defmodule Norns.Subagents.Process do
 
   # A partial crash can leave the parent resumed and the child not. Nothing else
   # will restart it, so the parent would wait out the task timeout for a result
-  # no process is going to produce.
+  # no process is going to produce. It goes through `Registry.resume_subagent/4`
+  # and its gate: a child that boot left alone (paused, archived, or one of
+  # two active runs) stays alone, and the parent waits on it.
   defp ensure_child_running(child_run) do
     conversation_key = (child_run.conversation && child_run.conversation.key) || "default"
 
     if Norns.Subagents.Registry.alive?(child_run.account_id, child_run.subagent_id, conversation_key) do
       :ok
     else
-      Norns.Subagents.Registry.resume_subagent(child_run.id, child_run.subagent_id, child_run.account_id,
-        conversation_key: conversation_key
-      )
+      case Norns.Subagents.Registry.resume_subagent(child_run.id, child_run.subagent_id, child_run.account_id,
+             conversation_key: conversation_key
+           ) do
+        {:ok, _pid} ->
+          :ok
+
+        {:error, {:already_started, _pid}} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Run #{child_run.id}: not bringing the child back (#{inspect(reason)}); the parent waits on it")
+          {:error, reason}
+      end
     end
   end
 
@@ -2725,10 +2806,51 @@ defmodule Norns.Subagents.Process do
   # start the next run, on the gard the last one had. The first is its
   # message and the rest follow it, each a turn of its own as typed.
   def handle_info(:start_interjected, %{status: :idle, interjections: [first | rest]} = state) do
-    state = start_run(%{state | interjections: []}, first, trigger_type: "message", gard_id: state.gard_id)
-    Enum.each(rest, &append(state.run, Events.user_message(%{"content" => &1, "step" => 0})))
-    {:noreply, %{state | interjections: rest}, {:continue, :llm_loop}}
+    case start_run(%{state | interjections: []}, first, trigger_type: "message", gard_id: state.gard_id) do
+      {:ok, state} ->
+        Enum.each(rest, &append(state.run, Events.user_message(%{"content" => &1, "step" => 0})))
+        {:noreply, %{state | interjections: rest}, {:continue, :llm_loop}}
+
+      # Another run is active in the conversation. Its log, not this
+      # process, holds what was said into it from here on.
+      {:error, :busy} ->
+        Logger.warning("Conversation #{state.conversation_key}: dropped #{length(state.interjections)} interjection(s), another run is active")
+        state = %{state | interjections: []}
+
+        case adoptable(state) do
+          {:one, run_id} -> {:noreply, state, {:continue, {:resume, run_id}}}
+          _ -> {:noreply, state}
+        end
+    end
   end
+
+  # A message held while the conversation's active run was taken up
+  # (`handle_call/3`, idle): answered now, against that run.
+  def handle_info({:deferred_send, from, content, opts}, state) do
+    case handle_call({:send_message, content, opts}, from, state) do
+      {:reply, reply, state} ->
+        GenServer.reply(from, reply)
+        {:noreply, state}
+
+      {:reply, reply, state, continue} ->
+        GenServer.reply(from, reply)
+        {:noreply, state, continue}
+
+      other ->
+        other
+    end
+  end
+
+  # Recovery found the conversation's active run with no process on it but
+  # this one, idle (`ResumeSubagents`): take it up.
+  def handle_info({:adopt, run_id}, %{status: :idle} = state) do
+    case adoptable(state) do
+      {:one, ^run_id} -> {:noreply, state, {:continue, {:resume, run_id}}}
+      _ -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:adopt, _run_id}, state), do: {:noreply, state}
 
   # Another message started a run first. The words are this run's now, so
   # they go in its log too, where a resume will look for them.
@@ -3384,7 +3506,7 @@ defmodule Norns.Subagents.Process do
         end)
 
       # A lead hears from a child that completed or failed. A superseded run
-      # sends no notice live (`mark_superseded/3`), so none here either.
+      # sends no notice live (`supersede/4`), so none here either.
       if event.event_type != "run_superseded", do: Norns.Subagents.ChildNotice.enqueue(state.run)
 
       state =
@@ -3506,68 +3628,174 @@ defmodule Norns.Subagents.Process do
   # with every message it left unanswered: those taken in and not yet read
   # (`interjections`) and `said`. Returns `{:ok, run id for the reply,
   # state, continue | nil}` or `{:error, reason}`, having changed nothing.
+  #
+  # Everything the handover writes commits together or not at all: the
+  # results settled for calls left open, the saved history, the old run's
+  # end, and under steer the successor with all of its messages. Nothing
+  # that cannot be undone happens before that commit: the timer is
+  # cancelled, queued calls dropped and the broadcasts sent only after it.
+  # A failure leaves the process as it was, to fall back to queue.
   defp supersede(%{run: old_run} = state, policy, said, opts) do
     with :ok <- supersede_allowed(state) do
-      cancel_timer(state.task_timer)
+      successor_id = if policy == :steer, do: Runs.reserve_run_id()
 
-      abandoned = abandon_llm_task(state, "superseded").abandoned_llm
+      Norns.Repo.transaction(fn ->
+        {settled, announced} = settle_quietly(state, @superseded_message)
+        new_state = handover(clear_for_supersede(settled), old_run, policy, state.interjections ++ said, said, opts, successor_id)
 
-      # Calls left open get an error result, so the history stays valid for
-      # the next turn; results already in hand are kept.
-      state = settle_open_tool_calls(state, @superseded_message)
-      Norns.Workers.TaskQueue.drop(state.account_id, self())
+        case opt_in_hook(state, :supersede_commit, %{run_id: old_run.id}) do
+          {:fail, reason} -> Norns.Repo.rollback(reason)
+          _ -> {new_state, announced}
+        end
+      end)
+      |> case do
+        {:ok, {new_state, announced}} ->
+          opt_in_hook(state, :supersede_committed, %{run_id: old_run.id, successor_id: successor_id})
+          after_supersede(state, new_state, announced, policy, successor_id, opts)
 
-      unanswered = state.interjections ++ said
-
-      state = %{
-        state
-        | pending_llm_task: nil,
-          pending_tool_tasks: nil,
-          task_timer: nil,
-          pending_human: nil,
-          pending_wait: nil,
-          pending_subagents: %{},
-          pending_compaction: nil,
-          interjections: [],
-          steer: nil,
-          debounce: nil,
-          llm_cache: nil,
-          retry_count: 0,
-          abandoned_llm: abandoned
-      }
-
-      case policy do
-        :interrupt ->
-          # Nothing starts; what was said waits in the conversation for its
-          # next run.
-          Enum.each(said, &append(old_run, Events.user_message(%{"content" => &1, "step" => state.step})))
-          state = %{state | messages: state.messages ++ Enum.map(unanswered, &%{role: "user", content: &1})}
-          state = persist_conversation_messages(state)
-          state = mark_superseded(state, policy, nil)
-          {:ok, old_run.id, %{state | status: :idle}, nil}
-
-        :steer ->
-          state = persist_conversation_messages(state)
-          [first | rest] = unanswered
-
-          run_opts =
-            opts
-            |> Keyword.put_new(:trigger_type, "message")
-            |> Keyword.put_new(:gard_id, state.gard_id)
-            |> Keyword.put(:supersedes_run_id, old_run.id)
-
-          new_state = start_run(state, first, run_opts)
-          Enum.each(rest, &append(new_state.run, Events.user_message(%{"content" => &1, "step" => 0})))
-          new_state = %{new_state | interjections: rest}
-
-          mark_superseded(state, policy, new_state.run.id)
-
-          case debounce_ms(new_state, opts) do
-            0 -> {:ok, new_state.run.id, new_state, {:continue, :llm_loop}}
-            ms -> {:ok, new_state.run.id, begin_debounce(new_state, ms), nil}
-          end
+        {:error, reason} ->
+          # The successor's insert claimed its id; the old run is still this
+          # process's.
+          Norns.Subagents.Registry.claim_run(old_run.id)
+          {:error, reason}
       end
     end
+  end
+
+  # The LLM call still out is kept as abandoned, so its late answer is
+  # logged as usage only, priced by the model it was sent to.
+  defp clear_for_supersede(state) do
+    abandoned = abandon_llm_task(state, "superseded").abandoned_llm
+
+    %{
+      state
+      | pending_llm_task: nil,
+        pending_tool_tasks: nil,
+        task_timer: nil,
+        pending_human: nil,
+        pending_wait: nil,
+        pending_subagents: %{},
+        pending_compaction: nil,
+        interjections: [],
+        steer: nil,
+        debounce: nil,
+        llm_cache: nil,
+        retry_count: 0,
+        abandoned_llm: abandoned
+    }
+  end
+
+  # Inside the handover's transaction. Rolls it back on any failure.
+  defp handover(state, old_run, :interrupt, unanswered, said, _opts, nil) do
+    # Nothing starts; what was said waits in the conversation for its next run.
+    Enum.each(said, &append(old_run, Events.user_message(%{"content" => &1, "step" => state.step})))
+
+    state =
+      %{state | messages: state.messages ++ Enum.map(unanswered, &%{role: "user", content: &1})}
+      |> persist_conversation_messages()
+
+    %{state | run: end_superseded!(old_run, superseded_event(state, :interrupt, nil), %{status: "superseded"})}
+  end
+
+  # The old run ends first, naming its successor's reserved id, and only
+  # then is the successor inserted, so the conversation never has two
+  # active runs. Every message the successor carries beyond its first is in
+  # its log before the commit, so a death right after it loses none.
+  defp handover(state, old_run, :steer, [first | rest], _said, opts, successor_id) do
+    state = persist_conversation_messages(state)
+    ended = end_superseded!(old_run, superseded_event(state, :steer, successor_id), %{status: "superseded"})
+
+    run_opts =
+      opts
+      |> Keyword.put_new(:trigger_type, "message")
+      |> Keyword.put_new(:gard_id, state.gard_id)
+      |> Keyword.put(:supersedes_run_id, old_run.id)
+      |> Keyword.merge(run_id: successor_id, announce: false)
+
+    case start_run(state, first, run_opts) do
+      {:ok, new_state} ->
+        Enum.each(rest, &append(new_state.run, Events.user_message(%{"content" => &1, "step" => 0})))
+        {:ok, _} = Runs.update_run(ended, %{superseded_by_run_id: successor_id})
+        %{new_state | interjections: rest}
+
+      {:error, :busy} ->
+        Norns.Repo.rollback("another run is active in the conversation")
+    end
+  end
+
+  defp superseded_event(state, policy, successor_id) do
+    payload = %{"input_policy" => Atom.to_string(policy), "step" => state.step}
+    payload = if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
+    {:ok, event} = Events.run_superseded(payload)
+    event
+  end
+
+  defp end_superseded!(run, event, attrs) do
+    case Runs.end_run(run, event, attrs) do
+      {:ok, ended} -> ended
+      {:error, :ended} -> Norns.Repo.rollback("run already ended")
+      {:error, reason} -> Norns.Repo.rollback(reason)
+    end
+  end
+
+  # After the commit: what cannot be undone, then what is announced.
+  defp after_supersede(old_state, new_state, announced, policy, successor_id, opts) do
+    cancel_timer(old_state.task_timer)
+    Norns.Workers.TaskQueue.drop(old_state.account_id, self())
+    Enum.each(announced, &broadcast(old_state, :tool_result, &1))
+
+    old_run = Runs.get_run!(old_state.run.id)
+    broadcast(%{old_state | run: old_run}, :superseded, %{superseded_by_run_id: successor_id, input_policy: policy})
+
+    case policy do
+      :interrupt ->
+        {:ok, old_run.id, %{new_state | status: :idle}, nil}
+
+      :steer ->
+        broadcast(new_state, :agent_started, %{run_id: successor_id})
+
+        case debounce_ms(new_state, opts) do
+          0 -> {:ok, successor_id, new_state, {:continue, :llm_loop}}
+          ms -> {:ok, successor_id, begin_debounce(new_state, ms), nil}
+        end
+    end
+  end
+
+  # `settle_open_tool_calls/2` without its broadcasts, which wait for the
+  # commit: the results are logged and in the history, and the payloads to
+  # announce are returned.
+  defp settle_quietly(state, reason) do
+    in_hand = results_in_hand(state)
+
+    {results, announced} =
+      state.messages
+      |> open_tool_calls()
+      |> Enum.map_reduce([], fn tc, announced ->
+        case Map.get(in_hand, tc["id"]) do
+          nil ->
+            extra = %{"kind" => "unanswered", "data" => %{}}
+            record_tool_health(state, tc["id"], tc["name"], "error", reason, nil)
+
+            append(state.run, Events.tool_result(Map.merge(%{
+              "tool_call_id" => tc["id"],
+              "name" => tc["name"],
+              "content" => reason,
+              "is_error" => true,
+              "step" => state.step
+            }, extra)))
+
+            result =
+              %{role: "tool", tool_call_id: tc["id"], name: tc["name"], content: reason, is_error: true}
+              |> Map.merge(atomize(extra))
+
+            {result, announced ++ [Map.merge(%{tool_call_id: tc["id"], name: tc["name"], content: reason}, atomize(extra))]}
+
+          result ->
+            {result, announced}
+        end
+      end)
+
+    {%{state | messages: state.messages ++ results}, announced}
   end
 
   # Only a run this process still holds in the database can be superseded:
@@ -3579,27 +3807,18 @@ defmodule Norns.Subagents.Process do
         {:error, reason}
 
       _ ->
-        case Runs.get_run!(run.id) do
-          %{status: status} when status in ["running", "waiting"] -> :ok
-          %{status: status} -> {:error, "run is already #{status}"}
+        cond do
+          (status = Runs.get_run!(run.id).status) not in ["running", "waiting"] ->
+            {:error, "run is already #{status}"}
+
+          # Checked here, before the supersede changes anything, as well as
+          # by the handover's insert (`supersede/4`).
+          adoptable(state) != :none ->
+            {:error, "another run is active in the conversation"}
+
+          true ->
+            :ok
         end
-    end
-  end
-
-  defp mark_superseded(%{run: run} = state, policy, successor_id) do
-    payload = %{"input_policy" => Atom.to_string(policy), "step" => state.step}
-    payload = if successor_id, do: Map.put(payload, "superseded_by_run_id", successor_id), else: payload
-    {:ok, event} = Events.run_superseded(payload)
-
-    case Runs.end_run(run, event, %{status: "superseded", superseded_by_run_id: successor_id}) do
-      {:ok, run} ->
-        state = %{state | run: run}
-        broadcast(state, :superseded, %{superseded_by_run_id: successor_id, input_policy: policy})
-        state
-
-      # Ended behind its back since `supersede_allowed/1` looked: that end stands.
-      {:error, :ended} ->
-        %{state | run: Runs.get_run!(run.id)}
     end
   end
 
@@ -3705,8 +3924,8 @@ defmodule Norns.Subagents.Process do
         id -> Map.put(input, "supersedes_run_id", id)
       end
 
-    {:ok, run} =
-      Runs.create_run(%{
+    Runs.create_run(
+      %{
         subagent_id: state.subagent_id,
         account_id: state.account_id,
         conversation_id: state.conversation && state.conversation.id,
@@ -3720,8 +3939,27 @@ defmodule Norns.Subagents.Process do
         origin_run_id: get_in(Keyword.get(opts, :origin, %{}), ["run_id"]),
         caller: caller_for(Keyword.get(opts, :origin, %{})),
         group_id: Keyword.get(opts, :group_id)
-      })
+      },
+      id: Keyword.get(opts, :run_id)
+    )
+    |> case do
+      {:ok, run} ->
+        {:ok, begin_run(state, run, messages, rollover, gard_id, opts)}
 
+      {:error, changeset} ->
+        if Norns.Runs.ActiveRuns.conflict?(changeset) do
+          Logger.warning("Conversation #{state.conversation_key}: refused a second active run")
+          {:error, :busy}
+        else
+          raise Ecto.InvalidChangesetError, action: :insert, changeset: changeset
+        end
+    end
+  end
+
+  defp begin_run(state, run, messages, rollover, gard_id, opts) do
+    # A new run: no one else can know of it yet, but the claim is what an
+    # orphan end checks (`Runs.Cancel.end_orphan/3`).
+    :ok = Norns.Subagents.Registry.claim_run(run.id)
     append(run, Events.run_started())
     if rollover, do: append(run, Events.context_rolled_over(rollover))
     {:ok, run} = Runs.update_run(run, %{status: "running"})
@@ -3730,9 +3968,36 @@ defmodule Norns.Subagents.Process do
     # conversation's earlier runs must not be added to this one's.
     state = %{state | run: run, messages: messages, step: 0, retry_count: 0, status: :running, gard_id: gard_id, resume_action: nil, input_tokens: 0, output_tokens: 0}
 
-    broadcast(state, :agent_started, %{run_id: run.id})
+    if Keyword.get(opts, :announce, true), do: broadcast(state, :agent_started, %{run_id: run.id})
     state
   end
+
+  # Whether the conversation has a run this process should take up: one
+  # active run it does not hold. More than one is never chosen between
+  # here (`Norns.Runs.ActiveRuns` reports them).
+  defp adoptable(%{conversation: %{id: conversation_id}} = state) do
+    held = state.run && state.run.id
+
+    case Runs.active_run_ids(conversation_id) -- [held] do
+      [] ->
+        :none
+
+      # The same gate a resume by id passes (`Recovery.gate/1`): a run of a
+      # paused Agent or an archived subagent is not taken up, and nothing
+      # starts beside it either.
+      [id] ->
+        case Norns.Subagents.Recovery.gate(id) do
+          :ok -> {:one, id}
+          {:error, reason} -> {:gated, id, reason}
+        end
+
+      ids ->
+        Logger.error("Conversation #{conversation_id} has #{length(ids)} active runs (#{Enum.join(ids, ", ")}); see Norns.Release.audit_active_runs/0")
+        {:many, ids}
+    end
+  end
+
+  defp adoptable(_state), do: :none
 
   # Stamped here, from the origin core built, so no caller of send_message
   # can claim one. A run the origin names (launch, tool call, retry, fork)
@@ -4055,5 +4320,9 @@ defmodule Norns.Subagents.Process do
     after
       100 -> :ok
     end
+  end
+
+  defp opt_in_hook(state, hook, payload) do
+    if hook in Map.get(state, :test_hooks, []), do: maybe_invoke_test_hook(state, hook, payload), else: :ok
   end
 end

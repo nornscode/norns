@@ -87,6 +87,9 @@ defmodule NornsWeb.RunController do
             {:error, :busy} ->
               conn |> put_status(409) |> json(%{error: "agent is busy"})
 
+            {:error, :indeterminate} ->
+              conn |> put_status(503) |> json(%{error: "indeterminate", message: "the process stopped while taking the message; it may have been accepted. Check the conversation's runs before sending again"})
+
             {:error, :agent_paused} ->
               conn |> put_status(409) |> json(%{error: "agent_paused", message: "its Agent is paused"})
 
@@ -228,6 +231,9 @@ defmodule NornsWeb.RunController do
 
         {:error, %Ecto.Changeset{} = changeset} ->
           conn |> put_status(422) |> json(%{error: inspect(changeset.errors)})
+
+        {:error, reason} when reason in [:paused, :archived] ->
+          conn |> put_status(409) |> json(%{error: "agent_#{reason}"})
 
         {:error, reason} ->
           conn |> put_status(500) |> json(%{error: inspect(reason)})

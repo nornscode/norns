@@ -52,5 +52,5 @@ defmodule Norns.Subagents.SubagentConversation do
     do: "subagent:#{parent_conversation_id}"
 
   def key(_mode, tool_call_id, _parent_conversation_id),
-    do: "subagent_#{tool_call_id}_#{System.unique_integer([:positive])}"
+    do: Norns.Conversations.fresh_key("subagent_#{tool_call_id}_")
 end

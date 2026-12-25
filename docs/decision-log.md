@@ -1,6 +1,6 @@
 # Decision Log
 
-Last updated: 2026-12-22
+Last updated: 2026-12-24
 
 ## Product Decisions
 
@@ -23,6 +23,36 @@ coordinating, it is built on Norns, not in it.
 Swarms were the first case. The proposed swarm board (items, leases, joins,
 checker) moved out of core into a separate service. Core gained only run
 groups with a spend cap (below), which any batch, import or swarm needs.
+
+### One active run per conversation, recovered while the node is up (built 2026-12-24)
+
+A subagent process that died while the node stayed up stayed dead until the
+next boot. Its run stayed active with no process. The next message opened a
+second run beside it, and a reply could reach the wrong one.
+
+Now `Norns.Subagents.Recovery` monitors every process the registry starts.
+After an abnormal exit it resumes the conversation's active run, with
+backoff. A conversation that dies too often within the window has its run
+failed with `recovery_exhausted`. A process that starts on a conversation
+takes up the run already active there, so a send and a resume can race
+without harm. Boot recovery and its periodic sweep work run by run and
+include `pending`. Steer ends the old run before it inserts the successor,
+in one transaction. Nothing chooses between two active runs in one
+conversation: recovery logs them and refuses, a send is `busy`, and
+`Norns.Runs.ActiveRuns` reconciles only plans an operator reviewed. The
+partial unique index that enforces the rule is staged in
+`priv/repo/staged_migrations/` until existing duplicates are reconciled
+(`docs/run-recovery.md`).
+
+A process owns a run by claiming its ID in the registry. An end for a run
+with no process checks that claim under the run's lock, so an orphan cancel
+and a resume cannot both win. Every resume by ID passes one gate for
+pause, archive and duplicates, including a parent bringing back its child.
+A steer's whole handover, every message included, commits together, and its
+side effects wait for the commit. A send whose process dies mid-call is
+`indeterminate`, not `busy`. Fresh conversation keys are UUIDs, never a
+counter that restarts with the VM. The audit and reconcile run only on the
+live node: `bin/norns eval` would boot a second runtime.
 
 ### A run's end is one write, and the log's end wins (built 2026-12-22)
 

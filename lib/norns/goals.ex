@@ -825,7 +825,7 @@ defmodule Norns.Goals do
 
     opts = [
       trigger_type: "event",
-      conversation_key: "goal-#{goal.id}-check-#{milestone.id}-#{System.unique_integer([:positive])}",
+      conversation_key: Norns.Conversations.fresh_key("goal-#{goal.id}-check-#{milestone.id}-"),
       origin: %{"kind" => "goal_check", "goal_id" => goal.id, "milestone_id" => milestone.id, "run_id" => run_id}
     ]
 

@@ -31,6 +31,10 @@ defmodule NornsWeb.HookIngestController do
       {:error, :busy} ->
         conn |> put_status(409) |> json(%{error: "agent is busy — retry later"})
 
+      # Not 409: a sender that retries on it would deliver the event twice.
+      {:error, :indeterminate} ->
+        conn |> put_status(503) |> json(%{error: "indeterminate", message: "the process stopped while taking the message; it may have been accepted. Check the conversation's runs before sending again"})
+
       {:error, reason} when reason in ["missing_signature", "invalid_signature", "stale_timestamp"] ->
         conn |> put_status(401) |> json(%{error: reason})
 
