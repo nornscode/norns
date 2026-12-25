@@ -1,7 +1,7 @@
 {
   "versions": {
-    "python": "0.26.0",
-    "typescript": "0.6.0",
+    "python": "0.27.0",
+    "typescript": "0.7.0",
     "elixir": "0.6.0"
   },
   "operations": {
@@ -25,15 +25,27 @@
       "typescript": "agents.ensure",
       "elixir": "update_agent"
     },
-    "DELETE /subagents/{}": {},
-    "POST /subagents/{}/restore": {},
+    "DELETE /subagents/{}": {
+      "python": "delete_subagent",
+      "typescript": "agents.delete"
+    },
+    "POST /subagents/{}/restore": {
+      "python": "restore_subagent",
+      "typescript": "agents.restore"
+    },
     "POST /subagents/{}/messages": {
       "python": "send_message",
       "typescript": "sendMessage",
       "elixir": "send_message"
     },
-    "GET /subagents/{}/status": {},
-    "GET /subagents/{}/runs": {},
+    "GET /subagents/{}/status": {
+      "python": "get_subagent_status",
+      "typescript": "agents.status"
+    },
+    "GET /subagents/{}/runs": {
+      "python": "list_subagent_runs",
+      "typescript": "agents.runs"
+    },
     "GET /subagents/{}/conversations": {
       "python": "list_conversations",
       "typescript": "conversations.list",
@@ -60,9 +72,11 @@
       "elixir": "get_run"
     },
     "POST /runs/{}/retry": {
+      "python": "retry_run",
       "typescript": "runs.retry"
     },
     "POST /runs/{}/cancel": {
+      "python": "cancel_run",
       "typescript": "runs.cancel",
       "elixir": "cancel_run"
     },
@@ -71,41 +85,146 @@
       "typescript": "runs.events",
       "elixir": "get_events"
     },
-    "GET /workers": {},
-    "GET /serverless_workers": {},
-    "POST /serverless_workers": {},
-    "GET /serverless_workers/{}": {},
-    "PATCH /serverless_workers/{}": {},
-    "DELETE /serverless_workers/{}": {},
-    "POST /serverless_workers/{}/wake": {},
-    "GET /connectors": {},
-    "GET /connections": {},
-    "POST /connections": {},
-    "GET /connections/{}": {},
-    "PATCH /connections/{}": {},
-    "DELETE /connections/{}": {},
-    "GET /connections/{}/messages": {},
-    "POST /connections/{}/routes": {},
-    "DELETE /connections/{}/routes/{}": {},
-    "GET /run_webhooks": {},
-    "POST /run_webhooks": {},
-    "GET /run_webhooks/{}": {},
-    "PATCH /run_webhooks/{}": {},
-    "DELETE /run_webhooks/{}": {},
-    "POST /run_webhooks/{}/test": {},
-    "GET /keys": {},
-    "POST /keys": {},
-    "DELETE /keys/{}": {},
-    "POST /keys/{}/rotate": {},
-    "GET /creator_keys": {},
-    "POST /creator_keys": {},
-    "GET /creator_keys/{}": {},
-    "PATCH /creator_keys/{}": {},
-    "DELETE /creator_keys/{}": {},
-    "POST /creator_keys/{}/rotate": {},
-    "GET /agents": {},
-    "POST /agents": {},
-    "GET /agents/{}": {},
+    "GET /workers": {
+      "python": "list_workers",
+      "typescript": "listWorkers"
+    },
+    "GET /serverless_workers": {
+      "python": "list_serverless_workers",
+      "typescript": "listServerlessWorkers"
+    },
+    "POST /serverless_workers": {
+      "python": "create_serverless_worker",
+      "typescript": "createServerlessWorker"
+    },
+    "GET /serverless_workers/{}": {
+      "python": "get_serverless_worker",
+      "typescript": "getServerlessWorker"
+    },
+    "PATCH /serverless_workers/{}": {
+      "python": "update_serverless_worker",
+      "typescript": "updateServerlessWorker"
+    },
+    "DELETE /serverless_workers/{}": {
+      "python": "delete_serverless_worker",
+      "typescript": "deleteServerlessWorker"
+    },
+    "POST /serverless_workers/{}/wake": {
+      "python": "wake_serverless_worker",
+      "typescript": "wakeServerlessWorker"
+    },
+    "GET /connectors": {
+      "python": "list_connectors",
+      "typescript": "listConnectors"
+    },
+    "GET /connections": {
+      "python": "list_connections",
+      "typescript": "listConnections"
+    },
+    "POST /connections": {
+      "python": "create_connection",
+      "typescript": "createConnection"
+    },
+    "GET /connections/{}": {
+      "python": "get_connection",
+      "typescript": "getConnection"
+    },
+    "PATCH /connections/{}": {
+      "python": "update_connection",
+      "typescript": "updateConnection"
+    },
+    "DELETE /connections/{}": {
+      "python": "delete_connection",
+      "typescript": "deleteConnection"
+    },
+    "GET /connections/{}/messages": {
+      "python": "list_connection_messages",
+      "typescript": "listConnectionMessages"
+    },
+    "POST /connections/{}/routes": {
+      "python": "create_connection_route",
+      "typescript": "createConnectionRoute"
+    },
+    "DELETE /connections/{}/routes/{}": {
+      "python": "delete_connection_route",
+      "typescript": "deleteConnectionRoute"
+    },
+    "GET /run_webhooks": {
+      "python": "list_run_webhooks",
+      "typescript": "listRunWebhooks"
+    },
+    "POST /run_webhooks": {
+      "python": "create_run_webhook",
+      "typescript": "createRunWebhook"
+    },
+    "GET /run_webhooks/{}": {
+      "python": "get_run_webhook",
+      "typescript": "getRunWebhook"
+    },
+    "PATCH /run_webhooks/{}": {
+      "python": "update_run_webhook",
+      "typescript": "updateRunWebhook"
+    },
+    "DELETE /run_webhooks/{}": {
+      "python": "delete_run_webhook",
+      "typescript": "deleteRunWebhook"
+    },
+    "POST /run_webhooks/{}/test": {
+      "python": "test_run_webhook",
+      "typescript": "testRunWebhook"
+    },
+    "GET /keys": {
+      "python": "list_keys",
+      "typescript": "listKeys"
+    },
+    "POST /keys": {
+      "python": "create_key",
+      "typescript": "createKey"
+    },
+    "DELETE /keys/{}": {
+      "python": "delete_key",
+      "typescript": "deleteKey"
+    },
+    "POST /keys/{}/rotate": {
+      "python": "rotate_key",
+      "typescript": "rotateKey"
+    },
+    "GET /creator_keys": {
+      "python": "list_creator_keys",
+      "typescript": "listCreatorKeys"
+    },
+    "POST /creator_keys": {
+      "python": "create_creator_key",
+      "typescript": "createCreatorKey"
+    },
+    "GET /creator_keys/{}": {
+      "python": "get_creator_key",
+      "typescript": "getCreatorKey"
+    },
+    "PATCH /creator_keys/{}": {
+      "python": "set_creator_key_caps",
+      "typescript": "updateCreatorKey"
+    },
+    "DELETE /creator_keys/{}": {
+      "python": "delete_creator_key",
+      "typescript": "deleteCreatorKey"
+    },
+    "POST /creator_keys/{}/rotate": {
+      "python": "rotate_creator_key",
+      "typescript": "rotateCreatorKey"
+    },
+    "GET /agents": {
+      "python": "list_agent_records",
+      "typescript": "listAgentRecords"
+    },
+    "POST /agents": {
+      "python": "create_agent",
+      "typescript": "createAgent"
+    },
+    "GET /agents/{}": {
+      "python": "get_agent_record",
+      "typescript": "getAgentRecord"
+    },
     "PUT /agents/{}": {
       "python": "define",
       "typescript": "define",
@@ -116,19 +235,34 @@
       "typescript": "setSpendCaps",
       "elixir": "set_spend_caps"
     },
-    "DELETE /agents/{}": {},
-    "POST /agents/{}/restore": {},
+    "DELETE /agents/{}": {
+      "python": "delete_agent",
+      "typescript": "deleteAgent"
+    },
+    "POST /agents/{}/restore": {
+      "python": "restore_agent",
+      "typescript": "restoreAgent"
+    },
     "GET /agents/{}/grants": {
-      "python": "list_grants"
+      "python": "list_grants",
+      "typescript": "listGrants"
     },
     "POST /agents/{}/grants": {
-      "python": "grant"
+      "python": "grant",
+      "typescript": "grant"
     },
     "DELETE /agents/{}/grants/{}": {
-      "python": "revoke_grant"
+      "python": "revoke_grant",
+      "typescript": "revokeGrant"
     },
-    "GET /agents/{}/definition": {},
-    "GET /agents/{}/versions": {},
+    "GET /agents/{}/definition": {
+      "python": "get_agent_definition",
+      "typescript": "getAgentDefinition"
+    },
+    "GET /agents/{}/versions": {
+      "python": "list_agent_versions",
+      "typescript": "listAgentVersions"
+    },
     "POST /agents/{}/pause": {
       "python": "pause",
       "typescript": "pause",
@@ -144,32 +278,62 @@
       "typescript": "spend",
       "elixir": "spend"
     },
-    "GET /agents/{}/groups": {},
-    "POST /agents/{}/groups": {},
-    "GET /agents/{}/groups/{}": {},
-    "PATCH /agents/{}/groups/{}": {},
-    "GET /agents/{}/groups/{}/runs": {},
-    "POST /agents/{}/groups/{}/close": {},
-    "POST /agents/{}/groups/{}/cancel": {},
+    "GET /agents/{}/groups": {
+      "python": "list_run_groups",
+      "typescript": "listRunGroups"
+    },
+    "POST /agents/{}/groups": {
+      "python": "create_run_group",
+      "typescript": "createRunGroup"
+    },
+    "GET /agents/{}/groups/{}": {
+      "python": "get_run_group",
+      "typescript": "getRunGroup"
+    },
+    "PATCH /agents/{}/groups/{}": {
+      "python": "update_run_group",
+      "typescript": "updateRunGroup"
+    },
+    "GET /agents/{}/groups/{}/runs": {
+      "python": "list_run_group_runs",
+      "typescript": "listRunGroupRuns"
+    },
+    "POST /agents/{}/groups/{}/close": {
+      "python": "close_run_group",
+      "typescript": "closeRunGroup"
+    },
+    "POST /agents/{}/groups/{}/cancel": {
+      "python": "cancel_run_group",
+      "typescript": "cancelRunGroup"
+    },
     "GET /agents/{}/goals": {
-      "python": "list_goals"
+      "python": "list_goals",
+      "typescript": "listGoals"
     },
     "POST /agents/{}/goals": {
-      "python": "create_goal"
+      "python": "create_goal",
+      "typescript": "createGoal"
     },
     "GET /agents/{}/goals/{}": {
-      "python": "get_goal"
+      "python": "get_goal",
+      "typescript": "getGoal"
     },
     "PATCH /agents/{}/goals/{}": {
-      "python": "update_goal"
+      "python": "update_goal",
+      "typescript": "updateGoal"
     },
     "GET /agents/{}/goals/{}/entries": {
-      "python": "goal_entries"
+      "python": "goal_entries",
+      "typescript": "goalEntries"
     },
     "POST /agents/{}/goals/{}/milestones/{}/decide": {
-      "python": "decide_milestone"
+      "python": "decide_milestone",
+      "typescript": "decideMilestone"
     },
-    "GET /runs/{}/summary": {},
+    "GET /runs/{}/summary": {
+      "python": "run_summary",
+      "typescript": "runs.summary"
+    },
     "GET /runs/{}/outcomes": {
       "python": "list_outcomes",
       "typescript": "runs.outcomes",
@@ -185,42 +349,142 @@
       "typescript": "runs.reply",
       "elixir": "reply"
     },
-    "POST /runs/{}/fork": {},
-    "GET /tools": {},
-    "GET /tools/health": {},
-    "GET /oauth/providers": {},
-    "POST /oauth/providers": {},
-    "GET /oauth/providers/{}": {},
-    "PATCH /oauth/providers/{}": {},
-    "DELETE /oauth/providers/{}": {},
-    "GET /oauth/grants": {},
-    "DELETE /oauth/grants/{}": {},
-    "GET /credentials": {},
-    "POST /credentials": {},
-    "GET /credentials/{}": {},
-    "PATCH /credentials/{}": {},
-    "DELETE /credentials/{}": {},
-    "POST /credentials/stand-ins": {
-      "python": "stand_ins"
+    "POST /runs/{}/fork": {
+      "python": "fork_run",
+      "typescript": "runs.fork"
     },
-    "GET /triggers": {},
-    "POST /triggers": {},
-    "GET /triggers/{}": {},
-    "PATCH /triggers/{}": {},
-    "DELETE /triggers/{}": {},
-    "POST /triggers/{}/fire": {},
-    "GET /events": {},
-    "POST /events": {},
-    "GET /hooks": {},
-    "POST /hooks": {},
-    "GET /hooks/{}": {},
-    "PATCH /hooks/{}": {},
-    "DELETE /hooks/{}": {},
-    "GET /sessions": {},
-    "GET /sessions/{}": {},
-    "PATCH /sessions/{}": {},
-    "DELETE /sessions/{}": {},
-    "POST /sessions/{}/restore": {},
+    "GET /tools": {
+      "python": "list_tools",
+      "typescript": "listTools"
+    },
+    "GET /tools/health": {
+      "python": "tools_health",
+      "typescript": "toolsHealth"
+    },
+    "GET /oauth/providers": {
+      "python": "list_oauth_providers",
+      "typescript": "listOAuthProviders"
+    },
+    "POST /oauth/providers": {
+      "python": "create_oauth_provider",
+      "typescript": "createOAuthProvider"
+    },
+    "GET /oauth/providers/{}": {
+      "python": "get_oauth_provider",
+      "typescript": "getOAuthProvider"
+    },
+    "PATCH /oauth/providers/{}": {
+      "python": "update_oauth_provider",
+      "typescript": "updateOAuthProvider"
+    },
+    "DELETE /oauth/providers/{}": {
+      "python": "delete_oauth_provider",
+      "typescript": "deleteOAuthProvider"
+    },
+    "GET /oauth/grants": {
+      "python": "list_oauth_grants",
+      "typescript": "listOAuthGrants"
+    },
+    "DELETE /oauth/grants/{}": {
+      "python": "delete_oauth_grant",
+      "typescript": "deleteOAuthGrant"
+    },
+    "GET /credentials": {
+      "python": "list_credentials",
+      "typescript": "listCredentials"
+    },
+    "POST /credentials": {
+      "python": "create_credential",
+      "typescript": "createCredential"
+    },
+    "GET /credentials/{}": {
+      "python": "get_credential",
+      "typescript": "getCredential"
+    },
+    "PATCH /credentials/{}": {
+      "python": "update_credential",
+      "typescript": "updateCredential"
+    },
+    "DELETE /credentials/{}": {
+      "python": "delete_credential",
+      "typescript": "deleteCredential"
+    },
+    "POST /credentials/stand-ins": {
+      "python": "stand_ins",
+      "typescript": "standIns"
+    },
+    "GET /triggers": {
+      "python": "list_triggers",
+      "typescript": "listTriggers"
+    },
+    "POST /triggers": {
+      "python": "create_trigger",
+      "typescript": "createTrigger"
+    },
+    "GET /triggers/{}": {
+      "python": "get_trigger",
+      "typescript": "getTrigger"
+    },
+    "PATCH /triggers/{}": {
+      "python": "update_trigger",
+      "typescript": "updateTrigger"
+    },
+    "DELETE /triggers/{}": {
+      "python": "delete_trigger",
+      "typescript": "deleteTrigger"
+    },
+    "POST /triggers/{}/fire": {
+      "python": "fire_trigger",
+      "typescript": "fireTrigger"
+    },
+    "GET /events": {
+      "python": "list_events",
+      "typescript": "listEvents"
+    },
+    "POST /events": {
+      "python": "send_event",
+      "typescript": "sendEvent"
+    },
+    "GET /hooks": {
+      "python": "list_hooks",
+      "typescript": "listHooks"
+    },
+    "POST /hooks": {
+      "python": "create_hook",
+      "typescript": "createHook"
+    },
+    "GET /hooks/{}": {
+      "python": "get_hook",
+      "typescript": "getHook"
+    },
+    "PATCH /hooks/{}": {
+      "python": "update_hook",
+      "typescript": "updateHook"
+    },
+    "DELETE /hooks/{}": {
+      "python": "delete_hook",
+      "typescript": "deleteHook"
+    },
+    "GET /sessions": {
+      "python": "list_sessions",
+      "typescript": "listSessions"
+    },
+    "GET /sessions/{}": {
+      "python": "get_session",
+      "typescript": "getSession"
+    },
+    "PATCH /sessions/{}": {
+      "python": "update_session",
+      "typescript": "updateSession"
+    },
+    "DELETE /sessions/{}": {
+      "python": "delete_session",
+      "typescript": "deleteSession"
+    },
+    "POST /sessions/{}/restore": {
+      "python": "restore_session",
+      "typescript": "restoreSession"
+    },
     "GET /gards": {},
     "POST /gards": {},
     "GET /gards/{}": {},
