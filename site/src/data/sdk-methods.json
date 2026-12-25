@@ -2,7 +2,7 @@
   "versions": {
     "python": "0.27.0",
     "typescript": "0.7.0",
-    "elixir": "0.6.0"
+    "elixir": "0.7.0"
   },
   "operations": {
     "GET /subagents": {
@@ -27,11 +27,13 @@
     },
     "DELETE /subagents/{}": {
       "python": "delete_subagent",
-      "typescript": "agents.delete"
+      "typescript": "agents.delete",
+      "elixir": "delete_subagent"
     },
     "POST /subagents/{}/restore": {
       "python": "restore_subagent",
-      "typescript": "agents.restore"
+      "typescript": "agents.restore",
+      "elixir": "restore_subagent"
     },
     "POST /subagents/{}/messages": {
       "python": "send_message",
@@ -40,11 +42,13 @@
     },
     "GET /subagents/{}/status": {
       "python": "get_subagent_status",
-      "typescript": "agents.status"
+      "typescript": "agents.status",
+      "elixir": "get_subagent_status"
     },
     "GET /subagents/{}/runs": {
       "python": "list_subagent_runs",
-      "typescript": "agents.runs"
+      "typescript": "agents.runs",
+      "elixir": "list_subagent_runs"
     },
     "GET /subagents/{}/conversations": {
       "python": "list_conversations",
@@ -73,7 +77,8 @@
     },
     "POST /runs/{}/retry": {
       "python": "retry_run",
-      "typescript": "runs.retry"
+      "typescript": "runs.retry",
+      "elixir": "retry_run"
     },
     "POST /runs/{}/cancel": {
       "python": "cancel_run",
@@ -87,143 +92,178 @@
     },
     "GET /workers": {
       "python": "list_workers",
-      "typescript": "listWorkers"
+      "typescript": "listWorkers",
+      "elixir": "list_workers"
     },
     "GET /serverless_workers": {
       "python": "list_serverless_workers",
-      "typescript": "listServerlessWorkers"
+      "typescript": "listServerlessWorkers",
+      "elixir": "list_serverless_workers"
     },
     "POST /serverless_workers": {
       "python": "create_serverless_worker",
-      "typescript": "createServerlessWorker"
+      "typescript": "createServerlessWorker",
+      "elixir": "create_serverless_worker"
     },
     "GET /serverless_workers/{}": {
       "python": "get_serverless_worker",
-      "typescript": "getServerlessWorker"
+      "typescript": "getServerlessWorker",
+      "elixir": "get_serverless_worker"
     },
     "PATCH /serverless_workers/{}": {
       "python": "update_serverless_worker",
-      "typescript": "updateServerlessWorker"
+      "typescript": "updateServerlessWorker",
+      "elixir": "update_serverless_worker"
     },
     "DELETE /serverless_workers/{}": {
       "python": "delete_serverless_worker",
-      "typescript": "deleteServerlessWorker"
+      "typescript": "deleteServerlessWorker",
+      "elixir": "delete_serverless_worker"
     },
     "POST /serverless_workers/{}/wake": {
       "python": "wake_serverless_worker",
-      "typescript": "wakeServerlessWorker"
+      "typescript": "wakeServerlessWorker",
+      "elixir": "wake_serverless_worker"
     },
     "GET /connectors": {
       "python": "list_connectors",
-      "typescript": "listConnectors"
+      "typescript": "listConnectors",
+      "elixir": "list_connectors"
     },
     "GET /connections": {
       "python": "list_connections",
-      "typescript": "listConnections"
+      "typescript": "listConnections",
+      "elixir": "list_connections"
     },
     "POST /connections": {
       "python": "create_connection",
-      "typescript": "createConnection"
+      "typescript": "createConnection",
+      "elixir": "create_connection"
     },
     "GET /connections/{}": {
       "python": "get_connection",
-      "typescript": "getConnection"
+      "typescript": "getConnection",
+      "elixir": "get_connection"
     },
     "PATCH /connections/{}": {
       "python": "update_connection",
-      "typescript": "updateConnection"
+      "typescript": "updateConnection",
+      "elixir": "update_connection"
     },
     "DELETE /connections/{}": {
       "python": "delete_connection",
-      "typescript": "deleteConnection"
+      "typescript": "deleteConnection",
+      "elixir": "delete_connection"
     },
     "GET /connections/{}/messages": {
       "python": "list_connection_messages",
-      "typescript": "listConnectionMessages"
+      "typescript": "listConnectionMessages",
+      "elixir": "list_connection_messages"
     },
     "POST /connections/{}/routes": {
       "python": "create_connection_route",
-      "typescript": "createConnectionRoute"
+      "typescript": "createConnectionRoute",
+      "elixir": "create_connection_route"
     },
     "DELETE /connections/{}/routes/{}": {
       "python": "delete_connection_route",
-      "typescript": "deleteConnectionRoute"
+      "typescript": "deleteConnectionRoute",
+      "elixir": "delete_connection_route"
     },
     "GET /run_webhooks": {
       "python": "list_run_webhooks",
-      "typescript": "listRunWebhooks"
+      "typescript": "listRunWebhooks",
+      "elixir": "list_run_webhooks"
     },
     "POST /run_webhooks": {
       "python": "create_run_webhook",
-      "typescript": "createRunWebhook"
+      "typescript": "createRunWebhook",
+      "elixir": "create_run_webhook"
     },
     "GET /run_webhooks/{}": {
       "python": "get_run_webhook",
-      "typescript": "getRunWebhook"
+      "typescript": "getRunWebhook",
+      "elixir": "get_run_webhook"
     },
     "PATCH /run_webhooks/{}": {
       "python": "update_run_webhook",
-      "typescript": "updateRunWebhook"
+      "typescript": "updateRunWebhook",
+      "elixir": "update_run_webhook"
     },
     "DELETE /run_webhooks/{}": {
       "python": "delete_run_webhook",
-      "typescript": "deleteRunWebhook"
+      "typescript": "deleteRunWebhook",
+      "elixir": "delete_run_webhook"
     },
     "POST /run_webhooks/{}/test": {
       "python": "test_run_webhook",
-      "typescript": "testRunWebhook"
+      "typescript": "testRunWebhook",
+      "elixir": "test_run_webhook"
     },
     "GET /keys": {
       "python": "list_keys",
-      "typescript": "listKeys"
+      "typescript": "listKeys",
+      "elixir": "list_keys"
     },
     "POST /keys": {
       "python": "create_key",
-      "typescript": "createKey"
+      "typescript": "createKey",
+      "elixir": "create_key"
     },
     "DELETE /keys/{}": {
       "python": "delete_key",
-      "typescript": "deleteKey"
+      "typescript": "deleteKey",
+      "elixir": "delete_key"
     },
     "POST /keys/{}/rotate": {
       "python": "rotate_key",
-      "typescript": "rotateKey"
+      "typescript": "rotateKey",
+      "elixir": "rotate_key"
     },
     "GET /creator_keys": {
       "python": "list_creator_keys",
-      "typescript": "listCreatorKeys"
+      "typescript": "listCreatorKeys",
+      "elixir": "list_creator_keys"
     },
     "POST /creator_keys": {
       "python": "create_creator_key",
-      "typescript": "createCreatorKey"
+      "typescript": "createCreatorKey",
+      "elixir": "create_creator_key"
     },
     "GET /creator_keys/{}": {
       "python": "get_creator_key",
-      "typescript": "getCreatorKey"
+      "typescript": "getCreatorKey",
+      "elixir": "get_creator_key"
     },
     "PATCH /creator_keys/{}": {
       "python": "set_creator_key_caps",
-      "typescript": "updateCreatorKey"
+      "typescript": "updateCreatorKey",
+      "elixir": "update_creator_key"
     },
     "DELETE /creator_keys/{}": {
       "python": "delete_creator_key",
-      "typescript": "deleteCreatorKey"
+      "typescript": "deleteCreatorKey",
+      "elixir": "delete_creator_key"
     },
     "POST /creator_keys/{}/rotate": {
       "python": "rotate_creator_key",
-      "typescript": "rotateCreatorKey"
+      "typescript": "rotateCreatorKey",
+      "elixir": "rotate_creator_key"
     },
     "GET /agents": {
       "python": "list_agent_records",
-      "typescript": "listAgentRecords"
+      "typescript": "listAgentRecords",
+      "elixir": "list_agent_records"
     },
     "POST /agents": {
       "python": "create_agent",
-      "typescript": "createAgent"
+      "typescript": "createAgent",
+      "elixir": "create_agent_record"
     },
     "GET /agents/{}": {
       "python": "get_agent_record",
-      "typescript": "getAgentRecord"
+      "typescript": "getAgentRecord",
+      "elixir": "get_agent_record"
     },
     "PUT /agents/{}": {
       "python": "define",
@@ -237,31 +277,38 @@
     },
     "DELETE /agents/{}": {
       "python": "delete_agent",
-      "typescript": "deleteAgent"
+      "typescript": "deleteAgent",
+      "elixir": "delete_agent_record"
     },
     "POST /agents/{}/restore": {
       "python": "restore_agent",
-      "typescript": "restoreAgent"
+      "typescript": "restoreAgent",
+      "elixir": "restore_agent_record"
     },
     "GET /agents/{}/grants": {
       "python": "list_grants",
-      "typescript": "listGrants"
+      "typescript": "listGrants",
+      "elixir": "list_grants"
     },
     "POST /agents/{}/grants": {
       "python": "grant",
-      "typescript": "grant"
+      "typescript": "grant",
+      "elixir": "create_grant"
     },
     "DELETE /agents/{}/grants/{}": {
       "python": "revoke_grant",
-      "typescript": "revokeGrant"
+      "typescript": "revokeGrant",
+      "elixir": "revoke_grant"
     },
     "GET /agents/{}/definition": {
       "python": "get_agent_definition",
-      "typescript": "getAgentDefinition"
+      "typescript": "getAgentDefinition",
+      "elixir": "get_agent_definition"
     },
     "GET /agents/{}/versions": {
       "python": "list_agent_versions",
-      "typescript": "listAgentVersions"
+      "typescript": "listAgentVersions",
+      "elixir": "list_agent_versions"
     },
     "POST /agents/{}/pause": {
       "python": "pause",
@@ -280,59 +327,73 @@
     },
     "GET /agents/{}/groups": {
       "python": "list_run_groups",
-      "typescript": "listRunGroups"
+      "typescript": "listRunGroups",
+      "elixir": "list_run_groups"
     },
     "POST /agents/{}/groups": {
       "python": "create_run_group",
-      "typescript": "createRunGroup"
+      "typescript": "createRunGroup",
+      "elixir": "create_run_group"
     },
     "GET /agents/{}/groups/{}": {
       "python": "get_run_group",
-      "typescript": "getRunGroup"
+      "typescript": "getRunGroup",
+      "elixir": "get_run_group"
     },
     "PATCH /agents/{}/groups/{}": {
       "python": "update_run_group",
-      "typescript": "updateRunGroup"
+      "typescript": "updateRunGroup",
+      "elixir": "update_run_group"
     },
     "GET /agents/{}/groups/{}/runs": {
       "python": "list_run_group_runs",
-      "typescript": "listRunGroupRuns"
+      "typescript": "listRunGroupRuns",
+      "elixir": "list_run_group_runs"
     },
     "POST /agents/{}/groups/{}/close": {
       "python": "close_run_group",
-      "typescript": "closeRunGroup"
+      "typescript": "closeRunGroup",
+      "elixir": "close_run_group"
     },
     "POST /agents/{}/groups/{}/cancel": {
       "python": "cancel_run_group",
-      "typescript": "cancelRunGroup"
+      "typescript": "cancelRunGroup",
+      "elixir": "cancel_run_group"
     },
     "GET /agents/{}/goals": {
       "python": "list_goals",
-      "typescript": "listGoals"
+      "typescript": "listGoals",
+      "elixir": "list_goals"
     },
     "POST /agents/{}/goals": {
       "python": "create_goal",
-      "typescript": "createGoal"
+      "typescript": "createGoal",
+      "elixir": "create_goal"
     },
     "GET /agents/{}/goals/{}": {
       "python": "get_goal",
-      "typescript": "getGoal"
+      "typescript": "getGoal",
+      "elixir": "get_goal"
     },
     "PATCH /agents/{}/goals/{}": {
       "python": "update_goal",
-      "typescript": "updateGoal"
+      "typescript": "updateGoal",
+      "elixir": "update_goal"
     },
     "GET /agents/{}/goals/{}/entries": {
       "python": "goal_entries",
-      "typescript": "goalEntries"
+      "typescript": "goalEntries",
+      "elixir": "list_goal_entries"
     },
     "POST /agents/{}/goals/{}/milestones/{}/decide": {
       "python": "decide_milestone",
-      "typescript": "decideMilestone"
+      "typescript": "decideMilestone",
+      "elixir": "decide_milestone"
     },
     "GET /runs/{}/summary": {
       "python": "run_summary",
-      "typescript": "runs.summary"
+      "typescript": "runs.summary",
+      "elixir": "get_run_summary"
     },
     "GET /runs/{}/outcomes": {
       "python": "list_outcomes",
@@ -351,139 +412,173 @@
     },
     "POST /runs/{}/fork": {
       "python": "fork_run",
-      "typescript": "runs.fork"
+      "typescript": "runs.fork",
+      "elixir": "fork_run"
     },
     "GET /tools": {
       "python": "list_tools",
-      "typescript": "listTools"
+      "typescript": "listTools",
+      "elixir": "list_tools"
     },
     "GET /tools/health": {
       "python": "tools_health",
-      "typescript": "toolsHealth"
+      "typescript": "toolsHealth",
+      "elixir": "tools_health"
     },
     "GET /oauth/providers": {
       "python": "list_oauth_providers",
-      "typescript": "listOAuthProviders"
+      "typescript": "listOAuthProviders",
+      "elixir": "list_oauth_providers"
     },
     "POST /oauth/providers": {
       "python": "create_oauth_provider",
-      "typescript": "createOAuthProvider"
+      "typescript": "createOAuthProvider",
+      "elixir": "create_oauth_provider"
     },
     "GET /oauth/providers/{}": {
       "python": "get_oauth_provider",
-      "typescript": "getOAuthProvider"
+      "typescript": "getOAuthProvider",
+      "elixir": "get_oauth_provider"
     },
     "PATCH /oauth/providers/{}": {
       "python": "update_oauth_provider",
-      "typescript": "updateOAuthProvider"
+      "typescript": "updateOAuthProvider",
+      "elixir": "update_oauth_provider"
     },
     "DELETE /oauth/providers/{}": {
       "python": "delete_oauth_provider",
-      "typescript": "deleteOAuthProvider"
+      "typescript": "deleteOAuthProvider",
+      "elixir": "delete_oauth_provider"
     },
     "GET /oauth/grants": {
       "python": "list_oauth_grants",
-      "typescript": "listOAuthGrants"
+      "typescript": "listOAuthGrants",
+      "elixir": "list_oauth_grants"
     },
     "DELETE /oauth/grants/{}": {
       "python": "delete_oauth_grant",
-      "typescript": "deleteOAuthGrant"
+      "typescript": "deleteOAuthGrant",
+      "elixir": "delete_oauth_grant"
     },
     "GET /credentials": {
       "python": "list_credentials",
-      "typescript": "listCredentials"
+      "typescript": "listCredentials",
+      "elixir": "list_credentials"
     },
     "POST /credentials": {
       "python": "create_credential",
-      "typescript": "createCredential"
+      "typescript": "createCredential",
+      "elixir": "create_credential"
     },
     "GET /credentials/{}": {
       "python": "get_credential",
-      "typescript": "getCredential"
+      "typescript": "getCredential",
+      "elixir": "get_credential"
     },
     "PATCH /credentials/{}": {
       "python": "update_credential",
-      "typescript": "updateCredential"
+      "typescript": "updateCredential",
+      "elixir": "update_credential"
     },
     "DELETE /credentials/{}": {
       "python": "delete_credential",
-      "typescript": "deleteCredential"
+      "typescript": "deleteCredential",
+      "elixir": "delete_credential"
     },
     "POST /credentials/stand-ins": {
       "python": "stand_ins",
-      "typescript": "standIns"
+      "typescript": "standIns",
+      "elixir": "stand_ins"
     },
     "GET /triggers": {
       "python": "list_triggers",
-      "typescript": "listTriggers"
+      "typescript": "listTriggers",
+      "elixir": "list_triggers"
     },
     "POST /triggers": {
       "python": "create_trigger",
-      "typescript": "createTrigger"
+      "typescript": "createTrigger",
+      "elixir": "create_trigger"
     },
     "GET /triggers/{}": {
       "python": "get_trigger",
-      "typescript": "getTrigger"
+      "typescript": "getTrigger",
+      "elixir": "get_trigger"
     },
     "PATCH /triggers/{}": {
       "python": "update_trigger",
-      "typescript": "updateTrigger"
+      "typescript": "updateTrigger",
+      "elixir": "update_trigger"
     },
     "DELETE /triggers/{}": {
       "python": "delete_trigger",
-      "typescript": "deleteTrigger"
+      "typescript": "deleteTrigger",
+      "elixir": "delete_trigger"
     },
     "POST /triggers/{}/fire": {
       "python": "fire_trigger",
-      "typescript": "fireTrigger"
+      "typescript": "fireTrigger",
+      "elixir": "fire_trigger"
     },
     "GET /events": {
       "python": "list_events",
-      "typescript": "listEvents"
+      "typescript": "listEvents",
+      "elixir": "list_events"
     },
     "POST /events": {
       "python": "send_event",
-      "typescript": "sendEvent"
+      "typescript": "sendEvent",
+      "elixir": "send_event"
     },
     "GET /hooks": {
       "python": "list_hooks",
-      "typescript": "listHooks"
+      "typescript": "listHooks",
+      "elixir": "list_hooks"
     },
     "POST /hooks": {
       "python": "create_hook",
-      "typescript": "createHook"
+      "typescript": "createHook",
+      "elixir": "create_hook"
     },
     "GET /hooks/{}": {
       "python": "get_hook",
-      "typescript": "getHook"
+      "typescript": "getHook",
+      "elixir": "get_hook"
     },
     "PATCH /hooks/{}": {
       "python": "update_hook",
-      "typescript": "updateHook"
+      "typescript": "updateHook",
+      "elixir": "update_hook"
     },
     "DELETE /hooks/{}": {
       "python": "delete_hook",
-      "typescript": "deleteHook"
+      "typescript": "deleteHook",
+      "elixir": "delete_hook"
     },
     "GET /sessions": {
       "python": "list_sessions",
-      "typescript": "listSessions"
+      "typescript": "listSessions",
+      "elixir": "list_sessions"
     },
     "GET /sessions/{}": {
       "python": "get_session",
-      "typescript": "getSession"
+      "typescript": "getSession",
+      "elixir": "get_session"
     },
     "PATCH /sessions/{}": {
       "python": "update_session",
-      "typescript": "updateSession"
+      "typescript": "updateSession",
+      "elixir": "update_session"
     },
     "DELETE /sessions/{}": {
       "python": "delete_session",
-      "typescript": "deleteSession"
+      "typescript": "deleteSession",
+      "elixir": "delete_session"
     },
     "POST /sessions/{}/restore": {
       "python": "restore_session",
-      "typescript": "restoreSession"
+      "typescript": "restoreSession",
+      "elixir": "restore_session"
     },
     "GET /gards": {},
     "POST /gards": {},
