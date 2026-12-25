@@ -1,0 +1,88 @@
+# Runs the docs' example for each published SDK against a real Norns, every
+# day. Results go to docs-examples.jsonl on the `docs-examples-results`
+# branch, one line per run, where the SDK and docs goal reads them.
+name: Docs examples
+
+on:
+  schedule:
+    - cron: "47 14 * * *"
+  workflow_dispatch:
+  pull_request: # a change to the check itself: run it, record nothing
+    paths: [".github/docs_examples/**", ".github/workflows/docs-examples.yml"]
+
+permissions: {}
+
+concurrency:
+  group: docs-examples-${{ github.ref }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      results: ${{ steps.examples.outputs.results }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18"
+
+      - run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+
+      # The published server, started the way the quickstart does.
+      - run: |
+          brew install nornscode/tap/nornsctl
+          nornsctl dev up
+
+      - name: Run the examples
+        id: examples
+        run: |
+          eval "$(python3 - <<'PY'
+          import json, pathlib, shlex
+          state = json.loads((pathlib.Path.home() / ".nornsctl/dev/state.json").read_text())
+          state = {k.lower().replace("_", ""): v for k, v in state.items()}
+          print(f"export NORNS_URL={shlex.quote(state['url'])} NORNS_API_KEY={shlex.quote(state['apikey'])}")
+          PY
+          )"
+          python3 .github/docs_examples/docs_examples.py > "$RUNNER_TEMP/results.json"
+          echo "results=$(cat "$RUNNER_TEMP/results.json")" >> "$GITHUB_OUTPUT"
+          python3 -m json.tool "$RUNNER_TEMP/results.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Apart from the job above, so nothing the examples install can write here.
+  record:
+    needs: run
+    if: ${{ github.event_name != 'pull_request' && needs.run.outputs.results }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add the results to the results branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ needs.run.outputs.results }}
+        run: |
+          git clone --quiet --depth 1 --branch docs-examples-results "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" results \
+            || { git init --quiet -b docs-examples-results results; git -C results remote add origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"; }
+          cd results
+          python3 - >> docs-examples.jsonl <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          env = os.environ
+          print(json.dumps({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "sha": env["GITHUB_SHA"],
+                            "run": f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}",
+                            "results": json.loads(env["RESULTS"])}))
+          PY
+          git add docs-examples.jsonl
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Docs examples $(date -u +%F)"
+          git push --quiet origin docs-examples-results
