@@ -206,6 +206,13 @@ paths:
                     name:
                       type: string
                       maxLength: 100
+                    email:
+                      type: string
+                      maxLength: 254
+                      description: >-
+                        The address your app verified for the person (their
+                        sign-in). It rides on the run's caller, so tools and
+                        the host can reach the person there.
       responses:
         "202":
           description: Message accepted, run started

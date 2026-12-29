@@ -15,6 +15,7 @@ defmodule Norns.Runs.Caller do
         "kind" => "person" | "agent" | "trigger" | "api",
         "id" => "slack-acme:U123",   # stable within its kind; see below
         "name" => "Dana",            # display only, when known
+        "email" => "dana@acme.com",  # app people only: the address the app verified
         "via" => "channel" | "api" | "socket" | "dashboard" | "schedule"
                  | "event" | "webhook" | "launch" | "run" | "ask",
         "shared" => true,            # the message came from a shared channel
@@ -141,6 +142,7 @@ defmodule Norns.Runs.Caller do
       "kind" => "person",
       "id" => "#{origin["api_key"]}:#{id}",
       "name" => person["name"],
+      "email" => person["email"],
       "via" => if(origin["source"] == "socket", do: "socket", else: "api"),
       "api_key" => origin["api_key"]
     }
