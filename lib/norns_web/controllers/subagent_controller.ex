@@ -104,7 +104,14 @@ defmodule NornsWeb.SubagentController do
     with {:ok, subagent} <- fetch_subagent(conn, subagent_id) do
       case Registry.lookup(account.id, subagent.id) do
         {:ok, pid} ->
-          state = Process.get_state(pid)
+          # A process can stop idle between the lookup and the call.
+          state =
+            try do
+              Process.get_state(pid)
+            catch
+              :exit, _ -> %{status: :stopped, subagent_id: subagent.id}
+            end
+
           json(conn, %{data: state})
 
         :error ->

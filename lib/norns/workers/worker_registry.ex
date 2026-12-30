@@ -238,6 +238,16 @@ defmodule Norns.Workers.WorkerRegistry do
     GenServer.cast(__MODULE__, {:deliver_result, task_id, payload})
   end
 
+  @doc """
+  Send the answers to `task_ids` to `pid` instead of the caller, for the
+  tasks still out that the caller dispatched. Returns the ids moved. A
+  subagent process stopping idle uses it to leave the LLM calls it gave up
+  on to `Norns.Subagents.LateUsage`.
+  """
+  def redirect(_task_ids, nil), do: []
+  def redirect([], _pid), do: []
+  def redirect(task_ids, pid), do: GenServer.call(__MODULE__, {:redirect, task_ids, pid})
+
   # -- Callbacks --
 
   @impl true
@@ -422,6 +432,12 @@ defmodule Norns.Workers.WorkerRegistry do
     {:reply, available, state}
   end
 
+  def handle_call({:redirect, task_ids, to}, {caller, _}, state) do
+    moved = Enum.filter(task_ids, &match?(%{from_pid: ^caller}, state.pending[&1]))
+    pending = Enum.reduce(moved, state.pending, fn id, acc -> put_in(acc[id].from_pid, to) end)
+    {:reply, moved, %{state | pending: pending}}
+  end
+
   def handle_call({:dispatch_llm, account_id, task, from_pid, gard, delta, agent}, _from, state) do
     {worker, state} =
       pick_worker(state, account_id, "__llm__", preferred_worker(delta), fn w ->
@@ -587,6 +603,7 @@ defmodule Norns.Workers.WorkerRegistry do
               {:error, "invalid result payload"}
           end
 
+        warn_if_owner_gone(pid, task_id, info, result)
         send(pid, {:task_result, task_id, result})
         {:noreply, %{state | pending: pending}}
 
@@ -944,6 +961,20 @@ defmodule Norns.Workers.WorkerRegistry do
 
     state
   end
+
+  # A model answer whose process died with the call out: what it cost is
+  # logged nowhere (a process that stops idle hands its calls on first, so
+  # this is a death). Said, so the loss shows.
+  defp warn_if_owner_gone(pid, task_id, %{type: :llm}, {:ok, resp}) when is_pid(pid) and node(pid) == node() do
+    unless Process.alive?(pid) do
+      Logger.warning(
+        "LLM answer for task #{task_id} arrived after its subagent process died; " <>
+          "its usage (#{inspect(resp["usage"])}) is not recorded"
+      )
+    end
+  end
+
+  defp warn_if_owner_gone(_pid, _task_id, _info, _result), do: :ok
 
   # A worker died holding tasks. Re-dispatch its tool calls; only give up on
   # one after `@max_tool_attempts` tries.
