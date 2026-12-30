@@ -1,0 +1,62 @@
+# The disposable rehearsal stack: core in prod mode (real boot recovery and
+# real cron), the external worker and the harness. Used with the repo's
+# docker-compose.yml under its own project name; nothing is published to
+# the host. See docs/fault-injection.md.
+#
+# Required environment: REHEARSAL_DIR (this directory), LEDGER_DIR,
+# STATE_DIR (worker memory), REHEARSAL_KEY (the local account's admin key),
+# REHEARSAL_COOKIE, plus POSTGRES_* and SECRET_KEY_BASE from .env.
+services:
+  db:
+    ports: !reset []
+
+  app:
+    ports: !reset []
+    environment:
+      MIX_ENV: prod
+      DATABASE_URL: ecto://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db/norns_rehearsal
+      PORT: "4000"
+      PHX_HOST: app
+      NORNS_DEFAULT_ACCOUNT_KEY: ${REHEARSAL_KEY}
+      REHEARSAL_COOKIE: ${REHEARSAL_COOKIE}
+    # A named node, so the fault driver can kill one subagent process.
+    command: sh -c 'mix ecto.migrate && exec elixir --sname norns --cookie "$$REHEARSAL_COOKIE" -S mix phx.server'
+    tty: false
+    stdin_open: false
+
+  worker:
+    image: elixir:1.18-alpine
+    working_dir: /rehearsal
+    command: elixir /rehearsal/worker.exs
+    environment:
+      NORNS_HOST: app
+      NORNS_PORT: "4000"
+      NORNS_TOKEN: ${REHEARSAL_KEY}
+      WORKER_ID: rehearsal-worker
+      DEDUPE: ${WORKER_DEDUPE:-true}
+      LEDGER: /ledger
+      STATE: /state
+    volumes:
+      - ${REHEARSAL_DIR}:/rehearsal:ro
+      - ${LEDGER_DIR}:/ledger
+      - ${STATE_DIR}:/state
+
+  harness:
+    image: elixir:1.18-alpine
+    working_dir: /rehearsal
+    command: elixir /rehearsal/harness.exs
+    environment:
+      NORNS_URL: http://app:4000
+      NORNS_TOKEN: ${REHEARSAL_KEY}
+      LEDGER: /ledger
+      REHEARSAL: /rehearsal
+      SCENARIO: ${HARNESS_SCENARIO:-}
+      SEED: ${SEED:-1}
+      DURATION_S: ${DURATION_S:-360}
+      QUIESCE_S: ${QUIESCE_S:-300}
+      WORK_EVERY_S: ${WORK_EVERY_S:-120}
+      HEARTBEAT_S: ${HARNESS_HEARTBEAT_S:-15}
+      SNAPSHOT_S: ${SNAPSHOT_S:-30}
+    volumes:
+      - ${REHEARSAL_DIR}:/rehearsal:ro
+      - ${LEDGER_DIR}:/ledger

@@ -1,0 +1,12 @@
+[
+  {"work_id": "e1", "kind": "effect", "at": 0},
+  {"work_id": "a1", "kind": "approve", "at": 0, "delay": 60, "duplicate": true},
+  {"work_id": "d1", "kind": "delegate", "at": 5},
+  {"work_id": "w1", "kind": "wait", "at": 5, "seconds": 90},
+  {"work_id": "a2", "kind": "approve", "at": 10, "delay": 5},
+  {"work_id": "s1a", "kind": "approve", "at": 15, "delay": 5, "conversation": "pair-s1"},
+  {"work_id": "s1b", "kind": "approve", "at": 15, "delay": 20, "conversation": "pair-s1", "after": "s1a", "stale_to": "s1a"},
+  {"work_id": "sl1", "kind": "slow", "at": 150, "seconds": 45},
+  {"work_id": "e2", "kind": "effect", "at": 260},
+  {"work_id": "a3", "kind": "approve", "at": 260, "delay": 90}
+]
