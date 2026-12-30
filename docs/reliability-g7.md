@@ -87,30 +87,62 @@ of their heap is garbage that is never reclaimed. The rest grows linearly
 and without bound. All 5 parked runs were answerable after the quiet period.
 Run rows: 10,000 completed, 5 waiting, none stray.
 
-## Minimal cleanup design (for stage two, once recovery ownership is settled)
+## Idle cleanup (local follow-up, not in #215; waits on recovery)
 
-- **Idle exit.** `finish_run/1`, the `:interrupt` supersede branch and a
-  fresh `init/1` arm `Process.send_after(self(), {:idle_check, gen},
-  idle_ms)`, with `gen` bumped by `start_run/3`. On a matching check the
-  process exits `:normal` only if it is quiescent: `status: :idle`,
-  `interjections == []`, `abandoned_llm == %{}` and no timer. Otherwise it
-  re-arms. `restart: :temporary` already keeps the supervisor from
-  restarting it. Conversation, summary and token estimate are already
-  persisted, and the next send reloads them (`load_conversation_state`).
-  Config `config :norns, Norns.Subagents.Process, idle_ms: ...`, off in
-  tests by default.
-- **Hibernate first.** Return `:hibernate` from the idle check before the
-  exit deadline (or after a short idle). That alone reclaims the about 75%
-  garbage, with no lifecycle risk.
-- **Never reap parked work.** `:waiting`, `:waiting_timer`, `:debouncing`
-  and anything awaiting a worker or child stay. `reply_to_human`,
-  `credential_connected` and `cancel` need the live process, and only boot
-  resumes a parked run today.
-- **Send race.** `Registry.send_message` catches an exit from a process
-  that stopped between lookup and call (`:normal`/`:noproc`) and retries
-  `ensure_started` once.
-- **Clear transient state on finish.** `finish_run` nils the pending
-  fields, so quiescence is a check on state and not an inference.
+Built in `Norns.Subagents.Process` (moduledoc "Idle lifecycle"):
+
+- Every `idle_check_ms` (30 s) a quiescent process (`:idle`, nothing taken
+  in, no steer or debounce) hibernates. Once it has been quiescent for
+  `idle_stop_ms` (15 min; nil means never) it stops with `:normal`.
+  `restart: :temporary` means nothing restarts it. A new run or a message
+  into the conversation resets the idle time.
+- It never stops while a run is under way or parked (`ask_human`, `wait`,
+  a child, a worker), or while a message waits in its mailbox.
+- **Late usage on an idle stop.** Abandoned LLM calls do not hold the
+  process. Before it stops it takes back any still queued (never sent, so
+  free), hands the rest to `Norns.Subagents.LateUsage`, and has
+  `WorkerRegistry.redirect/2` send their answers there. An answer the
+  registry sent before the redirect is already in the mailbox and is
+  logged by the process. Either way it is one `llm_response` marked
+  `late`, usage only, and the columns are raised in place. A call that
+  never answers is forgotten with a warning after `wait_ms` (1 h).
+- **Death is a different case.** A process that dies hands nothing on. Its
+  answer reaches a dead pid, and the registry now warns ("arrived after its
+  subagent process died") with the usage it drops. Recording that usage is
+  left to recovery (below).
+- `finish_run` clears every pending field and the task timer, so
+  quiescence is read from state, not inferred.
+- **Send race.** `:normal` is the only reason the process stops on its own,
+  and only between messages. A call that meets that exit (or `:noproc`) was
+  never served, so `Registry.send_message` starts a new process and sends
+  again, up to 3 tries. A call already in the mailbox is served by the old
+  process, which does not stop then.
+- **History.** The conversation's messages, summary and token estimate are
+  already saved. A fresh process seeds `last_input_tokens` from
+  `token_estimate`, so the turn after one over `compact_at` compacts first,
+  as a live process does. A rollover now clears `last_input_tokens`, so the
+  count from before it never compacts the kept history.
+
+Boundary with recovery (`docs/run-recovery.md`, #217): its
+watcher resumes on abnormal `:DOWN` only, so an idle `:normal`
+exit is never resumed. Its adopt-on-init only matters when the
+conversation has an active run, and an idle process holds none. Nothing
+here resumes, sweeps or adopts runs.
+
+Pre and post, 10,000 keyless conversations plus 5 parked, 10 s quiet,
+concurrency 8, disposable `norns_test_probe`, real pool. Pre is `5a660a6`.
+Hibernate and eviction use this branch's code with `idle_check_ms` 1 s:
+
+| run | processes after quiet | their heap after quiet | BEAM total after quiet | parked answered | history kept |
+|---|---|---|---|---|---|
+| pre (no idle lifecycle) | 10,005 | 593.5 MB (59 KB each) | 744 MB | 5/5 | 3/3 |
+| hibernate only (`idle_stop_ms` nil) | 10,005 | 52.4 MB (5.2 KB each) | 196 MB | 5/5 | 3/3 |
+| hibernate + stop at 5 s | 5 (the parked ones) | 0.4 MB | 135 MB | 5/5 | 3/3 |
+
+Even after a forced GC, the pre run still holds 138 MB, which is the live
+floor without eviction. Hibernation goes below it (5.2 KB per process)
+because a hibernated process shrinks its heap to its live data. Throughput
+was unchanged: 276 s pre, 267 s and 295 s post.
 
 Accounting fixes:
 
@@ -131,7 +163,8 @@ Accounting fixes:
 
 ## Blockers and readiness
 
-- **Recovery ownership (blocks defect 4 and idle exit).** Someone has to
+- **Recovery ownership (blocks defect 4; idle exit is held back from
+  #215 until recovery lands).** Someone has to
   own runs whose process is gone without a node restart. Today only boot
   does (`ResumeSubagents`). Until that owner exists (on-demand resume in
   `Registry`, a periodic sweep, or `WorkerRegistry` recording results for

@@ -16,7 +16,11 @@
 # Knobs: PROBE_CONVERSATIONS (1..10_000, default 1000), PROBE_PARKED (0..50,
 # default 5), PROBE_QUIET_MS (0..120_000, default 2000), PROBE_CONCURRENCY
 # (1..50, default 8), PROBE_REVISION (recorded only), PROBE_OUT (also write
-# the JSON result to this file). Exits 0 when every conversation finished and
+# the JSON result to this file). PROBE_IDLE_CHECK_MS (100..60_000) and
+# PROBE_IDLE_STOP_MS (0..600_000, or "off" to hibernate only) set the
+# subagent idle lifecycle; unset, the runtime defaults apply. PROBE_HISTORY
+# (0..20, default 3, at most PROBE_CONVERSATIONS) completed conversations get a follow-up after the quiet
+# period, which must carry their first message. Exits 0 when every conversation finished and
 # every parked one was answered, 1 otherwise.
 
 partition = System.get_env("MIX_TEST_PARTITION", "")
@@ -30,6 +34,19 @@ end
 # a connection for life, which would measure the sandbox, not the runtime.
 repo = Application.fetch_env!(:norns, Norns.Repo)
 Application.put_env(:norns, Norns.Repo, Keyword.merge(repo, pool: DBConnection.ConnectionPool, pool_size: 20))
+idle =
+  [
+    {:idle_check_ms, System.get_env("PROBE_IDLE_CHECK_MS")},
+    {:idle_stop_ms, System.get_env("PROBE_IDLE_STOP_MS")}
+  ]
+  |> Enum.flat_map(fn
+    {_key, nil} -> []
+    {:idle_stop_ms, "off"} -> [idle_stop_ms: nil]
+    {:idle_check_ms, v} -> [idle_check_ms: v |> String.to_integer() |> max(100) |> min(60_000)]
+    {:idle_stop_ms, v} -> [idle_stop_ms: v |> String.to_integer() |> max(0) |> min(600_000)]
+  end)
+
+if idle != [], do: Application.put_env(:norns, Norns.Subagents.Process, idle)
 Logger.configure(level: :warning)
 {:ok, _} = Application.ensure_all_started(:norns)
 {:ok, _} = Norns.TestWorker.start_link()
@@ -92,6 +109,8 @@ defmodule IdleProbe do
     parked_n = knob("PROBE_PARKED", 5, 0, 50)
     quiet = knob("PROBE_QUIET_MS", 2000, 0, 120_000)
     conc = knob("PROBE_CONCURRENCY", 8, 1, 50)
+    # Never more follow-ups than there are conversations to follow up.
+    history_n = knob("PROBE_HISTORY", 3, 0, 20) |> min(n)
 
     {:ok, account} = Norns.Accounts.create_account(%{name: "Idle probe", slug: "idle-probe-#{System.unique_integer([:positive])}"})
 
@@ -151,24 +170,41 @@ defmodule IdleProbe do
           collect(:completed, 1, System.monotonic_time(:millisecond) + 5000) == :ok
       end)
 
+    # Follow-ups to a few finished conversations, by their saved key: the
+    # model must see the first message, whether or not the process that
+    # served it is still alive.
+    history_kept =
+      subagent.id
+      |> Norns.Runs.list_runs()
+      |> Enum.filter(&(&1.status == "completed" and String.starts_with?(&1.input["user_message"] || "", "short ")))
+      |> Enum.take(history_n)
+      |> Enum.count(fn run ->
+        key = Norns.Conversations.get_conversation!(run.conversation_id).key
+        {:ok, _} = Registry.send_message(account.id, subagent.id, "follow-up", conversation_key: key)
+        :ok = collect(:completed, 1, System.monotonic_time(:millisecond) + 5000)
+        LLM.calls() |> List.last() |> Map.fetch!(:messages) |> inspect() |> String.contains?(run.input["user_message"])
+      end)
+
     Enum.each(children(), &DynamicSupervisor.terminate_child(Norns.SubagentSupervisor, &1))
 
     result = %{
       revision: System.get_env("PROBE_REVISION"),
       database_partition: System.get_env("MIX_TEST_PARTITION"),
-      knobs: %{conversations: n, parked: parked_n, quiet_ms: quiet, concurrency: conc},
+      knobs: %{conversations: n, parked: parked_n, quiet_ms: quiet, concurrency: conc, history: history_n},
+      idle_config: Map.new(Application.get_env(:norns, Norns.Subagents.Process, [])),
       completion: inspect(completion),
       work_ms: work_ms,
       snapshots: [baseline, after_work, after_quiet, after_gc],
       run_statuses: statuses,
-      parked_answered_after_quiet: answered
+      parked_answered_after_quiet: answered,
+      history_kept_after_quiet: history_kept
     }
 
     json = Jason.encode!(result, pretty: true)
     IO.puts("IDLE_PROBE_RESULT " <> json)
     if out = System.get_env("PROBE_OUT"), do: File.write!(out, json)
 
-    if completion == :ok and answered == parked_n, do: 0, else: 1
+    if completion == :ok and answered == parked_n and history_kept == history_n, do: 0, else: 1
   end
 end
 

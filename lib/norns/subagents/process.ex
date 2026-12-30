@@ -2,6 +2,32 @@ defmodule Norns.Subagents.Process do
   @moduledoc """
   Durable subagent GenServer. Runs an LLM-tool loop, persisting every step
   as a RunEvent so it can resume after a crash.
+
+  ## Idle lifecycle
+
+  A process outlives its runs, and one is started for every conversation,
+  so an idle one must not hold memory forever. Every `idle_check_ms` it
+  looks at itself. When it is quiescent (`:idle`, nothing taken in, no
+  steer or debounce) it hibernates, which drops its garbage. When it has
+  been quiescent for `idle_stop_ms` it stops with reason `:normal`, which
+  nothing restarts. Everything it holds that outlives a run is already
+  saved on the conversation, and the next message loads it again.
+
+  It never stops while a run is under way or parked (`ask_human`, `wait`,
+  a child, a worker), or while a message waits in its mailbox. LLM calls
+  it gave up on (`abandoned_llm`) do not hold it: before it stops it hands
+  them to `Norns.Subagents.LateUsage` and has the worker registry send
+  their answers there, so a late answer's usage is still logged once
+  (`docs/reliability-g7.md`). That handoff is only for this stop. A process
+  that dies takes its calls with it.
+
+      config :norns, Norns.Subagents.Process,
+        idle_check_ms: 30_000,
+        idle_stop_ms: 900_000        # nil: hibernate, never stop
+
+  `:normal` is the only reason this module stops on its own. A caller whose
+  call meets that exit was never served, so `Norns.Subagents.Registry`
+  starts a new process and sends again.
   """
 
   use GenServer, restart: :temporary
@@ -9,12 +35,14 @@ defmodule Norns.Subagents.Process do
   require Logger
 
   alias Norns.{Subagents, Conversations, Runs}
-  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, Messages, Policy, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
+  alias Norns.Subagents.{SubagentDef, ContextWindow, HistoryDelta, LateUsage, Messages, Policy, Replay, SubagentConversation, SubagentPolicy, ToolPolicy}
   alias Norns.Runs.Introspection
   alias Norns.Runtime.{Content, ErrorPolicy, Errors, Events}
   alias Norns.Workers.WorkerRegistry
   alias Norns.Tools.{Builtins, Catalog, Idempotency, OnDemand, Tool}
   alias Norns.Tools.Code, as: CodeMode
+  @idle_defaults [idle_check_ms: 30_000, idle_stop_ms: 900_000]
+
   # Norns.Tools.Code.name(), for matching in a pattern.
   @code_tool "run_code"
   @task_timeout_ms 300_000  # 5 minutes
@@ -274,10 +302,14 @@ defmodule Norns.Subagents.Process do
       # their usage is still logged, once, on the run that made them.
       steer: nil,
       debounce: nil,
-      abandoned_llm: %{}
+      abandoned_llm: %{},
+      # Idle lifecycle (see moduledoc): `{mark, since}` while quiescent,
+      # where a new run or a message into the conversation changes `mark`.
+      idle: nil
     }
 
     state = load_conversation_state(state)
+    arm_idle_check()
 
     # A process starting on a conversation takes up the run already active
     # in it, if one is: the run a dead process held, which its next message
@@ -2861,6 +2893,29 @@ defmodule Norns.Subagents.Process do
 
   def handle_info(:start_interjected, state), do: {:noreply, state}
 
+  def handle_info(:idle_check, state) do
+    arm_idle_check()
+
+    if quiescent?(state) do
+      mark = idle_mark(state)
+      now = System.monotonic_time(:millisecond)
+
+      case state.idle do
+        {^mark, since} ->
+          if may_stop?(now - since) do
+            {:stop, :normal, hand_off_abandoned(state)}
+          else
+            {:noreply, state, :hibernate}
+          end
+
+        _ ->
+          {:noreply, %{state | idle: {mark, now}}, :hibernate}
+      end
+    else
+      {:noreply, %{state | idle: nil}}
+    end
+  end
+
   # -- Internal --
 
   defp dispatch_llm(state) do
@@ -3543,7 +3598,78 @@ defmodule Norns.Subagents.Process do
     # return state, not a continue; a message that slips in first starts its
     # own run, and these join it instead (`:start_interjected`).
     if state.interjections != [], do: send(self(), :start_interjected)
-    %{state | status: :idle, retry_count: 0, llm_cache: nil, steer: nil, debounce: nil}
+    cancel_timer(state.task_timer)
+
+    # What waited on the run is over with it. A late answer to any of these
+    # finds no clause that acts while idle, and an idle check reads only
+    # `status`, so nothing stale keeps the process alive.
+    %{
+      state
+      | status: :idle,
+        retry_count: 0,
+        llm_cache: nil,
+        steer: nil,
+        debounce: nil,
+        task_timer: nil,
+        pending_llm_task: nil,
+        pending_tool_tasks: nil,
+        pending_subagents: %{},
+        pending_wait: nil,
+        pending_human: nil,
+        pending_compaction: nil
+    }
+  end
+
+  # -- Idle lifecycle (see moduledoc) --
+
+  defp idle_config(key) do
+    Keyword.get(Application.get_env(:norns, __MODULE__, []), key, @idle_defaults[key])
+  end
+
+  defp arm_idle_check, do: Process.send_after(self(), :idle_check, idle_config(:idle_check_ms))
+
+  defp quiescent?(state) do
+    state.status == :idle and state.interjections == [] and is_nil(state.steer) and is_nil(state.debounce)
+  end
+
+  # Changes when a run starts (its id) or when messages join the
+  # conversation without one (an interrupt).
+  defp idle_mark(state), do: {state.run && state.run.id, length(state.messages)}
+
+  defp may_stop?(idle_for) do
+    stop_ms = idle_config(:idle_stop_ms)
+
+    is_integer(stop_ms) and idle_for >= stop_ms and
+      Process.info(self(), :message_queue_len) == {:message_queue_len, 0}
+  end
+
+  # Before an idle stop: every call given up on gets an owner that outlives
+  # this process. A call still queued was never sent and costs nothing, so
+  # it is taken back first, and it cannot reach a worker in our name after
+  # we look. `LateUsage` takes the rest before the registry points them at
+  # it, so no answer arrives there unknown. An answer the registry sent us
+  # before it moved the call is already in our mailbox (one sender, in
+  # order), and is logged here.
+  defp hand_off_abandoned(%{abandoned_llm: abandoned} = state) when map_size(abandoned) == 0, do: state
+
+  defp hand_off_abandoned(%{abandoned_llm: abandoned} = state) do
+    queued = state.account_id |> Norns.Workers.TaskQueue.take(self()) |> Enum.map(& &1.task_id)
+    abandoned = Map.drop(abandoned, queued)
+    :ok = LateUsage.adopt(abandoned)
+    moved = WorkerRegistry.redirect(Map.keys(abandoned), Process.whereis(LateUsage))
+    {kept, stayed} = Map.split(abandoned, moved)
+    LateUsage.forget(Map.keys(stayed))
+
+    state =
+      Enum.reduce(stayed, %{state | abandoned_llm: kept}, fn {id, entry}, acc ->
+        receive do
+          {:task_result, ^id, result} -> record_abandoned_llm(acc, entry, result)
+        after
+          0 -> acc
+        end
+      end)
+
+    %{state | abandoned_llm: %{}}
   end
 
   # -- Input policy --
@@ -3853,29 +3979,9 @@ defmodule Norns.Subagents.Process do
   # process's, its usage goes through the process's counters: they are what
   # the columns are written from, so a late call added to the row behind
   # their back would be overwritten by the run's next call.
-  defp record_abandoned_llm(state, %{run_id: run_id, step: step, reason: reason} = entry, {:ok, %{} = resp}) do
-    usage = worker_usage(resp["usage"])
-
-    model =
-      case resp["model"] do
-        served when is_binary(served) and served != "" -> served
-        _ -> entry.model
-      end
-
-    payload =
-      %{
-        "content" => "",
-        "tool_calls" => [],
-        "finish_reason" => resp["finish_reason"],
-        "usage" => usage,
-        "model" => model,
-        "step" => step,
-        "late" => reason
-      }
-      |> Map.merge(if(entry.compaction, do: %{"compaction" => true}, else: %{}))
-      |> Map.merge(if(reason == "superseded", do: %{"superseded" => true}, else: %{}))
-      |> Map.merge(if(resp["shared_worker"] == true, do: %{"shared_worker" => true}, else: %{}))
-      |> Map.merge(if(resp["own_key"] == true, do: %{"own_key" => true}, else: %{}))
+  defp record_abandoned_llm(state, %{run_id: run_id} = entry, {:ok, %{} = resp}) do
+    payload = LateUsage.payload(entry, resp)
+    usage = payload["usage"]
 
     case state.run do
       %{id: ^run_id} = run ->
@@ -3883,15 +3989,7 @@ defmodule Norns.Subagents.Process do
         add_usage(state, usage["input_tokens"], usage["output_tokens"])
 
       _ ->
-        with %Runs.Run{} = run <- Runs.get_run(run_id) do
-          append(run, Events.llm_response(payload))
-
-          Runs.update_run(run, %{
-            input_tokens: (run.input_tokens || 0) + (usage["input_tokens"] || 0),
-            output_tokens: (run.output_tokens || 0) + (usage["output_tokens"] || 0)
-          })
-        end
-
+        LateUsage.record_on_row(run_id, payload)
         state
     end
   end
@@ -4142,9 +4240,23 @@ defmodule Norns.Subagents.Process do
           state.conversation_key
         )
 
-      %{state | conversation: conversation, messages: Messages.normalize(conversation.messages), summary: conversation.summary}
+      # A process that served the last turn still holds its input count, and
+      # compacts before the next call when it is over `compact_at`. A fresh
+      # one (after an idle stop or a restart) reads the same number from the
+      # conversation. After a rollover or a compaction that is the saved
+      # history's size estimate, not the count from before it.
+      %{
+        state
+        | conversation: conversation,
+          messages: Messages.normalize(conversation.messages),
+          summary: conversation.summary,
+          last_input_tokens: state.last_input_tokens || positive(conversation.token_estimate)
+      }
     end
   end
+
+  defp positive(n) when is_integer(n) and n > 0, do: n
+  defp positive(_), do: nil
 
   # -- Rollover --
   #
@@ -4164,7 +4276,9 @@ defmodule Norns.Subagents.Process do
          tokens when tokens >= at <- context_size(state),
          kept = rollover_tail(messages),
          dropped when dropped > 0 or state.summary != nil <- length(messages) - length(kept) do
-      state = persist_conversation_messages(%{state | messages: kept, summary: nil, context_tokens: nil})
+      # The counts from before describe history that is gone: compaction
+      # must wait for the next call's own.
+      state = persist_conversation_messages(%{state | messages: kept, summary: nil, context_tokens: nil, last_input_tokens: nil})
       {state, %{"dropped" => dropped, "kept" => length(kept), "tokens" => tokens, "rollover_at" => at}}
     else
       _ -> {state, nil}

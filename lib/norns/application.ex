@@ -19,6 +19,7 @@ defmodule Norns.Application do
       {DynamicSupervisor, name: Norns.SubagentSupervisor, strategy: :one_for_one},
       Norns.Workers.WorkerRegistry,
       Norns.Workers.TaskQueue,
+      Norns.Subagents.LateUsage,
       Norns.Credentials.GitHubApp,
       {Task.Supervisor, name: Norns.TaskSupervisor},
       # After the subagent supervisor and the task supervisor it starts
