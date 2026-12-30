@@ -1,6 +1,6 @@
 # Decision Log
 
-Last updated: 2026-12-24
+Last updated: 2026-12-30
 
 ## Product Decisions
 
@@ -23,6 +23,17 @@ coordinating, it is built on Norns, not in it.
 Swarms were the first case. The proposed swarm board (items, leases, joins,
 checker) moved out of core into a separate service. Core gained only run
 groups with a spend cap (below), which any batch, import or swarm needs.
+
+### An app works on a user's Agents through the key it made (built 2026-12-30)
+
+An app that gives each user a creator key hands the token over and keeps no
+copy, so it could make Agents for its users but not show them. It now sends
+its own key with `norns-creator-key: <name>`, and the request reaches only
+that key's Agents. This gives the app nothing new: it could already replace
+the key and use the token. The app stays the caller, so runs it starts this
+way still act for the user it names. The response repeats the header: a
+server from before it ignores the header and answers for the app's own
+Agents, so a client must check.
 
 ### One active run per conversation, recovered while the node is up (built 2026-12-24)
 

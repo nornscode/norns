@@ -74,15 +74,30 @@ defmodule Norns.Subagents.Registry do
 
     with :ok <- owned(account_id, subagent_id),
          nil <- Norns.Agents.Control.paused_agent_of(subagent_id),
-         :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)),
-         {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
+         :ok <- Norns.Runs.Groups.accepting(Keyword.get(opts, :group_id)) do
+      deliver(subagent_id, account_id, conversation_key, content, opts, 3)
+    else
+      %Norns.Agents.Agent{} -> {:error, :agent_paused}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A process stops on its own only when idle, with reason `:normal`, and
+  # it stops only between messages: a call that meets that exit (or a pid
+  # already gone) was never served, so sending again to a new process
+  # cannot do the work twice. Bounded, because the registry drops a dead
+  # pid's name a moment after the exit.
+  defp deliver(subagent_id, account_id, conversation_key, content, opts, attempts) do
+    call_opts = Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
+
+    with {:ok, pid} <- ensure_started(subagent_id, account_id, conversation_key, opts) do
       try do
-        SubagentProcess.send_message(
-          pid,
-          content,
-          Keyword.take(opts, [:context, :parent_run_id, :depth, :trigger_type, :gard_id, :interject, :origin, :input_policy, :group_id])
-        )
+        SubagentProcess.send_message(pid, content, call_opts)
       catch
+        :exit, {reason, _} when reason in [:normal, :noproc] and attempts > 1 ->
+          Process.sleep(5)
+          deliver(subagent_id, account_id, conversation_key, content, opts, attempts - 1)
+
         # The process was gone before the call reached it: the message was
         # never taken, so it is a plain refusal.
         :exit, {:noproc, _call} ->
@@ -97,9 +112,6 @@ defmodule Norns.Subagents.Registry do
           Logger.warning("Message to #{inspect({subagent_id, conversation_key})}: its process died before answering (#{inspect(reason)})")
           {:error, :indeterminate}
       end
-    else
-      %Norns.Agents.Agent{} -> {:error, :agent_paused}
-      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -74,6 +74,27 @@ defmodule NornsWeb.PersonCallerTest do
     Norns.Subagents.Registry.stop_subagent(account.id, subagent.id, "user_42")
   end
 
+  test "the app can vouch for the person's email", %{app: conn, account: account, subagent: subagent} do
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn"}])
+
+    %{"run_id" => run_id} =
+      conn
+      |> post("/api/v2/subagents/#{subagent.id}/messages", %{
+        "content" => "hi",
+        "conversation_key" => "user_43",
+        "caller" => %{"id" => "user_43", "name" => "Ana", "email" => " Ana@Example.com "}
+      })
+      |> json_response(202)
+
+    run = Norns.Runs.get_run!(run_id)
+    assert run.origin["person"]["email"] == "ana@example.com"
+    assert run.caller["email"] == "ana@example.com"
+    assert Caller.principal(run.caller)["email"] == "ana@example.com"
+
+    Process.sleep(100)
+    Norns.Subagents.Registry.stop_subagent(account.id, subagent.id, "user_43")
+  end
+
   test "a key that doesn't act for people can't name one", %{plain: conn, subagent: subagent} do
     assert %{"error" => "forbidden"} =
              conn
@@ -82,11 +103,35 @@ defmodule NornsWeb.PersonCallerTest do
   end
 
   test "a malformed caller is refused", %{app: conn, subagent: subagent} do
-    for caller <- [%{"id" => ""}, %{"name" => "x"}, "u1", %{"id" => String.duplicate("a", 129)}, %{"id" => "u", "name" => 5}] do
+    for caller <- [%{"id" => ""}, %{"name" => "x"}, "u1", %{"id" => String.duplicate("a", 129)}, %{"id" => "u", "name" => 5},
+                   %{"id" => "u", "email" => "not an address"}, %{"id" => "u", "email" => 7}] do
       assert %{"error" => %{"caller" => [_]}} =
                conn
                |> post("/api/v2/subagents/#{subagent.id}/messages", %{"content" => "hi", "caller" => caller})
                |> json_response(422)
     end
+  end
+
+  test "working as a user's creator key, the app still names the user", %{conn: conn, account: account, agent: agent} do
+    {:ok, app} =
+      Accounts.create_api_key(account.id, %{
+        name: "minting-app",
+        scope: %{"kind" => "api", "agents" => [agent.id], "acts_for_people" => true, "mints_creator_keys" => true}
+      })
+
+    {:ok, user_key} = Accounts.mint_creator_key(app, "user-1")
+    {:ok, theirs} = Agents.create_agent(account.id, %{name: "Digest"}, created_by_key_id: user_key.id)
+    subagent = create_subagent(account, %{agent_id: theirs.id})
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn", usage: %{input_tokens: 1, output_tokens: 1}}])
+
+    %{"run_id" => run_id} =
+      conn
+      |> put_req_header("authorization", "Bearer #{app.token}")
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("norns-creator-key", "user-1")
+      |> post("/api/v2/subagents/#{subagent.id}/messages", %{content: "hi", caller: %{id: "1"}})
+      |> json_response(202)
+
+    assert %{"kind" => "person", "id" => "minting-app:1"} = Norns.Repo.get!(Norns.Runs.Run, run_id).caller
   end
 end
