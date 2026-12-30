@@ -1,17 +1,15 @@
 # Offline tests for the rehearsal harness: no Norns, no network.
 #
 #   docker compose -p norns-fault-injection ... run --rm --no-deps -T app \
-#     elixir test/rehearsal/harness_check.exs
+#     elixir scripts/rehearsal/harness_test.exs
 
-# Not named *_test.exs on purpose: `mix test` loads every such file, and
-# this one runs ExUnit and halts the VM itself. Loaded by a Mix project
-# anyway, it refuses rather than ending that run.
+# Keep this script outside test/ because it runs ExUnit and halts its own VM.
 if Process.whereis(Mix.ProjectStack) && Mix.Project.get() do
-  raise "test/rehearsal/harness_check.exs is a standalone script: run it with `elixir`, not from a Mix project"
+  raise "scripts/rehearsal/harness_test.exs is a standalone script: run it with `elixir`, not from a Mix project"
 end
 
 System.put_env("REHEARSAL_NO_MAIN", "1")
-Code.require_file("harness.exs", __DIR__)
+Code.require_file("../../test/rehearsal/harness.exs", __DIR__)
 ExUnit.start(autorun: false)
 
 defmodule Rehearsal.HarnessTest do

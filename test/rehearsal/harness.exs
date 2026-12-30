@@ -204,9 +204,7 @@ defmodule Rehearsal.Harness do
   end
 
   defp health(state) do
-    if not due?(state.health_at, 2_000) do
-      state
-    else
+    if due?(state.health_at, 2_000) do
       up? = match?({:ok, 200, _}, api(:get, "/api/v2/agents"))
 
       if up? != state.api_up do
@@ -215,6 +213,8 @@ defmodule Rehearsal.Harness do
       end
 
       %{state | api_up: up?, health_at: now_ms()}
+    else
+      state
     end
   end
 

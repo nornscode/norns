@@ -322,7 +322,7 @@ run below exercised it. The 72-hour run has not been started.
 | `kill_subagent.exs` | What `kill_subagent` runs on the node (`--rpc-eval`). Its target is a run the harness saw waiting and has not seen end, in that run's actual conversation (a scenario names the work item). It kills only a process parked (`:waiting`) on that run, confirms it is dead, and prints counts. No such process, or an unconfirmed kill, is a failed fault. |
 | `reconcile.py` | The end-of-day and end-of-run report (below). Exits 1 on any failure, 2 on unreadable input. |
 | `smoke.sh`, `smoke.json`, `smoke-faults.json` | The smoke run. |
-| `test_rehearsal.py`, `harness_check.exs`, `test/fault_injection/rehearsal_kill_test.exs` | Offline tests of the above (below). |
+| `test_rehearsal.py`, `scripts/rehearsal/harness_test.exs`, `test/fault_injection/rehearsal_kill_test.exs` | Offline tests of the above (below). |
 
 ### Running the smoke run
 
@@ -560,15 +560,14 @@ also appear.
 ### Offline tests
 
 They need no stack and no Norns. They cover the review findings on
-`a319e9a` and `aca8699`. `harness_check.exs` is a standalone script, not
-named `*_test.exs`: `mix test` would load it and its own `ExUnit.run` and
-`System.halt` would hang or end that run. It refuses to load inside a Mix
+`a319e9a` and `aca8699`. `scripts/rehearsal/harness_test.exs` runs outside the test directory
+because it calls `ExUnit.run` and `System.halt` itself. It refuses to load inside a Mix
 project, and `test/fault_injection/rehearsal_files_test.exs` fails if
 any `*_test.exs` file appears under `test/rehearsal/`.
 
 ```bash
 python3 -I test/rehearsal/test_rehearsal.py      # host python3, stdlib only
-dc run --rm --no-deps -T app elixir test/rehearsal/harness_check.exs
+dc run --rm --no-deps -T app elixir scripts/rehearsal/harness_test.exs
 dc run --rm -T -e MIX_ENV=test -e POSTGRES_HOST=db app mix test test/fault_injection/rehearsal_kill_test.exs
 ```
 
@@ -600,7 +599,7 @@ dc run --rm -T -e MIX_ENV=test -e POSTGRES_HOST=db app mix test test/fault_injec
   `SMOKE_PROJECT` override is ignored, and a generated name already in
   use stops the run before any `up`, `run` or `down`. The final
   reconciliation is given the scenario's faults.
-- `harness_check.exs` (9 tests): a stale item and its target share one
+- `scripts/rehearsal/harness_test.exs` (9 tests): a stale item and its target share one
   conversation, along chains of stale items too, over 20 seeds (the old
   code put `g311` in `pair-310` and its target `g310` in `g310`, so the
   stale reply was a trivial 409 from an unrelated conversation). Every
