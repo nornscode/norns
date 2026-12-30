@@ -17,23 +17,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
-    services:
-      db:
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: norns
-          POSTGRES_PASSWORD: norns
-          POSTGRES_DB: norns_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U norns -d norns_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - uses: actions/checkout@v4
+
+      # The runner's own Postgres 16. Pulling an image here failed whenever the
+      # registry's shared limit was reached.
+      - name: Start Postgres
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "CREATE ROLE $POSTGRES_USER SUPERUSER LOGIN PASSWORD '$POSTGRES_PASSWORD'"
 
       - uses: erlef/setup-beam@v1
         with:
