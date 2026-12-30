@@ -1153,6 +1153,12 @@ paths:
         For an app's key with `mints_creator_keys: true` in its scope (403
         otherwise). The app gives each of its users a creator key of their
         own, so Norns keeps one user's Agents from another's.
+
+        To work on one user's Agents without holding their token, the app
+        sends its own key with the header `norns-creator-key: <name>` on any
+        `/api/v2` request. The request then reaches only what that creator
+        key does, and the response repeats the header. A name this key
+        didn't make is a 403.
       tags: [Agents]
       responses:
         "200":
@@ -3976,6 +3982,7 @@ components:
         enabled: {type: boolean}
         last_fired_at: {type: [string, "null"], format: date-time}
         fire_at: {type: [string, "null"], format: date-time}
+        next_fire_at: {type: [string, "null"], format: date-time, description: "When it next fires; null if disabled, already fired, or an event trigger."}
         self_scheduled: {type: boolean, description: Made by the subagent itself.}
         post_to: {type: [object, "null"]}
         created_by_run_id: {type: [integer, "null"]}

@@ -264,6 +264,7 @@ defmodule NornsWeb.JSON do
       enabled: trigger.enabled,
       last_fired_at: trigger.last_fired_at,
       fire_at: trigger.fire_at,
+      next_fire_at: Norns.Schedules.next_fire(trigger),
       self_scheduled: trigger.self_scheduled,
       post_to: post_to(trigger.reply_to),
       created_by_run_id: trigger.created_by_run_id,
