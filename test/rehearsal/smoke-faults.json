@@ -1,0 +1,22 @@
+[
+  {"wait_for": {"file": "effects.jsonl", "where": {"work_id": "e1"}}, "timeout": 300},
+  {"sleep": 15},
+  {"fault": "kill_worker"},
+  {"sleep": 10},
+  {"fault": "start_worker"},
+  {"wait_for": {"file": "observations.jsonl", "where": {"event": "waiting", "work_id": "a1"}}, "timeout": 120},
+  {"sleep": 10},
+  {"fault": "restart_core", "down_s": 3},
+  {"wait_for": {"file": "effects.jsonl", "where": {"work_id": "sl1"}}, "timeout": 400},
+  {"fault": "kill_worker"},
+  {"fault": "restart_core", "down_s": 3},
+  {"sleep": 3},
+  {"inspect": "IO.inspect({Norns.Workers.TaskQueue.peek(1) |> Enum.map(&Map.take(&1, [:tool_name, :agent, :gard, :idempotency_key])), :sys.get_state(Norns.Workers.WorkerRegistry) |> then(&{Map.keys(&1.workers), map_size(&1.pending)})})", "label": "queue and registry, core up, worker still down"},
+  {"sleep": 27},
+  {"fault": "start_worker"},
+  {"sleep": 5},
+  {"inspect": "IO.inspect({Norns.Workers.TaskQueue.peek(1) |> Enum.map(&Map.take(&1, [:tool_name, :agent, :gard, :idempotency_key])), :sys.get_state(Norns.Workers.WorkerRegistry) |> then(&{&1.workers |> Enum.map(fn {k, w} -> {k, w.agents, w.gard, Enum.map(w.tools, fn t -> t[\"name\"] end)} end), map_size(&1.pending)})})", "label": "queue and registry, worker back"},
+  {"wait_for": {"file": "observations.jsonl", "where": {"event": "waiting", "work_id": "a3"}}, "timeout": 400},
+  {"sleep": 5},
+  {"fault": "kill_subagent", "work_id": "a3"}
+]

@@ -1,8 +1,9 @@
 # Logs from passing tests are dropped; a failing test prints its own.
 # `:open_defect` tests assert a reliability guarantee the code does not yet
 # meet (docs/reliability.md); `:probe` tests are bounded measurements. Run
-# either with `--only`.
-ExUnit.start(capture_log: true, exclude: [:open_defect, :probe])
+# either with `--only`. Baseline fault-injection probes (`:fault_probe`,
+# docs/fault-injection.md) likewise.
+ExUnit.start(capture_log: true, exclude: [:open_defect, :probe, :fault_probe])
 Ecto.Adapters.SQL.Sandbox.mode(Norns.Repo, :manual)
 
 # Serverless-worker wakes go to a Req.Test plug; give it a default that

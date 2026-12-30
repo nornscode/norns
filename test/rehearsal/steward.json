@@ -1,0 +1,16 @@
+{
+  "subagents": [
+    {
+      "name": "steward",
+      "system_prompt": "Rehearsal steward. The rehearsal worker answers for the model with a fixed script (test/rehearsal/worker.exs); no real model reads this.",
+      "model": "rehearsal-scripted",
+      "max_steps": 20
+    },
+    {
+      "name": "steward-helper",
+      "system_prompt": "Rehearsal helper, launched by the steward. Scripted like the steward.",
+      "model": "rehearsal-scripted",
+      "max_steps": 10
+    }
+  ]
+}
