@@ -80,6 +80,52 @@ defmodule NornsWeb.CreatorKeyMintingTest do
     refute Accounts.api_key_live?(key)
   end
 
+  describe "norns-creator-key: the app works as one of its keys" do
+    setup %{app: app, conn: conn} do
+      [one, two] =
+        for name <- ["user-1", "user-2"] do
+          %{"data" => %{"token" => token}} = app |> post("/api/v2/creator_keys", %{name: name}) |> json_response(201)
+          %{"data" => agent} = as(conn, token) |> post("/api/v2/agents", %{name: "Agent of #{name}"}) |> json_response(201)
+          agent
+        end
+
+      %{one: one, two: two, as_one: put_req_header(app, "norns-creator-key", "user-1")}
+    end
+
+    test "it reaches that key's Agents and no others", %{app: app, as_one: as_one, one: one, two: two} do
+      conn = get(as_one, "/api/v2/agents")
+      assert Enum.map(json_response(conn, 200)["data"], & &1["id"]) == [one["id"]]
+      assert get_resp_header(conn, "norns-creator-key") == ["user-1"]
+
+      assert as_one |> get("/api/v2/agents/#{two["slug"]}") |> json_response(404)
+      assert as_one |> post("/api/v2/agents/#{two["slug"]}/pause") |> json_response(404)
+      assert as_one |> get("/api/v2/agents/builder") |> json_response(404)
+
+      # Without the header the app sees only its own Agents.
+      conn = get(app, "/api/v2/agents")
+      assert Enum.map(json_response(conn, 200)["data"], & &1["slug"]) == ["builder"]
+      assert get_resp_header(conn, "norns-creator-key") == []
+    end
+
+    test "an Agent made this way belongs to that key", %{as_one: as_one, app: app} do
+      %{"data" => %{"slug" => slug}} = as_one |> post("/api/v2/agents", %{name: "By hand"}) |> json_response(201)
+      assert as_one |> get("/api/v2/agents/#{slug}") |> json_response(200)
+      assert app |> put_req_header("norns-creator-key", "user-2") |> get("/api/v2/agents/#{slug}") |> json_response(404)
+    end
+
+    test "it can't make or list keys that way", %{as_one: as_one} do
+      assert as_one |> get("/api/v2/creator_keys") |> json_response(403)
+    end
+
+    test "only the key that made it, and only by its name", %{app: app, plain: plain, admin: admin, account: account} do
+      {:ok, _} = Accounts.create_api_key(account.id, %{name: "not-mine", scope: %{"kind" => "api", "agents" => "created"}})
+      assert app |> put_req_header("norns-creator-key", "not-mine") |> get("/api/v2/agents") |> json_response(403)
+      assert app |> put_req_header("norns-creator-key", "nobody") |> get("/api/v2/agents") |> json_response(403)
+      assert plain |> put_req_header("norns-creator-key", "user-1") |> get("/api/v2/agents") |> json_response(403)
+      assert admin |> put_req_header("norns-creator-key", "user-1") |> get("/api/v2/agents") |> json_response(403)
+    end
+  end
+
   describe "limits on an app's keys" do
     setup %{conn: conn, account: account} do
       {:ok, builder} = Agents.create_agent(account.id, %{name: "Builder 2"})

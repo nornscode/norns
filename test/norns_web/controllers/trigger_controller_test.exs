@@ -31,6 +31,8 @@ defmodule NornsWeb.TriggerControllerTest do
       assert data["cron"] == "0 9 * * 5"
       assert data["enabled"] == true
       assert data["subagent_id"] == subagent.id
+      {:ok, next, 0} = DateTime.from_iso8601(data["next_fire_at"])
+      assert DateTime.after?(next, DateTime.utc_now()) and Date.day_of_week(next) == 5
     end
 
     test "rejects an invalid cron expression", %{conn: conn, subagent: subagent} do

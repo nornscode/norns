@@ -111,4 +111,27 @@ defmodule NornsWeb.PersonCallerTest do
                |> json_response(422)
     end
   end
+
+  test "working as a user's creator key, the app still names the user", %{conn: conn, account: account, agent: agent} do
+    {:ok, app} =
+      Accounts.create_api_key(account.id, %{
+        name: "minting-app",
+        scope: %{"kind" => "api", "agents" => [agent.id], "acts_for_people" => true, "mints_creator_keys" => true}
+      })
+
+    {:ok, user_key} = Accounts.mint_creator_key(app, "user-1")
+    {:ok, theirs} = Agents.create_agent(account.id, %{name: "Digest"}, created_by_key_id: user_key.id)
+    subagent = create_subagent(account, %{agent_id: theirs.id})
+    LLM.set_responses([%{content: [%{"type" => "text", "text" => "ok"}], stop_reason: "end_turn", usage: %{input_tokens: 1, output_tokens: 1}}])
+
+    %{"run_id" => run_id} =
+      conn
+      |> put_req_header("authorization", "Bearer #{app.token}")
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("norns-creator-key", "user-1")
+      |> post("/api/v2/subagents/#{subagent.id}/messages", %{content: "hi", caller: %{id: "1"}})
+      |> json_response(202)
+
+    assert %{"kind" => "person", "id" => "minting-app:1"} = Norns.Repo.get!(Norns.Runs.Run, run_id).caller
+  end
 end
